@@ -102,8 +102,8 @@ func newLimitsEnv(t *testing.T, tune func(*config.TokenServiceConfig), proxies .
 			sinks["admin audit row "+strconv.Itoa(i)] = string(b)
 		}
 		for name, text := range sinks {
-			if strings.Contains(text, "eyJ") {
-				t.Errorf("the %s holds a JWT-shaped string (eyJ)", name)
+			if fakes.ContainsJWS(text) {
+				t.Errorf("the %s holds a JWT-shaped string", name)
 			}
 		}
 	})

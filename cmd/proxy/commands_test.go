@@ -13,6 +13,7 @@ import (
 	"github.com/ethosagent/warden/internal/analytics"
 	"github.com/ethosagent/warden/internal/controlplane"
 	"github.com/ethosagent/warden/internal/cpstate"
+	"github.com/ethosagent/warden/test/fakes"
 )
 
 // minimalConfig is a valid default-deny worker/control-plane config with every
@@ -390,7 +391,7 @@ logging:
 			t.Errorf("output missing %q:\n%s", want, out)
 		}
 	}
-	if strings.Contains(out, "eng") || strings.Contains(out, "eyJ") {
+	if strings.Contains(out, "eng") || fakes.ContainsJWS(out) {
 		t.Errorf("output leaks groups or a token:\n%s", out)
 	}
 

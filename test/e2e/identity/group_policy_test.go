@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/ethosagent/warden/internal/analytics"
+	"github.com/ethosagent/warden/test/fakes"
 	"github.com/ethosagent/warden/test/harness/compose"
 )
 
@@ -292,8 +293,8 @@ func TestGroupPolicyDex(t *testing.T) {
 					t.Errorf("%s contain a Dex token", name)
 				}
 			}
-			if m := jwtShaped.FindString(text); m != "" {
-				t.Errorf("%s contain a JWT-shaped string (%d chars)", name, len(m))
+			if fakes.ContainsJWS(text) {
+				t.Errorf("%s contain a JWT-shaped string (%d chars scanned)", name, len(text))
 			}
 		}
 	})

@@ -11,6 +11,8 @@ import (
 	"testing"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/ethosagent/warden/test/fakes"
 )
 
 // recipeCompose is the slice of `docker compose config --format json` the recipe
@@ -281,7 +283,7 @@ func checkRecipe(t *testing.T, r recipeSpec) {
 		if strings.Contains(env, r.keyPrefix) {
 			t.Errorf("agent environment holds a %s value", r.keyPrefix)
 		}
-		if regexp.MustCompile(`eyJ[A-Za-z0-9_-]{20,}`).MatchString(env) {
+		if fakes.ContainsJWS(env) {
 			t.Error("agent environment holds a JWT-shaped string")
 		}
 		for _, k := range []string{"WARDEN_IDENTITY_AGENT_KEY_FILE", "WARDEN_IDENTITY_TOKEN_ENDPOINT", r.workerToken, "WARDEN_WORKER_TOKEN"} {

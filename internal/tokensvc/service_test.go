@@ -758,7 +758,7 @@ func TestIssuedNeverPrintsToken(t *testing.T) {
 	var buf bytes.Buffer
 	slog.New(slog.NewJSONHandler(&buf, nil)).Info("issued", "issued", got)
 	for _, s := range []string{fmt.Sprint(got), fmt.Sprintf("%+v", got), fmt.Sprintf("%#v", got), buf.String()} {
-		if strings.Contains(s, got.AccessToken) || strings.Contains(s, "eyJ") || strings.Contains(s, "user-1") {
+		if strings.Contains(s, got.AccessToken) || fakes.ContainsJWS(s) || strings.Contains(s, "user-1") {
 			t.Fatalf("Issued leaked: %s", s)
 		}
 	}
@@ -773,7 +773,7 @@ func TestIssuedNeverPrintsToken(t *testing.T) {
 	slog.New(slog.NewJSONHandler(&vb, nil)).Info("issued", "issued", byValue)
 	for _, s := range []string{fmt.Sprintf("%v", byValue), fmt.Sprintf("%+v", byValue), fmt.Sprintf("%#v", byValue),
 		fmt.Sprintf("%v", wrapper{byValue}), fmt.Sprintf("%v", nilIssued), vb.String()} {
-		if strings.Contains(s, got.AccessToken) || strings.Contains(s, "eyJ") {
+		if strings.Contains(s, got.AccessToken) || fakes.ContainsJWS(s) {
 			t.Fatalf("by-value Issued leaked: %s", s)
 		}
 	}
