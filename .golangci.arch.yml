@@ -42,8 +42,9 @@ linters:
             - ${base-path}/internal/approvals/**
             - ${base-path}/internal/bundle/**
             - ${base-path}/internal/workerca/**
-            - ${base-path}/internal/apikeys/**
+            - ${base-path}/internal/ratelimit/**
             - ${base-path}/internal/oauthbroker/**
+            - ${base-path}/internal/apikeys/**
             - ${base-path}/internal/portal/**
             - ${base-path}/internal/policy/**
             - ${base-path}/internal/scan/**
@@ -88,8 +89,8 @@ linters:
             - '!${base-path}/internal/identity/identitytest/**'
             - '!${base-path}/test/**'
             - '!${base-path}/internal/agentreg/agentregtest/**'
-            - '!${base-path}/internal/webauth/webauthtest/**'
             - '!${base-path}/internal/oauthbroker/oauthbrokertest/**'
+            - '!${base-path}/internal/webauth/webauthtest/**'
             - '!**/*_test.go'
           deny:
             - pkg: net
@@ -123,8 +124,9 @@ linters:
             - ${base-path}/internal/approvals/**
             - ${base-path}/internal/bundle/**
             - ${base-path}/internal/workerca/**
-            - ${base-path}/internal/apikeys/**
+            - ${base-path}/internal/ratelimit/**
             - ${base-path}/internal/oauthbroker/**
+            - ${base-path}/internal/apikeys/**
             - ${base-path}/internal/portal/**
             - '!${base-path}/cmd/**'
             - '!${base-path}/internal/worker/**'
@@ -169,8 +171,8 @@ linters:
             - '!${base-path}/internal/identity/identitytest/**'
             - '!${base-path}/test/**'
             - '!${base-path}/internal/agentreg/agentregtest/**'
-            - '!${base-path}/internal/webauth/webauthtest/**'
             - '!${base-path}/internal/oauthbroker/oauthbrokertest/**'
+            - '!${base-path}/internal/webauth/webauthtest/**'
             - '!${base-path}/internal/identity/adapters/oidc/**'
             - '!${base-path}/internal/workerca/adapters/cpclient/**'
             - '!${base-path}/internal/config/**'
@@ -236,8 +238,9 @@ linters:
             - '!${base-path}/internal/approvals/**'
             - '!${base-path}/internal/bundle/**'
             - '!${base-path}/internal/workerca/**'
-            - '!${base-path}/internal/apikeys/**'
+            - '!${base-path}/internal/ratelimit/**'
             - '!${base-path}/internal/oauthbroker/**'
+            - '!${base-path}/internal/apikeys/**'
             - '!${base-path}/internal/portal/**'
             - '!${base-path}/tools/**'
             - '!${base-path}/internal/archtest/**'
@@ -246,8 +249,8 @@ linters:
             - '!${base-path}/internal/identity/identitytest/**'
             - '!${base-path}/test/**'
             - '!${base-path}/internal/agentreg/agentregtest/**'
-            - '!${base-path}/internal/webauth/webauthtest/**'
             - '!${base-path}/internal/oauthbroker/oauthbrokertest/**'
+            - '!${base-path}/internal/webauth/webauthtest/**'
             - '!**/*_test.go'
           deny:
             - pkg: database/sql

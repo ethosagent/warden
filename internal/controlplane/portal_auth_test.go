@@ -14,9 +14,15 @@ import (
 	"time"
 
 	"github.com/ethosagent/warden/internal/adminaudit"
+	"github.com/ethosagent/warden/internal/apikeys"
+	"github.com/ethosagent/warden/internal/apikeys/adapters/sqlitestore"
 	"github.com/ethosagent/warden/internal/config"
 	"github.com/ethosagent/warden/internal/cpstate"
+	"github.com/ethosagent/warden/internal/oauthbroker"
+	oauthbrokersqlite "github.com/ethosagent/warden/internal/oauthbroker/adapters/sqlite"
 	"github.com/ethosagent/warden/internal/portal"
+	"github.com/ethosagent/warden/internal/secrets"
+	tokensvcsqlite "github.com/ethosagent/warden/internal/tokensvc/adapters/sqlite"
 	"github.com/ethosagent/warden/internal/webauth"
 	"github.com/ethosagent/warden/internal/webauth/webauthtest"
 	"github.com/ethosagent/warden/test/fakes"
@@ -52,6 +58,16 @@ type portalRigOpts struct {
 	noConsent     bool
 	noState       bool
 	links         portal.LinkWriter
+	linkStatus    portal.LinkReader
+	// secretStore mounts /central/secrets; token is the WARDEN_CP_TOKEN bearer.
+	secretStore secrets.SecretStore
+	token       string
+	// allRoutes turns on API keys and the token service, so every
+	// /dashboard/api/* route of the authz table is mounted.
+	allRoutes bool
+	// providers turns the OAuth broker on (W-P3-BRKR-03): consent.providers,
+	// the broker migrations and the sqlite GrantStore.
+	providers []config.OAuthProviderConfig
 }
 
 func newPortalRig(t *testing.T, o portalRigOpts) *portalRig {
@@ -65,7 +81,12 @@ func newPortalRig(t *testing.T, o portalRigOpts) *portalRig {
 	var db *cpstate.DB
 	if !o.noState {
 		var err error
-		db, err = cpstate.Open(context.Background(), filepath.Join(t.TempDir(), "warden-cp.db"), StateMigrations())
+		migs := StateMigrations()
+		if o.allRoutes {
+			migs = cpstate.Enable(migs, sqlitestore.MigrationID, tokensvcsqlite.SessionsMigrationID)
+		}
+		migs = stateMigrationsWithBroker(migs, len(o.providers) > 0)
+		db, err = cpstate.Open(context.Background(), filepath.Join(t.TempDir(), "warden-cp.db"), migs)
 		if err != nil {
 			t.Fatalf("cpstate.Open: %v", err)
 		}
@@ -95,14 +116,51 @@ func newPortalRig(t *testing.T, o portalRigOpts) *portalRig {
 		}
 	}
 	logs := &syncBuf{}
-	srv := New(Config{
+	logger := slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	var (
+		registry   *oauthbroker.Registry
+		grantStore oauthbroker.GrantStore
+	)
+	if len(o.providers) > 0 && consent != nil {
+		consent.Providers = o.providers
+		consent.Connect = config.ConsentConnect{RedirectURL: "https://cp.example/connect/callback", PendingTTL: config.DefaultConnectPendingTTL}
+		var err error
+		registry, err = oauthbroker.NewRegistry(o.providers, oauthbroker.Options{
+			LookupEnv: func(string) (string, bool) { return "client-secret-value", true }, Logger: logger,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		grantStore = oauthbrokersqlite.New(db, oauthbrokersqlite.Options{})
+	}
+	cfg := Config{
+		OAuthRegistry: registry, GrantStore: grantStore,
 		PolicyPath: writePolicyFile(t, "a.example"), State: db, Console: cc, Consent: consent,
 		ClientSecret: rigClientSecret, ConsentClientSecret: portalClientSecret, Now: clk.Now,
-		Logger: slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
-	})
+		SecretStore: o.secretStore, Token: o.token, Logger: logger,
+	}
+	if o.allRoutes {
+		reg := newAPIKeyRegistry()
+		store, err := sqlitestore.New(db, sqlitestore.Options{Registry: reg})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ix, err := apikeys.NewIndex(context.Background(), store, apikeys.IndexOptions{Now: time.Now, After: time.After, Logger: logger})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg.Console.APIKeys = config.ConsoleAPIKeys{Enabled: true, DefaultTTL: config.DefaultAPIKeyTTL, MaxTTL: config.DefaultAPIKeyMaxTTL,
+			MaxPerOwner: config.DefaultAPIKeysMaxPerOwner, RatePerKey: config.DefaultAPIKeysRatePerKey}
+		cfg.APIKeyIndex, cfg.APIKeyStore, cfg.APIKeyRegistry = ix, store, reg
+	}
+	srv := New(cfg)
+	if o.allRoutes {
+		srv.EnableTokens(&fakeExchanger{}, testTokenIssuer, TokenEdge{Sessions: tokensvcsqlite.NewSessions(db)})
+	}
 	if srv.portal != nil && srv.portal.provider != nil {
 		srv.portal.provider.SetBackoff(10*time.Millisecond, 20*time.Millisecond)
 		srv.portal.links = o.links
+		srv.portal.linkStatus = o.linkStatus
 	}
 	if srv.auth != nil && srv.auth.provider != nil {
 		srv.auth.provider.SetBackoff(10*time.Millisecond, 20*time.Millisecond)
