@@ -2285,7 +2285,8 @@ function fleetStat(k,v,delta){ return '<div class="card stat"><div class="k">'+k
 function fleetAuthBadge(w){
   const k=w.authKind;
   if(k==='legacy'||k==='none') return '<span class="pill p-redact" title="the proxy id is self-reported, not verified">legacy / unverified</span>';
-  if(k==='cert') return (w.certRevoked?'<span class="pill p-high" title="the certificate is revoked; the worker is refused until it re-enrolls">cert revoked</span>':'<span class="pill p-allow">cert</span>');
+  if(k==='cert') return (w.certRevoked?'<span class="pill p-high" title="the certificate is revoked; the worker is refused until it re-enrolls">cert revoked</span>':'<span class="pill p-allow">cert</span>')
+    +(w.certNotAfter?' <span class="muted" style="font-size:12px" title="certificate expiry">expires '+esc(w.certNotAfter)+'</span>':'');
   if(k==='token') return '<span class="pill p-allow">token</span> <span class="mono" style="font-size:12px">'+esc(w.tokenName||'')+'</span>';
   return '<span class="muted">—</span>';
 }
@@ -2317,6 +2318,7 @@ function renderFleet(ws){
     if(w.online&&!w.agentID) pending+=(pending?' ':'')+'<span class="pill p-redact" title="This worker reports no agent id, so a per-agent require switch does not wait for it. Set --agent-id or central.agentID.">agent unknown</span>';
     if(w.bundleSeqAhead) pending+=(pending?' ':'')+'<span class="pill p-high" title="The worker reports a bundle seq above the control plane head: the control plane may have been restored to an older state.">bundle seq ahead of control plane</span>';
     if(w.lastRejectReason) pending+=(pending?' ':'')+'<span class="pill p-high bundle-rej" data-i="'+i+'"></span>'; // text set below with textContent
+    if(w.certExpiring) pending+=(pending?' ':'')+'<span class="pill p-high" title="Less than 25% of this worker certificate\'s life is left: its renewals are failing (Finding worker_cert_expiring). See the worker-certs runbook.">cert expiring</span>';
     if(w.bundleStale) pending+=(pending?' ':'')+'<span class="pill p-high" title="The signed bundle this worker enforces is past its expiry.">bundle expired</span>';
     if(!pending) pending='<span class="muted">—</span>';
     const revokeBtn=(w.authKind==='cert'&&!w.certRevoked)?' <button data-min-role="admin" class="btn sm fleet-revoke" data-id="'+esc(w.proxyID)+'" style="color:#ff8098">Revoke</button>':'';

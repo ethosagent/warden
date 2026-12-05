@@ -45,7 +45,7 @@ type WorkerPrincipal struct {
 	TokenID, TokenName, ProxyID string
 	Kind                        WorkerKind
 	CertSerial, SpiffeID        string
-	NotAfter                    time.Time
+	NotBefore, NotAfter         time.Time
 }
 
 // Worker authentication errors. Both carry no detail on purpose: the reason

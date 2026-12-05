@@ -77,6 +77,13 @@ Symptoms, most specific first:
   `error`, `rate_limited`, `unauthorized` or `rejected`.
 - Worker log: `worker cert renewal failed; keeping the current certificate` WARNs with a
   growing retry delay (5s up to 5m), and once the certificate has expired an hourly ERROR `worker cert expired`.
+- Control plane Finding `worker_cert_expiring` (medium): raised once per worker per
+  certificate when less than 25% of the certificate's life is left (18h into a 24h
+  certificate, six hours before it expires), naming the worker id, serial and expiry.
+  The fleet view shows the same worker with a "cert expiring" pill and its
+  expiry (`certExpiring` in `GET /dashboard/api/workers`). It clears when the worker
+  authenticates with a renewed certificate: the pill goes and the next certificate
+  can raise its own Finding. The alert itself auto-resolves 15 minutes after it is raised.
 - Control plane: `GET /dashboard/api/workers` shows a `certNotAfter` that is not
   moving, and `warden_cp_worker_renew_total{outcome}` and `warden_cp_worker_auth_total{kind=cert,outcome}` show the
   refusals (these CP counters are in memory until the CP metrics endpoint ships).

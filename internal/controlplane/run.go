@@ -986,6 +986,18 @@ func Run(ctx context.Context, out io.Writer, p Params) error {
 	// Periodic re-read so external edits to the policy file propagate to workers.
 	srv.Start(ctx)
 
+	// Worker certificate expiry: a minutely sweep publishes worker_cert_expiring
+	// Findings (W-P2-WCA-06). Run waits for the loop on the way out.
+	if wcaPlan != nil {
+		wCtx, wCancel := context.WithCancel(ctx)
+		wDone := make(chan struct{})
+		go srv.runWorkerCertExpiry(wCtx, wDone)
+		defer func() {
+			wCancel()
+			<-wDone
+		}()
+	}
+
 	// API key expiry warnings: an hourly scan publishes api_key_expiring Findings
 	// (W-P2-APIK-05). Run waits for the loop before the state DB closes.
 	if apiKeyStore != nil {
