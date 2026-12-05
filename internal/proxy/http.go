@@ -17,6 +17,7 @@ import (
 	"github.com/ethosagent/warden/internal/analytics"
 	"github.com/ethosagent/warden/internal/auth"
 	"github.com/ethosagent/warden/internal/config"
+	"github.com/ethosagent/warden/internal/cost"
 	"github.com/ethosagent/warden/internal/denyreason"
 	"github.com/ethosagent/warden/internal/identity"
 	"github.com/ethosagent/warden/internal/mcp/gateway"
@@ -83,8 +84,13 @@ type requestScope struct {
 	// upstream conn (upstream + its upstreamBR) is owned by the SESSION, not the
 	// request: handleHTTP carries it across keep-alive iterations for reuse and
 	// closes it exactly once when the session ends, so cleanup never touches it.
-	req        *http.Request
-	resp       *http.Response
+	req  *http.Request
+	resp *http.Response
+	// reqCount and respCount count the request-body bytes forwarded upstream and
+	// the response-body bytes read back, for cost estimates when the message has
+	// no Content-Length (chunked, SSE, gRPC). Counts only; never content.
+	reqCount   countingReadCloser
+	respCount  countingReadCloser
 	upstream   net.Conn
 	upstreamBR *bufio.Reader
 	// reused is true when upstream was carried over from a prior keep-alive
@@ -137,7 +143,26 @@ type requestScope struct {
 	idHeaderClaims identity.Claims
 	subject        *identity.Subject
 
-	// Decision state threaded between stages.
+	// Decision state threaded between stages. policyAllowed is set by
+	// constraintGate when the policy verdict for this request was Allow (not
+	// NoMatch). chargeLimit marks a request userLimitStage peeked (a policy
+	// Allow, or a NoMatch for the judge) whose limit forward charges just
+	// before sending. limitRule is the rule of that charge (or of a limit
+	// deny); it rides every later event of the request.
+	policyAllowed bool
+	chargeLimit   bool
+	limitRule     string
+	// costCapped marks a request charged under a rule with dailyCostUSD to a
+	// cost-tracked destination; its estimate is added to costKey once
+	// (costCharged) after the response is relayed (W-P3-PUL-04).
+	costCapped  bool
+	costCharged bool
+	costKey     cost.LedgerKey
+	// peekRule and peekCostUSD are the rule userLimitStage peeked and its
+	// dailyCostUSD, so the charge re-checks the cost cap without a match.
+	peekRule    string
+	peekCostUSD float64
+
 	judgeReason string
 	wasMCP      bool
 	mcpTool     string
@@ -162,6 +187,12 @@ type requestScope struct {
 	// Event.SwappedRefs.
 	refs         []secrets.Reference
 	swappedNames []string
+	// userTokenProvider / userTokenRetried are set by the per-user swap
+	// (W-P3-PUS-04) and the 401 retry (W-P3-PUS-05); recorded on the allow event
+	// as Event.UserTokenProvider / UserTokenRetried. A registered provider id
+	// only, never a token or ref.
+	userTokenProvider string
+	userTokenRetried  bool
 
 	// echoSecrets are the exact real values put into THIS request (swapped
 	// placeholders and auth-transformer injections); the echo guard checks the
@@ -457,6 +488,9 @@ func (p *Proxy) runRequestStages(s *requestScope) (endSession bool) {
 	if p.constraintGate(s) {
 		return true
 	}
+	if p.userLimitStage(s) {
+		return true
+	}
 	if p.judgeGate(s) {
 		return true
 	}
@@ -542,9 +576,11 @@ func (p *Proxy) recordSSRFDeny(s *requestScope, err error) {
 // and never carries a real secret. The path matched is the RAW request target
 // component — req.URL.EscapedPath() — which is byte-for-byte the path req.Write
 // sends upstream (RequestURI renders EscapedPath); URL.Path (decoded) would not
-// be what the origin sees. A NoMatch falls through unchanged (judge-eligible
-// exactly as before); an explicit Deny is terminal — a constraint violation is
-// never judge-eligible, by construction of the evaluator.
+// be what the origin sees. A NoMatch falls through to the judge only on a
+// deferJudge connection; on any other connection (the entry that admitted it
+// was removed by a reload) it is the policy_no_match default-deny. An explicit
+// Deny is terminal — a constraint violation is never judge-eligible, by
+// construction of the evaluator.
 //
 // W-P1-GPOL-10: the same single evaluation carries the request's verified
 // subject (s.subject, nil unless identityStage found status valid), so an
@@ -558,8 +594,23 @@ func (p *Proxy) constraintGate(s *requestScope) (endSession bool) {
 	})
 	p.recordScoped(verdict)
 	switch verdict.Decision {
-	case policy.Allow, policy.NoMatch:
+	case policy.Allow:
+		s.policyAllowed = true
 		return false
+	case policy.NoMatch:
+		// A per-request NoMatch is judge-eligible ONLY on a connection the
+		// admission gate deferred to the judge. On a deferNone / deferIdentity
+		// connection the destination matched an entry at admission, so a
+		// NoMatch now means a hot policy reload removed that entry while the
+		// tunnel was open; judgeGate skips a non-deferJudge request, so passing
+		// it on would forward it with no decision at all. It is the
+		// default-deny, named here.
+		if s.deferred == deferJudge {
+			return false
+		}
+		p.emitDeny(s, denyreason.PolicyNoMatch, denyExtra{LatencyMs: s.latencyMs()})
+		s.out.errorResponse(403, "Forbidden")
+		return true
 	}
 	// Deny and Conditional are terminal, and anything else fails closed here.
 	// Every explicit Deny names itself from the declared set (#409): a
@@ -1093,6 +1144,7 @@ func (p *Proxy) applyTransforms(s *requestScope) (endSession bool) {
 // On success s.upstream/s.upstreamBR are the live conn the session carries. On a
 // stale redial they are the fresh conn; the dead one was already closed here.
 func (p *Proxy) forward(s *requestScope) (endSession bool) {
+	s.countRequestBody()
 	if s.rt != nil {
 		return p.forwardH2(s)
 	}
@@ -1100,13 +1152,27 @@ func (p *Proxy) forward(s *requestScope) (endSession bool) {
 		if err := p.dialUpstream(s); err != nil {
 			return p.badGateway(s)
 		}
+		// The per-user limit is charged here, after every refusal a request can
+		// meet before it is sent (judge, MCP, DLP, swap, SSRF dial).
+		if p.chargeUserLimitNow(s) {
+			return true
+		}
 		if err := s.req.Write(s.upstream); err != nil || !p.readUpstreamResponse(s) {
 			return p.badGateway(s)
 		}
 		return false
 	}
 
-	// Reused conn: serialize once so a stale redial can re-send identical bytes.
+	// Reused conn: charge the per-user limit once (a stale redial below re-sends
+	// the same request and is not charged again), then serialize once so a
+	// stale redial can re-send identical bytes. The charge is made before the
+	// first write because no dial is needed here; so, like an h2 stream (see
+	// forwardH2), a stale-conn redial that the SSRF dialer then refuses has
+	// already been charged. That needs a stale keep-alive conn and a
+	// destination that started resolving to a refused address: rare.
+	if p.chargeUserLimitNow(s) {
+		return true
+	}
 	var buf bytes.Buffer
 	if err := s.req.Write(&buf); err != nil {
 		return p.badGateway(s)
@@ -1166,6 +1232,7 @@ func (p *Proxy) readUpstreamResponse(s *requestScope) (ok bool) {
 		return false
 	}
 	s.resp = resp
+	s.countResponseBody()
 	s.closeAfter = s.req.Close || resp.Close
 	return true
 }
@@ -1332,6 +1399,7 @@ func (p *Proxy) relayMCPSSE(s *requestScope) (terminal bool) {
 	p.beforeTerminal()
 
 	if p.echoStreamDone(s) {
+		p.chargeUserCostCut(s)
 		return true // echo guard cut the stream; its deny is the only event
 	}
 	if errors.Is(scanErr, sse.ErrEventTooLarge) {
@@ -1340,6 +1408,8 @@ func (p *Proxy) relayMCPSSE(s *requestScope) (terminal bool) {
 		s.mcpReason = string(denyreason.MCPSSEEventTooLarge)
 	}
 	if blocked {
+		// Events before the blocked one already reached the agent.
+		usd, provider := p.cutCost(s)
 		// A gateway (or held-event) deny names itself; an empty verdict reason
 		// falls back to the declared mcp_gateway_deny (#409).
 		p.emitDeny(s, gatewayDenyReason(preferEchoReason(s.mcpReason, s.echoMonitorReason)), denyExtra{
@@ -1349,29 +1419,17 @@ func (p *Proxy) relayMCPSSE(s *requestScope) (terminal bool) {
 			LatencyMs:      s.latencyMs(),
 			SwappedRefs:    s.swappedNames,
 			Evidence:       s.evidence,
+			CostUSD:        usd,
+			Provider:       provider,
 		})
 	} else {
-		p.recordEvent(s.resolved(), analytics.Event{
-			Timestamp:      time.Now(),
-			Domain:         s.domain,
-			Port:           s.port,
-			Protocol:       "mcp",
-			Method:         s.req.Method,
-			URL:            fullURL,
-			Decision:       "allow",
-			ResponseStatus: s.resp.StatusCode,
-			Tool:           s.mcpTool,
-			Reason:         preferEchoReason(s.mcpReason, s.echoMonitorReason),
-			LatencyMs:      s.latencyMs(),
-			SwappedRefs:    s.swappedNames,
-			Evidence:       s.evidence,
-		})
+		p.recordMCPAllowEvent(s, fullURL)
 		p.cfg.Metrics.RecordRequest("allow", "mcp")
 		p.logDecision(decisionLog{
 			Domain: s.domain, Port: s.port, Protocol: "mcp",
 			Method: s.req.Method, URL: fullURL, Decision: "allow",
-			ResponseStatus: s.resp.StatusCode,
-			ID:             s.resolved(),
+			ResponseStatus: s.resp.StatusCode, LimitRule: s.limitRule,
+			ID: s.resolved(),
 		})
 	}
 
@@ -1395,12 +1453,15 @@ func (p *Proxy) finishResponse(s *requestScope) (endSession bool) {
 	writeErr := s.out.relay(s.resp)
 	if p.echoStreamDone(s) {
 		// The echo guard cut the stream and already recorded the deny: end the
-		// session (closing the conn) and record no allow.
+		// session (closing the conn) and record no allow. What was relayed
+		// before the cut is still charged to a cost cap.
+		p.chargeUserCostCut(s)
 		return true
 	}
 	if s.grpcGuard.Refused() {
 		// A gRPC frame was refused after the response began: its deny is the only
 		// event, and the client leg is finished with the refusal status.
+		p.chargeUserCostCut(s)
 		return true
 	}
 	p.recordAllowEvent(s)
@@ -1459,12 +1520,16 @@ func (p *Proxy) httpResponseScan(s *requestScope) (blocked bool) {
 	s.addEvidence(dets)
 	if block {
 		// enforce + high leak/injection: replace the body with an error, record a
-		// deny, and return (terminal, mirrors the MCP enforce-deny branch).
+		// deny, and return (terminal, mirrors the MCP enforce-deny branch). The
+		// upstream answered in full: a cost-capped request is charged for it.
+		usd, provider := p.cutCost(s)
 		p.emitDeny(s, reason, denyExtra{
 			ResponseStatus: s.resp.StatusCode,
 			LatencyMs:      s.latencyMs(),
 			SwappedRefs:    s.swappedNames,
 			Evidence:       s.evidence,
+			CostUSD:        usd,
+			Provider:       provider,
 		})
 		s.out.errorResponse(502, "Bad Gateway")
 		return true
@@ -1473,6 +1538,79 @@ func (p *Proxy) httpResponseScan(s *requestScope) (blocked bool) {
 	// normal write forwards it intact.
 	s.resp.Body = io.NopCloser(bytes.NewReader(body))
 	return false
+}
+
+// countRequestBody wraps the outgoing request body in the byte counter when its
+// length is unknown (chunked upload, gRPC stream). It runs after every stage
+// (and so after the secret swap) has settled the body, immediately before the
+// body is sent upstream. A known length is used as-is and is never wrapped.
+func (s *requestScope) countRequestBody() {
+	if s.req.ContentLength < 0 && s.req.Body != nil && s.req.Body != http.NoBody {
+		s.req.Body = s.reqCount.wrap(s.req.Body)
+	}
+}
+
+// countResponseBody wraps the upstream response body in the byte counter when
+// its length is unknown (chunked, SSE, gRPC, read-to-close).
+func (s *requestScope) countResponseBody() {
+	if s.resp.ContentLength < 0 && s.resp.Body != nil && s.resp.Body != http.NoBody {
+		s.resp.Body = s.respCount.wrap(s.resp.Body)
+	}
+}
+
+// estimateCost prices the request from Content-Length where known and from the
+// bytes actually relayed where it is not, so streamed LLM responses are no
+// longer recorded at $0. Zero when cost tracking is off or the domain is not a
+// known provider.
+func (p *Proxy) estimateCost(s *requestScope) (costUSD float64, provider string) {
+	if p.cfg.Cost == nil || s.resp == nil {
+		return 0, ""
+	}
+	reqBytes := s.req.ContentLength
+	if reqBytes < 0 {
+		reqBytes = s.reqCount.count()
+	}
+	respBytes := s.resp.ContentLength
+	if respBytes < 0 {
+		respBytes = s.respCount.count()
+	}
+	if est := p.cfg.Cost.Estimate(s.domain, reqBytes, respBytes); est != nil {
+		return est.TotalCost, est.Provider
+	}
+	return 0, ""
+}
+
+// stampUserToken copies the per-user token fields onto an event. Every
+// scope-based event (allow, deny, MCP, WebSocket) uses it so the rule is one.
+func (s *requestScope) stampUserToken(ev *analytics.Event) {
+	ev.UserTokenProvider = s.userTokenProvider
+	ev.UserTokenRetried = s.userTokenRetried
+}
+
+// recordMCPAllowEvent records the allow event of an MCP SSE relay.
+func (p *Proxy) recordMCPAllowEvent(s *requestScope, fullURL string) {
+	costUSD, provider := p.estimateCost(s)
+	p.chargeUserCost(s, costUSD)
+	ev := analytics.Event{
+		Timestamp:      p.eventNow(),
+		Domain:         s.domain,
+		Port:           s.port,
+		Protocol:       "mcp",
+		Method:         s.req.Method,
+		URL:            fullURL,
+		Decision:       "allow",
+		ResponseStatus: s.resp.StatusCode,
+		CostUSD:        costUSD,
+		Provider:       provider,
+		Tool:           s.mcpTool,
+		Reason:         preferEchoReason(s.mcpReason, s.echoMonitorReason),
+		LatencyMs:      s.latencyMs(),
+		SwappedRefs:    s.swappedNames,
+		Evidence:       s.evidence,
+		LimitRule:      s.limitRule,
+	}
+	s.stampUserToken(&ev)
+	p.recordEvent(s.resolved(), ev)
 }
 
 // recordAllowEvent writes the single allow audit event for a forwarded request:
@@ -1502,24 +1640,10 @@ func (p *Proxy) recordAllowEvent(s *requestScope) {
 	// Cost estimate (optional). Heuristic dollar figure from observed
 	// request/response Content-Length and the destination provider's pricing;
 	// zero when cost tracking is off or the domain is not a known provider.
-	var costUSD float64
-	var provider string
-	if p.cfg.Cost != nil {
-		reqBytes := s.req.ContentLength
-		if reqBytes < 0 {
-			reqBytes = 0
-		}
-		respBytes := s.resp.ContentLength
-		if respBytes < 0 {
-			respBytes = 0
-		}
-		if est := p.cfg.Cost.Estimate(s.domain, reqBytes, respBytes); est != nil {
-			costUSD = est.TotalCost
-			provider = est.Provider
-		}
-	}
+	costUSD, provider := p.estimateCost(s)
+	p.chargeUserCost(s, costUSD)
 	p.recordEvent(s.resolved(), analytics.Event{
-		Timestamp:      time.Now(),
+		Timestamp:      p.eventNow(),
 		Domain:         s.domain,
 		Port:           s.port,
 		Protocol:       proto,
@@ -1548,6 +1672,11 @@ func (p *Proxy) recordAllowEvent(s *requestScope) {
 		LatencyMs:   s.latencyMs(),
 		SwappedRefs: s.swappedNames,
 		Evidence:    s.evidence,
+
+		LimitRule: s.limitRule,
+
+		UserTokenProvider: s.userTokenProvider,
+		UserTokenRetried:  s.userTokenRetried,
 	})
 	p.cfg.Metrics.RecordRequest("allow", proto)
 	for _, name := range s.swappedNames {
@@ -1557,7 +1686,7 @@ func (p *Proxy) recordAllowEvent(s *requestScope) {
 		Domain: s.domain, Port: s.port, Protocol: proto,
 		Method: s.req.Method, URL: fullURL, Decision: "allow",
 		ResponseStatus: s.resp.StatusCode, SecretRef: secretRef,
-		JudgeReason: s.judgeReason, ID: s.resolved(),
+		JudgeReason: s.judgeReason, LimitRule: s.limitRule, ID: s.resolved(),
 	})
 }
 

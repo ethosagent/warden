@@ -162,13 +162,45 @@ func (s *Server) publish(ctx context.Context, clr approvals.Clearance, author Po
 		return 0, false, fmt.Errorf("controlplane: read policy head: %w", err)
 	}
 	headKey := credentialOf(doc)
+	live := policyWire{
+		UserLimits:       cloneUserLimits(doc.UserLimits),
+		DefaultUserLimit: cloneUserLimit(doc.DefaultUserLimit),
+		AnonymousLimit:   cloneUserLimit(doc.AnonymousLimit),
+		Settings:         doc.Settings.DeepCopy(),
+	}
 	if err := mutate(&doc); err != nil {
 		return 0, false, err
 	}
 	if err := s.validateDoc(doc); err != nil {
 		return 0, false, &dashboard.InvalidPolicyError{Err: err}
 	}
+	// Workers may have changed since a draft was held: the rollout guards run
+	// again on the doc being published.
+	if err := s.rolloutGuards(ctx, live, doc); err != nil {
+		return 0, false, err
+	}
 	return s.publishLocked(ctx, clr, author, head, headKey, doc, meta, source)
+}
+
+// cloneUserLimits and cloneUserLimit deep-copy the rules a guard compares
+// against, so a mutate that edits them in place cannot change the baseline.
+func cloneUserLimits(in []config.UserLimit) []config.UserLimit {
+	if in == nil {
+		return nil
+	}
+	out := make([]config.UserLimit, len(in))
+	for i, l := range in {
+		out[i] = l.DeepCopy()
+	}
+	return out
+}
+
+func cloneUserLimit(l *config.UserLimit) *config.UserLimit {
+	if l == nil {
+		return nil
+	}
+	c := l.DeepCopy()
+	return &c
 }
 
 // publishLocked stores doc, already mutated and validated against head, as a
@@ -256,19 +288,15 @@ func (s *Server) writeVersioned(ctx context.Context, w versionedWrite) (int64, b
 	if err := s.validateDoc(doc); err != nil {
 		return 0, false, &dashboard.InvalidPolicyError{Err: err}
 	}
-	// The require-mode rollout guard covers every versioned writer (settings,
-	// rollback): the new doc's effective modes against head's.
-	var newSettings config.SettingsWire
-	if doc.Settings != nil {
-		newSettings = *doc.Settings
-	}
-	if err := s.requireGuard(ctx, headSettings, newSettings); err != nil {
+	// The rollout guards cover every versioned writer (policy save, settings,
+	// rollback): the new doc against head's, in one fixed order.
+	live := docWire(baseDoc)
+	live.Settings = headSettings
+	if err := s.rolloutGuards(ctx, live, doc); err != nil {
 		return 0, false, err
 	}
-	if doc.Settings != nil {
-		if err := s.checkIssuerCollision(doc.Settings.Identity); err != nil {
-			return 0, false, err
-		}
+	if err := s.checkIssuerBindings(doc.Settings); err != nil {
+		return 0, false, err
 	}
 	// A draft holds only the credential fingerprint, so a save that changes the
 	// credential can never be held; refuse it by name instead of turning it into
@@ -413,7 +441,7 @@ func (s *Server) candidateWire(head policyWire, render func(root map[string]yaml
 		return policyWire{}, err
 	}
 	_ = os.Remove(tmpName)
-	return policyWire{Allowlist: p.Allowlist, Denylist: p.Denylist, Settings: config.SettingsWireFromPolicy(p)}, nil
+	return policyWireOfPolicy(p), nil
 }
 
 // publishPolicy is WritePolicy in versioned mode: allow/deny from the edit,
@@ -421,12 +449,13 @@ func (s *Server) candidateWire(head policyWire, render func(root map[string]yaml
 func (s *Server) publishPolicy(ctx context.Context, p config.Policy, meta dashboard.WriteMeta) error {
 	return s.writeEdit(ctx, func(w *policyWire) error {
 		cand, err := s.candidateWire(*w, func(root map[string]yaml.Node) error {
-			return renderPolicyBlock(root, p.Allowlist, p.Denylist, p.BlockedUsers)
+			return renderPolicyEdit(root, p)
 		})
 		if err != nil {
 			return err
 		}
 		w.Allowlist, w.Denylist = cand.Allowlist, cand.Denylist
+		w.UserLimits, w.DefaultUserLimit, w.AnonymousLimit = cand.UserLimits, cand.DefaultUserLimit, cand.AnonymousLimit
 		return nil
 	}, meta, SourcePolicy)
 }

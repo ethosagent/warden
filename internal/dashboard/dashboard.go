@@ -115,6 +115,13 @@ type Server struct {
 	// auditCache memoizes the audit payload (compliance event scan + receipts
 	// tail read) so the dashboard's 5s auto-refresh collapses to one pass per TTL.
 	auditCache *respCache
+	// userUsageCache memoizes the per-user usage payload for 30s, keyed by
+	// window, sort and limit (W-P3-PUL-05).
+	userUsageCache *respCache
+	// usagePolicy and costBlockStatus feed the usage view: the served user
+	// limit rules and cost block list, and the cost block computation state.
+	usagePolicy     func() config.Policy
+	costBlockStatus func() CostBlockStatus
 	// secretStore lists managed secret KEY metadata (never values) for the
 	// secretstore endpoint; nil = no store (endpoint reports backend "none").
 	// secretBackend names the active backend (echo/aws/env) for display.
@@ -303,6 +310,10 @@ type WorkerView struct {
 	// and the worker does not advertise grouppolicy/v1: it denies those
 	// destinations (fail closed). Set by the control plane per snapshot.
 	NoGroupPolicy bool `json:"noGroupPolicy"`
+	// NoUserLimits is true when the served policy has per-user limits and the
+	// worker does not advertise userlimits/v1: it does not enforce them. Set by
+	// the control plane per snapshot (W-P3-PUL-05).
+	NoUserLimits bool `json:"noUserLimits"`
 	// NoIdentityChallenge is true when the served settings turn identity
 	// challenge mode on and the worker does not advertise identity/challenge-v1:
 	// it cannot apply the mode and keeps allowing callers it should challenge.
@@ -313,6 +324,11 @@ type WorkerView struct {
 	// the worker does not advertise identity/require-v1: it keeps attribute mode
 	// and lets token-less traffic through. Set by the control plane per snapshot.
 	NoIdentityRequire bool `json:"noIdentityRequire"`
+	// NoUserSecrets is true when the served bundle carries per-user secret
+	// mappings for the worker's agent and the worker does not advertise
+	// usersecrets/v1: it forwards the placeholder and may keep serving a cached
+	// per-user token after a revoke. Set by the control plane per snapshot.
+	NoUserSecrets bool `json:"noUserSecrets"`
 	// AgentID is the registered agent the worker's latest heartbeat says it
 	// serves, and IdentityMode the identity mode it says it runs. Both are
 	// validated by the control plane and empty for a worker that reports none.
@@ -348,6 +364,15 @@ func WorkersMissingBundleCap(ws []WorkerView) int {
 	return n
 }
 
+// SetClock makes the server read time from now (the response caches and the
+// usage window's UTC day). nil keeps the default, time.Now. The control plane
+// wires its own clock here so a fake clock drives the dashboard too.
+func (s *Server) SetClock(now func() time.Time) {
+	if now != nil {
+		s.now = now
+	}
+}
+
 // NewServer constructs a dashboard Server. The policy argument is the static
 // startup policy used for the secret-usage view; for the allow/deny policy
 // panel prefer SetLivePolicy so the dashboard reflects hot-reloaded policy.
@@ -360,6 +385,7 @@ func NewServer(data DataSource, policy config.Policy, sec secrets.SecretProvider
 		analyticsCache: newRespCache(),
 		mcpCache:       newRespCache(),
 		auditCache:     newRespCache(),
+		userUsageCache: newRespCache(),
 	}
 }
 
@@ -713,6 +739,7 @@ func Routes() []Route {
 		{get, "/dashboard/api/secrets", "secrets.read"},
 		{get, "/dashboard/api/endpoints", "endpoints.read"},
 		{get, "/dashboard/api/analytics", "analytics.read"},
+		{get, "/dashboard/api/usage/users", "usage.users.read"},
 		{get, "/dashboard/api/mcp", "mcp.read"},
 		{get, "/dashboard/api/workers", "workers.read"},
 		{get, "/dashboard/api/query/schema", "query.schema"},
@@ -1054,7 +1081,9 @@ func (s *Server) putPolicy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	pol := config.Policy{Allowlist: req.Allowlist, Denylist: req.Denylist}
-	if err := s.policyWriter(r.Context(), pol, meta); err != nil {
+	// ?force=true reaches the writer, as for settings: the cost-cap rollout
+	// guard (W-P3-PUL-08) honours it for an admin once limits are editable here.
+	if err := s.policyWriter(withForce(r.Context(), r), pol, meta); err != nil {
 		writeWriterError(w, err)
 		return
 	}

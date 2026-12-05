@@ -55,6 +55,17 @@ type Policy struct {
 	// still rides the wire through remoteWire.BlockedUsers (worker decode) and
 	// controlplane.policyWire.BlockedUsers (CP encode).
 	BlockedUsers []BlockedUser `json:"-"`
+	// UserLimits, DefaultUserLimit and AnonymousLimit are the per-user limit
+	// rules (W-P3-PUL-01), normalized and validated at load. json:"-" for rule
+	// X2 like BlockedUsers; they ride the wire through remoteWire and
+	// controlplane.policyWire. Not yet enforced: validate refuses them.
+	UserLimits       []UserLimit `json:"-"`
+	DefaultUserLimit *UserLimit  `json:"-"`
+	AnonymousLimit   *UserLimit  `json:"-"`
+	// CostBlockedUsers is the fleet cost block list the control plane computes
+	// and serves. Wire only: never read from YAML, never stored in a policy
+	// version. json:"-" for rule X2; remoteWire carries it.
+	CostBlockedUsers []CostBlockedUser `json:"-"`
 	// RegisteredAgents is the control plane's agent registry as workers see it
 	// (id, status, key thumbprints), sorted by id. Never set from YAML. json:"-"
 	// for rule X2 like BlockedUsers; it rides the wire through
@@ -66,6 +77,11 @@ type Policy struct {
 	// (env|echo|aws). Optional sibling of Secrets; omitted => env (byte-identical
 	// to today). LOCAL only this phase (never on the wire).
 	SecretStore SecretStoreConfig `json:"-"`
+	// PerUserSecrets is the CP-local per-user secrets block (W-P3-PUS-02): the
+	// switch and the value-free per-user mappings. json:"-" keeps it off GET
+	// /policy and SettingsWire; workers get the mappings only as a signed-bundle
+	// section (W-P3-PUS-08). Zero value (block absent) = disabled.
+	PerUserSecrets PerUserSecretsConfig `json:"-"`
 	// CacheTTLSeconds is the secret cache time-to-live in seconds.
 	CacheTTLSeconds int `json:"-"`
 	// LogLevel and LogFormat configure observability output.
@@ -123,6 +139,10 @@ type Policy struct {
 	// client, role groups, session bounds). It is read by the control plane from
 	// --config only and never leaves it: json:"-" keeps it off the worker wire.
 	Console ConsoleConfig `json:"-"`
+	// Consent is the control-plane-local consent sign-in config (the warden-portal
+	// OIDC client, portal session bounds, IdP link). Read from --config only
+	// (LoadConsent) and json:"-" keeps it off the worker wire. Disabled by default.
+	Consent ConsentConfig `json:"-"`
 	// Keys is the control-plane-local signing-key subsystem (token and bundle
 	// signing keys, the worker CA key store). Like Console it is read from
 	// --config only (LoadKeys) and json:"-" keeps it off the worker wire.
@@ -188,6 +208,10 @@ func (p Policy) DeepCopy() Policy {
 	}
 	cp.Denylist = append([]DenylistEntry(nil), p.Denylist...)
 	cp.BlockedUsers = append([]BlockedUser(nil), p.BlockedUsers...)
+	cp.UserLimits = copyUserLimits(p.UserLimits)
+	cp.DefaultUserLimit = copyUserLimitPtr(p.DefaultUserLimit)
+	cp.AnonymousLimit = copyUserLimitPtr(p.AnonymousLimit)
+	cp.CostBlockedUsers = append([]CostBlockedUser(nil), p.CostBlockedUsers...)
 	if p.RegisteredAgents != nil {
 		cp.RegisteredAgents = make([]RegisteredAgent, len(p.RegisteredAgents))
 		for i, a := range p.RegisteredAgents {
@@ -266,6 +290,7 @@ func (p Policy) DeepCopy() Policy {
 	// independent backing array is a full deep copy.
 	cp.LLMProviders = append([]LLMProvider(nil), p.LLMProviders...)
 	cp.Upstream.AllowPrivateCIDRs = append([]string(nil), p.Upstream.AllowPrivateCIDRs...)
+	cp.PerUserSecrets = p.PerUserSecrets.deepCopy()
 	return cp
 }
 
@@ -370,10 +395,16 @@ type rawConfig struct {
 		Denylist  []DenylistEntry  `yaml:"denylist"`
 		// BlockedUsers: the user block list (see BlockedUser).
 		BlockedUsers []BlockedUser `yaml:"blockedUsers"`
+		// UserLimits, DefaultUserLimit, AnonymousLimit: per-user limits (see
+		// UserLimit). costBlockedUsers is wire only and has no key here.
+		UserLimits       []UserLimit `yaml:"userLimits"`
+		DefaultUserLimit *UserLimit  `yaml:"defaultUserLimit"`
+		AnonymousLimit   *UserLimit  `yaml:"anonymousLimit"`
 	} `yaml:"policy"`
-	Secrets     []SecretMapping `yaml:"secrets"`
-	SecretStore *rawSecretStore `yaml:"secretStore"`
-	Cache       struct {
+	Secrets        []SecretMapping    `yaml:"secrets"`
+	SecretStore    *rawSecretStore    `yaml:"secretStore"`
+	PerUserSecrets *rawPerUserSecrets `yaml:"perUserSecrets"`
+	Cache          struct {
 		TTL int `yaml:"ttl"`
 	} `yaml:"cache"`
 	Logging struct {
@@ -396,6 +427,7 @@ type rawConfig struct {
 	Integrations  []rawIntegration  `yaml:"integrations"`
 	Detection     *rawDetection     `yaml:"detection"`
 	Console       *rawConsole       `yaml:"console"`
+	Consent       *rawConsent       `yaml:"consent"`
 	Keys          *rawKeys          `yaml:"keys"`
 	TokenService  *rawTokenService  `yaml:"tokenService"`
 	WorkerCA      *rawWorkerCA      `yaml:"workerCA"`
@@ -438,14 +470,17 @@ func parse(data []byte) (*LocalYAMLProvider, error) {
 	}
 
 	policy := Policy{
-		Allowlist:       raw.Policy.Allowlist,
-		Denylist:        raw.Policy.Denylist,
-		BlockedUsers:    normalizeBlockedUsers(raw.Policy.BlockedUsers),
-		Secrets:         raw.Secrets,
-		SecretStore:     parseSecretStore(raw.SecretStore),
-		CacheTTLSeconds: raw.Cache.TTL,
-		LogLevel:        raw.Logging.Level,
-		LogFormat:       raw.Logging.Format,
+		Allowlist:        raw.Policy.Allowlist,
+		Denylist:         raw.Policy.Denylist,
+		BlockedUsers:     normalizeBlockedUsers(raw.Policy.BlockedUsers),
+		UserLimits:       raw.Policy.UserLimits,
+		DefaultUserLimit: raw.Policy.DefaultUserLimit,
+		AnonymousLimit:   raw.Policy.AnonymousLimit,
+		Secrets:          raw.Secrets,
+		SecretStore:      parseSecretStore(raw.SecretStore),
+		CacheTTLSeconds:  raw.Cache.TTL,
+		LogLevel:         raw.Logging.Level,
+		LogFormat:        raw.Logging.Format,
 	}
 	policy.Listen = raw.Listen
 	policy.AdminListen = raw.AdminListen
@@ -520,6 +555,11 @@ func parse(data []byte) (*LocalYAMLProvider, error) {
 		return nil, err
 	}
 	policy.Console = console
+	consent, err := parseConsent(raw.Consent)
+	if err != nil {
+		return nil, err
+	}
+	policy.Consent = consent
 	keysCfg, err := parseKeys(raw.Keys)
 	if err != nil {
 		return nil, err
@@ -553,7 +593,15 @@ func parse(data []byte) (*LocalYAMLProvider, error) {
 	policy.DNS = parseDNS(raw.DNS)
 	policy.Upstream = parseUpstream(raw.Upstream)
 	policy.Proxy = parseProxy(raw.Proxy)
+	perUser, err := parsePerUserSecrets(raw.PerUserSecrets)
+	if err != nil {
+		return nil, err
+	}
+	policy.PerUserSecrets = perUser
 
+	if err := NormalizeUserLimits(&policy); err != nil {
+		return nil, err
+	}
 	if err := validate(policy); err != nil {
 		return nil, err
 	}
@@ -588,6 +636,12 @@ func parseDurationField(name, raw string, dst *time.Duration) error {
 // validate helper (defined alongside that domain's types).
 func validate(p Policy) error {
 	if err := ValidateBlockedUsers(p.BlockedUsers); err != nil {
+		return err
+	}
+	if err := ValidateCostBlockedUsers(p.CostBlockedUsers); err != nil {
+		return err
+	}
+	if err := ValidateUserLimits(p); err != nil {
 		return err
 	}
 	// A control-plane-managed worker (controlPlane configured, not local-only)
@@ -715,11 +769,13 @@ func validate(p Policy) error {
 		if s.Placeholder == "" {
 			return fmt.Errorf("config: secrets[%d]: placeholder is required", i)
 		}
-		// cp/ is reserved for control-plane material (W-P2-WCA-07): a placeholder
-		// naming it would have a worker inject that value upstream. The message
-		// names the entry only; it does not echo the placeholder.
-		if IsReservedSecretKey(s.Placeholder) {
-			return fmt.Errorf("config: secrets[%d]: placeholder names the reserved %q secret namespace", i, ReservedSecretNamespace+"/")
+		// cp/ is reserved for control-plane material (W-P2-WCA-07) and users/,
+		// idp/, revoking/ and oauth-clients/ for per-user credentials
+		// (W-P3-CSIG-06): a placeholder naming one would have a worker inject
+		// that value upstream. The message names the entry and the namespace
+		// only; it does not echo the placeholder.
+		if ns, ok := ReservedSecretNamespaceOf(s.Placeholder); ok {
+			return fmt.Errorf("config: secrets[%d]: invalid_secret_key: reserved namespace %q (placeholder names a control-plane-only secret key)", i, ns+"/")
 		}
 		if envBackend && s.EnvVar == "" {
 			return fmt.Errorf("config: secrets[%d]: envVar is required for the env secret backend", i)
@@ -739,6 +795,9 @@ func validate(p Policy) error {
 			return fmt.Errorf("config: secrets: duplicate placeholder %q", s.Placeholder)
 		}
 		seen[s.Placeholder] = struct{}{}
+	}
+	if err := validatePerUserSecrets(p.PerUserSecrets, p.Secrets); err != nil {
+		return err
 	}
 	if p.CacheTTLSeconds < 0 {
 		return fmt.Errorf("config: cache.ttl must not be negative")
@@ -790,6 +849,9 @@ func validate(p Policy) error {
 		return err
 	}
 	if err := validateConsole(p.Console); err != nil {
+		return err
+	}
+	if err := validateConsent(p.Consent, p.Console.OIDC.RedirectURL); err != nil {
 		return err
 	}
 	if err := validateDetection(p.Detection); err != nil {

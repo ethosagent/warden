@@ -34,6 +34,10 @@ import (
 	"github.com/ethosagent/warden/internal/detect"
 	"github.com/ethosagent/warden/internal/integration"
 	"github.com/ethosagent/warden/internal/keys"
+	"github.com/ethosagent/warden/internal/oauthbroker"
+	oauthexchange "github.com/ethosagent/warden/internal/oauthbroker/adapters/exchange"
+	oauthhttpclient "github.com/ethosagent/warden/internal/oauthbroker/adapters/httpclient"
+	oauthbrokersqlite "github.com/ethosagent/warden/internal/oauthbroker/adapters/sqlite"
 	"github.com/ethosagent/warden/internal/observability"
 	"github.com/ethosagent/warden/internal/secrets"
 )
@@ -155,6 +159,23 @@ type Params struct {
 	// keys.enabled is true and keys.store.backend is aws, and KeyStore is nil.
 	KeysAWSClient secrets.AWSSecretsClient
 
+	// UserStoreAWSClient, when set, is the AWS Secrets Manager client
+	// consent.store uses instead of one built from the CP environment or
+	// instance role (tests and the harness inject a fake). It is only read when
+	// consent is enabled with consent.store.backend aws.
+	UserStoreAWSClient secrets.AWSSecretsClient
+
+	// OAuthAllowPrivateCIDRs exempts CIDRs from the SSRF blocklist for the OAuth
+	// broker's provider calls (the code exchange): a GitHub Enterprise Server on
+	// a private network, or a loopback provider fake in the harness. It is a
+	// test and lab seam with no flag or config key yet, empty in a normal
+	// deployment, and the control plane logs a WARN when it is set.
+	OAuthAllowPrivateCIDRs []string
+
+	// Dev (--dev) is development mode. Today it only allows the
+	// non-production echo consent.store backend.
+	Dev bool
+
 	// ErrOut receives the operational log while audit.jsonLog writes to
 	// stdout (the log moves off stdout so it carries only warden.admin.v1
 	// lines). Nil means os.Stderr. Tests pass a buffer.
@@ -179,6 +200,12 @@ func activeTestHooks(p Params) []string {
 	}
 	if p.KeysAWSClient != nil {
 		hooks = append(hooks, "KeysAWSClient")
+	}
+	if p.UserStoreAWSClient != nil {
+		hooks = append(hooks, "UserStoreAWSClient")
+	}
+	if len(p.OAuthAllowPrivateCIDRs) > 0 {
+		hooks = append(hooks, "OAuthAllowPrivateCIDRs")
 	}
 	return hooks
 }
@@ -313,6 +340,13 @@ func Run(ctx context.Context, out io.Writer, p Params) error {
 			"hint", "set console.auth: oidc (see docs/control-plane.md, \"Migrating from none to oidc\")")
 	}
 
+	// The consent block, like console:, comes from --config only. Nil (absent or
+	// enabled: false) means no portal route, table or goroutine below.
+	consentCfg, err := resolveConsent(logger, configPath, servedPath, stateDir, consoleCfg, pol.Identity.Issuer, os.Getenv)
+	if err != nil {
+		return fail(err)
+	}
+
 	if err := checkAdminAuditFlags(consoleCfg, stateDir, p); err != nil {
 		return fail(err)
 	}
@@ -373,7 +407,7 @@ func Run(ctx context.Context, out io.Writer, p Params) error {
 		// --policy-store or console.adminAudit never trips the downgrade guard.
 		// The open is not cancellable: a shutdown signal must not abandon a
 		// migration half way through boot.
-		state, err = cpstate.Open(context.WithoutCancel(ctx), statePath, stateMigrationsWithApprovals(stateMigrationsFor(keysCfg, consoleCfg, tokenCfg), consoleCfg.Approvals))
+		state, err = cpstate.Open(context.WithoutCancel(ctx), statePath, stateMigrationsWithBroker(stateMigrationsWithApprovals(stateMigrationsFor(keysCfg, consoleCfg, tokenCfg), consoleCfg.Approvals), oauthBrokerWanted(consentCfg)))
 		if err != nil {
 			return fail(fmt.Errorf("control-plane: state db: %w", err))
 		}
@@ -445,11 +479,16 @@ func Run(ctx context.Context, out io.Writer, p Params) error {
 			dbPath = "warden-fleet.db"
 		}
 	}
+	var storeNow func() time.Time // nil = time.Now (production)
+	if p.Clock != nil {
+		storeNow = p.Clock.Now
+	}
 	store, err := analytics.NewFleetStore(analytics.FleetConfig{
 		Provider:      p.AnalyticsProvider,
 		SQLitePath:    dbPath,
 		RetentionDays: p.RetentionDays,
 		MaxEvents:     maxEvents,
+		Now:           storeNow,
 	})
 	if err != nil {
 		return fail(fmt.Errorf("control-plane: analytics store: %w", err))
@@ -491,6 +530,41 @@ func Run(ctx context.Context, out io.Writer, p Params) error {
 	secretStore, err := NewSecretStore(pol.SecretStore, logger)
 	if err != nil {
 		return fail(fmt.Errorf("control-plane: secret store: %w", err))
+	}
+	// The CP-only user credential store (consent.store). It is checked against
+	// the secretStore the CP distributes and is never mounted on a route.
+	var userStore secrets.SecretStore
+	if consentCfg != nil {
+		userStore, err = NewUserStore(ctx, consentCfg.Store, UserStoreOptions{
+			Distributed: pol.SecretStore, Keys: keysCfg, Dev: p.Dev,
+			AWSClient: p.UserStoreAWSClient, Logger: logger,
+		})
+		if err != nil {
+			return fail(err)
+		}
+		// BRKR-03: build the OAuth registry with NewClientSecretResolver(userStore).
+		if err := checkUserStorePersistent(consentCfg, userStore); err != nil {
+			return fail(err)
+		}
+		// Providers without a persistent consent.store would sign users in and
+		// then never keep a token: refuse (W-P3-BRKR-03).
+		if err := checkOAuthBrokerStore(consentCfg, userStore); err != nil {
+			return fail(err)
+		}
+	}
+	// perUserSecrets (W-P3-PUS-02) needs consent.store, the token service and
+	// signed bundles; refuse to start without them rather than serve mappings
+	// no request could use safely.
+	if err := checkPerUserSecretsStartup(pol.PerUserSecrets, consentCfg, userStore, tokenCfg.Enabled, bundlesCfg); err != nil {
+		return fail(err)
+	}
+	logPerUserSecrets(logger, pol.PerUserSecrets)
+	// The signed-bundle sections re-read the block from the served config on
+	// every build and re-run the same startup check before serving it
+	// (W-P3-PUS-08), so an edit made while running never bypasses it.
+	perUserLoad := func() (config.PerUserSecretsConfig, error) { return loadPerUserSecrets(servedPath) }
+	perUserCheck := func(c config.PerUserSecretsConfig) error {
+		return checkPerUserSecretsStartup(c, consentCfg, userStore, tokenCfg.Enabled, bundlesCfg)
 	}
 
 	// clk is the CP's resolved time port (nil = clock.Real(), the production
@@ -598,6 +672,11 @@ func Run(ctx context.Context, out io.Writer, p Params) error {
 		// resolveConsole already proved the variable is non-empty.
 		clientSecret = strings.TrimSpace(os.Getenv(consoleCfg.OIDC.ClientSecretEnv))
 	}
+	var consentSecret string
+	if consentCfg != nil {
+		// resolveConsent already proved the variable is non-empty.
+		consentSecret = strings.TrimSpace(os.Getenv(consentCfg.OIDC.ClientSecretEnv))
+	}
 
 	// Interfaces stay nil (not a typed nil) when the stores were not built.
 	var (
@@ -619,6 +698,42 @@ func Run(ctx context.Context, out io.Writer, p Params) error {
 	if state != nil {
 		agents = agentregsqlite.New(state, agentregsqlite.WithClock(clk), agentregsqlite.WithLogger(logger))
 		agentStore = agents
+	}
+
+	// The OAuth broker (consent.providers): the provider registry reads every
+	// clientSecretEnv now, so a missing variable stops startup; the grant store
+	// sits on the state DB opened with the broker migrations above. Without a
+	// state dir the broker stays off (no cpstate to hold attempts), loudly.
+	var (
+		oauthRegistry  *oauthbroker.Registry
+		grantStore     oauthbroker.GrantStore
+		oauthExchanger oauthbroker.TokenExchanger
+	)
+	if oauthBrokerWanted(consentCfg) {
+		if state == nil {
+			logger.Warn("control plane: consent.providers is set but --state-dir is not; the OAuth broker is off (no /connect routes)")
+		} else {
+			// One SSRF-safe provider client serves refresh and revoke; only an
+			// explicit allow-list reaches a private address. (Options.Resolver
+			// for clientSecretKey is wired when the client-secret store lands.)
+			providerHTTP, herr := oauthhttpclient.New(p.OAuthAllowPrivateCIDRs, nil)
+			if herr != nil {
+				return fail(fmt.Errorf("control-plane: oauth provider client: %w", herr))
+			}
+			oauthRegistry, err = oauthbroker.NewRegistry(consentCfg.Providers, oauthbroker.Options{
+				LookupEnv: os.LookupEnv, Now: clk.Now, Logger: logger, HTTPClient: providerHTTP,
+			})
+			if err != nil {
+				return fail(fmt.Errorf("control-plane: oauth providers: %w", err))
+			}
+			grantStore = oauthbrokersqlite.New(state, oauthbrokersqlite.Options{Clock: clk})
+			// The code exchange dials through the SSRF-safe dialer; only an
+			// explicit allow-list reaches a private address.
+			oauthExchanger, err = oauthexchange.New(oauthexchange.Options{AllowPrivate: p.OAuthAllowPrivateCIDRs, Now: clk.Now})
+			if err != nil {
+				return fail(fmt.Errorf("control-plane: oauth exchange client: %w", err))
+			}
+		}
 	}
 
 	srv := New(Config{
@@ -650,7 +765,15 @@ func Run(ctx context.Context, out io.Writer, p Params) error {
 		AlertDBPath:         alertDBPath,
 		SecretStore:         secretStore,
 		Console:             consoleCfg,
+		Consent:             consentCfg,
+		OAuthRegistry:       oauthRegistry,
+		GrantStore:          grantStore,
+		UserStore:           userStore,
+		OAuthExchanger:      oauthExchanger,
+		PerUserLoad:         perUserLoad,
+		PerUserCheck:        perUserCheck,
 		ClientSecret:        clientSecret,
+		ConsentClientSecret: consentSecret,
 		Now:                 clk.Now,
 
 		// The CP's own admin bearer. An explicit --admin-token-env never falls
@@ -780,6 +903,16 @@ func Run(ctx context.Context, out io.Writer, p Params) error {
 				_ = srv.integrationsStore.Close() // Start never ran, so nothing else closes it
 			}
 			return fail(errors.New("control-plane: --policy-store=versioned: the head policy failed to load (see the log above); refusing to start"))
+		}
+		// Workers get the head from policy_versions, which `warden policy import`
+		// can write while the CP is stopped: the issuer bindings checked against
+		// the served YAML at startup must hold for the head too.
+		wire, _, _, _ := srv.policy.snapshot()
+		if err := srv.checkIssuerBindings(wire.Settings); err != nil {
+			if srv.integrationsStore != nil {
+				_ = srv.integrationsStore.Close() // Start never ran, so nothing else closes it
+			}
+			return fail(fmt.Errorf("control-plane: --policy-store=versioned: the head policy breaks an identity.issuer binding: %w", err))
 		}
 		// First versioned start: the served YAML becomes version 1, with the
 		// served /policy bytes and ETag unchanged (W-P1-PVER-07). Not

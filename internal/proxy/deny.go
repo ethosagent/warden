@@ -2,7 +2,6 @@ package proxy
 
 import (
 	"log/slog"
-	"time"
 
 	"github.com/ethosagent/warden/internal/analytics"
 	"github.com/ethosagent/warden/internal/denyreason"
@@ -30,6 +29,11 @@ type denyExtra struct {
 	SwappedRefs    []string
 	Evidence       []string
 	AddrClass      string // bounded address class behind an ssrf_* reason (#391)
+	// CostUSD and Provider price a response a deny cut after the upstream
+	// answered, charged to a per-user cost cap (W-P3-PUL-04, see cutCost), so
+	// the ledger reseed and the fleet rollup count it. Zero otherwise.
+	CostUSD  float64
+	Provider string
 }
 
 // emitDeny records one request-scoped deny — the analytics event, the
@@ -39,7 +43,7 @@ type denyExtra struct {
 // gatewayDenyReason. The caller writes the client response.
 func (p *Proxy) emitDeny(s *requestScope, reason denyreason.Reason, extra ...denyExtra) {
 	ev := analytics.Event{
-		Timestamp: time.Now(),
+		Timestamp: p.eventNow(),
 		Domain:    s.domain,
 		Port:      s.port,
 		Protocol:  s.proto,
@@ -47,6 +51,10 @@ func (p *Proxy) emitDeny(s *requestScope, reason denyreason.Reason, extra ...den
 		URL:       s.eventURL(),
 		Decision:  "deny",
 		Reason:    string(reason),
+		// The per-user limit rule userLimitStage resolved for this request
+		// (empty before that stage or when no rule applies), so a later deny
+		// is attributed to the rule's budget too.
+		LimitRule: s.limitRule,
 	}
 	for _, x := range extra {
 		if x.Protocol != "" {
@@ -65,7 +73,10 @@ func (p *Proxy) emitDeny(s *requestScope, reason denyreason.Reason, extra ...den
 		ev.SwappedRefs = x.SwappedRefs
 		ev.Evidence = x.Evidence
 		ev.AddrClass = x.AddrClass
+		ev.CostUSD = x.CostUSD
+		ev.Provider = x.Provider
 	}
+	s.stampUserToken(&ev)
 	p.emitDenyEvent(s.resolved(), ev)
 }
 
@@ -101,7 +112,7 @@ func (p *Proxy) emitDenyEventDetail(ci connIdentity, ev analytics.Event, detail 
 		Method: ev.Method, URL: ev.URL, Decision: "deny",
 		ResponseStatus: ev.ResponseStatus, SecretRef: ev.SecretRef,
 		JudgeReason: ev.JudgeReason, Reason: ev.Reason, Detail: detail,
-		AddrClass: ev.AddrClass, ID: ci,
+		AddrClass: ev.AddrClass, LimitRule: ev.LimitRule, ID: ci,
 	})
 }
 

@@ -39,7 +39,16 @@
 //	SetBundleState:               warden.bundle.seq, warden.bundle.age_seconds, warden.bundle.stale
 //	                              gauges, no labels (a kid is never a label)
 //	RecordSignInStarted(outcome): started, reused, rate_limited, issuer_unreachable
+//	RecordCPUserTokenRefresh:     warden.cp.user_token.refresh.total{provider,outcome}; outcome is the closed
+//	                              set of oauthbroker user-token refresh outcomes, anything else is "other";
+//	                              no user, agent or sub label (provider is a registered id or "other")
+//	RecordCPUserTokenWritebackFailure: warden.cp.user_token.writeback_failures.total, no labels
 //	RecordBlocklist*:             unlabelled (an entry count and a closed-session count)
+//	RecordUserLimitDenied(kind):  warden.user_limit.denied.total{kind}: rate, cost, unmeasurable;
+//	                              any other value is recorded as "other". Never a user, email,
+//	                              group or rule label.
+//	RegisterUserLimitBuckets:     warden.user_limit.buckets gauge and
+//	                              warden.user_limit.bucket_cap_denied.total counter, no labels
 //
 // Disabled mode is free: when Config.Enabled is false (or the *Metrics is nil)
 // New returns a nil *Metrics and a nil http.Handler, and every record method is
@@ -102,29 +111,32 @@ type Metrics struct {
 	provider *sdkmetric.MeterProvider
 	meter    metric.Meter
 
-	requests       metric.Int64Counter
-	blocked        metric.Int64Counter
-	secretSwaps    metric.Int64Counter
-	scanFindings   metric.Int64Counter
-	judge          metric.Int64Counter
-	scoped         metric.Int64Counter
-	identityVerify metric.Int64Counter
-	signInStarted  metric.Int64Counter
-	auditLines     metric.Int64Counter
-	auditErrors    metric.Int64Counter
-	auditDropped   metric.Int64Counter
-	addedLatency   metric.Float64Histogram
-	breakerOpen    metric.Int64UpDownCounter
-	cacheStale     metric.Int64UpDownCounter
-	buildInfo      metric.Int64Gauge
-	blocklistSize  metric.Int64Gauge
-	blocklistCut   metric.Int64Counter
-	clockSkew      metric.Float64Gauge
-	certRenewals   metric.Int64Counter
-	bundleRejected metric.Int64Counter
-	bundleSeq      metric.Int64Gauge
-	bundleAge      metric.Float64Gauge
-	bundleStale    metric.Int64Gauge
+	requests           metric.Int64Counter
+	blocked            metric.Int64Counter
+	secretSwaps        metric.Int64Counter
+	scanFindings       metric.Int64Counter
+	judge              metric.Int64Counter
+	scoped             metric.Int64Counter
+	userLimitDeny      metric.Int64Counter
+	identityVerify     metric.Int64Counter
+	signInStarted      metric.Int64Counter
+	cpUserTokenRefresh metric.Int64Counter
+	cpUserTokenWBFail  metric.Int64Counter
+	auditLines         metric.Int64Counter
+	auditErrors        metric.Int64Counter
+	auditDropped       metric.Int64Counter
+	addedLatency       metric.Float64Histogram
+	breakerOpen        metric.Int64UpDownCounter
+	cacheStale         metric.Int64UpDownCounter
+	buildInfo          metric.Int64Gauge
+	blocklistSize      metric.Int64Gauge
+	blocklistCut       metric.Int64Counter
+	clockSkew          metric.Float64Gauge
+	certRenewals       metric.Int64Counter
+	bundleRejected     metric.Int64Counter
+	bundleSeq          metric.Int64Gauge
+	bundleAge          metric.Float64Gauge
+	bundleStale        metric.Int64Gauge
 }
 
 // ShutdownFunc flushes and closes the meter provider. It is always non-nil; in
@@ -271,6 +283,12 @@ func newMetrics(provider *sdkmetric.MeterProvider, serviceVersion string) (*Metr
 	); err != nil {
 		return nil, fmt.Errorf("observability: policy scoped counter: %w", err)
 	}
+	if m.userLimitDeny, err = meter.Int64Counter(
+		"warden.user_limit.denied.total",
+		metric.WithDescription("Requests refused by a per-user limit, by kind (rate, cost, unmeasurable)."),
+	); err != nil {
+		return nil, fmt.Errorf("observability: user limit denied counter: %w", err)
+	}
 	if m.auditLines, err = meter.Int64Counter(
 		"warden.auditlog.lines.total",
 		metric.WithDescription("JSON decision stream lines written, by schema."),
@@ -300,6 +318,18 @@ func newMetrics(provider *sdkmetric.MeterProvider, serviceVersion string) (*Metr
 		metric.WithDescription("Challenge-mode sign-in requests by outcome (started, reused, rate_limited, issuer_unreachable)."),
 	); err != nil {
 		return nil, fmt.Errorf("observability: identity sign-in counter: %w", err)
+	}
+	if m.cpUserTokenRefresh, err = meter.Int64Counter(
+		"warden.cp.user_token.refresh.total",
+		metric.WithDescription("Control-plane per-user token mints by provider and outcome (cache, stored, refreshed, grant_missing, scope_insufficient, reconsent_required, unavailable)."),
+	); err != nil {
+		return nil, fmt.Errorf("observability: cp user token refresh counter: %w", err)
+	}
+	if m.cpUserTokenWBFail, err = meter.Int64Counter(
+		"warden.cp.user_token.writeback_failures.total",
+		metric.WithDescription("Rotated refresh tokens the control plane could not persist after every retry."),
+	); err != nil {
+		return nil, fmt.Errorf("observability: cp user token writeback counter: %w", err)
 	}
 	if m.clockSkew, err = meter.Float64Gauge(
 		"warden.controlplane.clock_skew_seconds",
@@ -493,6 +523,85 @@ func (m *Metrics) RecordScoped(result string) {
 	))
 }
 
+// userLimitKinds is the allowlist of warden.user_limit.denied.total kinds.
+var userLimitKinds = setOf("rate", "cost", "unmeasurable")
+
+// RecordUserLimitDenied increments warden.user_limit.denied.total{kind}. kind
+// is bounded (rate|cost|unmeasurable, anything else is "other"); there is
+// deliberately no user, email, group or rule label.
+func (m *Metrics) RecordUserLimitDenied(kind string) {
+	if m == nil {
+		return
+	}
+	m.userLimitDeny.Add(context.Background(), 1, metric.WithAttributes(
+		attribute.String("kind", boundedLabel(userLimitKinds, kind)),
+	))
+}
+
+// RegisterUserLimitBuckets wires two unlabelled observables read on each
+// collection: warden.user_limit.buckets (open per-user rate buckets) and
+// warden.user_limit.bucket_cap_denied.total (charges refused because the
+// bucket table was full). Nil-safe no-op when metrics are disabled; call once
+// at assembly.
+func (m *Metrics) RegisterUserLimitBuckets(buckets func() int64, capDenied func() int64) error {
+	if m == nil {
+		return nil
+	}
+	if _, err := m.meter.Int64ObservableGauge(
+		"warden.user_limit.buckets",
+		metric.WithDescription("Open per-user rate-limit buckets on this worker."),
+		metric.WithInt64Callback(func(_ context.Context, o metric.Int64Observer) error {
+			o.Observe(buckets())
+			return nil
+		}),
+	); err != nil {
+		return fmt.Errorf("observability: user limit buckets gauge: %w", err)
+	}
+	if _, err := m.meter.Int64ObservableCounter(
+		"warden.user_limit.bucket_cap_denied.total",
+		metric.WithDescription("Per-user limit charges refused (fail closed) because the bucket table was full."),
+		metric.WithInt64Callback(func(_ context.Context, o metric.Int64Observer) error {
+			o.Observe(capDenied())
+			return nil
+		}),
+	); err != nil {
+		return fmt.Errorf("observability: user limit bucket cap counter: %w", err)
+	}
+	return nil
+}
+
+// RegisterUserCostLedger registers the worker's per-user cost ledger
+// counters (W-P3-PUL-04), read on each collection: ledger keys refused because
+// the ledger was full (those users are refused, fail closed), and boot-time
+// ledger seeds from the local store that failed (the ledger then started
+// empty, fail open). Unlabelled: never a sub, email, group or rule. Nil-safe.
+func (m *Metrics) RegisterUserCostLedger(refused func() int64, seedFailures func() int64) error {
+	if m == nil {
+		return nil
+	}
+	if _, err := m.meter.Int64ObservableCounter(
+		"warden.user_cost.ledger_refused.total",
+		metric.WithDescription("New per-user cost ledger keys refused (fail closed) because the ledger was full."),
+		metric.WithInt64Callback(func(_ context.Context, o metric.Int64Observer) error {
+			o.Observe(refused())
+			return nil
+		}),
+	); err != nil {
+		return fmt.Errorf("observability: user cost ledger refused counter: %w", err)
+	}
+	if _, err := m.meter.Int64ObservableCounter(
+		"warden.user_cost.seed_failures.total",
+		metric.WithDescription("Boot-time seeds of the per-user cost ledger from the local store that failed; the ledger started empty."),
+		metric.WithInt64Callback(func(_ context.Context, o metric.Int64Observer) error {
+			o.Observe(seedFailures())
+			return nil
+		}),
+	); err != nil {
+		return fmt.Errorf("observability: user cost seed failures counter: %w", err)
+	}
+	return nil
+}
+
 const identityOtherVal = "other"
 
 var (
@@ -655,6 +764,37 @@ func (m *Metrics) RecordSignInStarted(outcome string) {
 	m.signInStarted.Add(context.Background(), 1, metric.WithAttributes(
 		attribute.String("outcome", outcome),
 	))
+}
+
+// userTokenOutcomes is the closed outcome set of RecordCPUserTokenRefresh.
+var userTokenOutcomes = map[string]bool{
+	"cache": true, "stored": true, "refreshed": true, "grant_missing": true, "scope_insufficient": true,
+	"reconsent_required": true, "unavailable": true,
+}
+
+// RecordCPUserTokenRefresh increments warden.cp.user_token.refresh.total
+// {provider,outcome}. provider must already be a registered provider id or
+// "other" (the caller maps it); an unknown outcome is recorded as "other".
+func (m *Metrics) RecordCPUserTokenRefresh(provider, outcome string) {
+	if m == nil {
+		return
+	}
+	if !userTokenOutcomes[outcome] {
+		outcome = "other"
+	}
+	m.cpUserTokenRefresh.Add(context.Background(), 1, metric.WithAttributes(
+		attribute.String("provider", provider),
+		attribute.String("outcome", outcome),
+	))
+}
+
+// RecordCPUserTokenWritebackFailure increments
+// warden.cp.user_token.writeback_failures.total (no labels).
+func (m *Metrics) RecordCPUserTokenWritebackFailure() {
+	if m == nil {
+		return
+	}
+	m.cpUserTokenWBFail.Add(context.Background(), 1)
 }
 
 // RecordBlocklistEntries sets the warden.blocklist.entries gauge to the number

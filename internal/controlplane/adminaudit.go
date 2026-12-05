@@ -18,6 +18,8 @@ import (
 	"github.com/ethosagent/warden/internal/cpstate"
 	"github.com/ethosagent/warden/internal/integration"
 	"github.com/ethosagent/warden/internal/keys/adapters/metastore"
+	oauthbrokersqlite "github.com/ethosagent/warden/internal/oauthbroker/adapters/sqlite"
+	idplinksqlite "github.com/ethosagent/warden/internal/portal/adapters/sqlite"
 	tokensvcsqlite "github.com/ethosagent/warden/internal/tokensvc/adapters/sqlite"
 )
 
@@ -39,10 +41,13 @@ func StateMigrations() []cpstate.Migration {
 	var migs []cpstate.Migration
 	migs = append(migs, SessionMigrations()...)
 	migs = append(migs, OIDCPendingMigrations()...)
+	migs = append(migs, PortalSessionMigrations()...)
+	migs = append(migs, idplinksqlite.Migrations()...)
 	migs = append(migs, PolicyStoreMigrations()...)
 	migs = append(migs, BundleMigrations()...)
 	migs = append(migs, adminaudit.Migrations()...)
 	migs = append(migs, BlockMigrations()...)
+	migs = append(migs, UserCostMigrations()...)
 	migs = append(migs, WorkerTokenMigrations()...)
 	migs = append(migs, agentregsqlite.Migrations()...)
 	migs = append(migs, EnrollmentMigrations()...)
@@ -55,6 +60,9 @@ func StateMigrations() []cpstate.Migration {
 	// Feature-gated like the keys one: applied only with
 	// console.approvals.enabled (stateMigrationsWithApprovals).
 	migs = append(migs, sqlstore.Migrations()...)
+	// Feature-gated: applied only when the OAuth broker is enabled
+	// (stateMigrationsWithBroker, consent.providers set).
+	migs = append(migs, oauthbrokersqlite.Migrations()...)
 	return migs
 }
 

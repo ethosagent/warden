@@ -134,7 +134,10 @@ type Overrides struct {
 	// assembled async analytics writer's drain handle, so the L1 harness can
 	// persist everything queued the moment a scenario stops making traffic and
 	// read events back deterministically (h.Events()) instead of outwaiting the
-	// 250ms flush tick. Assembly-only like the rest of Overrides: no YAML key or
+	// 250ms flush tick. With audit.jsonLog on, the same Flush then drains the
+	// decision-stream sink the writer tees into (bounded at 5s,
+	// jsonLogCloseTimeout), so the decision log is as readable as the store.
+	// Assembly-only like the rest of Overrides: no YAML key or
 	// CLI flag can set it (enforced by TestOverridesAreNotConfigurable), and
 	// production never sets it — nil leaves boot byte-identical.
 	OnAnalyticsWriter func(AnalyticsFlusher)
@@ -172,7 +175,9 @@ func (o *Overrides) activeEgressHooks() []string {
 
 // AnalyticsFlusher is the drain capability of the async analytics writer: Flush
 // persists everything already queued and returns (analytics flush semantics —
-// no deadline, never a drop). A FAILED batch write is returned, not acked as
+// no deadline, never a drop). With audit.jsonLog on it then waits, at most 5s
+// (jsonLogCloseTimeout), for the decision-stream sink to write the lines those
+// events teed into it, and returns that wait's error if it times out. A FAILED batch write is returned, not acked as
 // persisted — the batch stays buffered for the next flush, and the caller
 // learns the read-your-writes view it asked for does not exist. It is the ONLY
 // surface handed out on the writer: no reach into the queue, the batch, or the
@@ -262,6 +267,12 @@ func Run(ctx context.Context, out io.Writer, p Params) error {
 		logger.Info("audit.jsonLog.output is stdout: operational logs moved to stderr so stdout carries only warden.decision.v1 lines")
 	}
 	logger.Info("effective listener config", eff.LogArgs()...)
+	// Per-user limit lint (W-P3-PUL-01): the effective CA, not just the YAML one.
+	limitsPol := pol
+	limitsPol.TLS.CACert = caCert
+	for _, msg := range config.LintUserLimits(limitsPol) {
+		logger.Warn(msg)
+	}
 
 	// Optional upstream DNS override (dns.upstreamResolver). When set, warden's
 	// OWN upstream dials — the proxy's CONNECT tunnels and TLS-terminated
@@ -682,10 +693,36 @@ func Run(ctx context.Context, out io.Writer, p Params) error {
 	} else {
 		evaluator = policy.NewEvaluator(pol)
 	}
+	// Per-user limit bucket gauge and bucket-table-full counter (W-P3-PUL-09):
+	// unlabelled, read live from the evaluator on each collection.
+	if ulErr := metrics.RegisterUserLimitBuckets(
+		func() int64 { return int64(evaluator.UserLimitBuckets()) },
+		func() int64 { return int64(evaluator.UserLimitCapDenials()) },
+	); ulErr != nil {
+		logger.Warn("user limit metrics not registered", "error", ulErr)
+	}
 
 	// Cost estimator: always on. It only attributes a heuristic dollar figure to
 	// traffic that matches a known provider domain; everything else is untouched.
 	costEstimator := cost.NewEstimator()
+	// Per-user daily spend ledger (W-P3-PUL-04): enforces dailyCostUSD on
+	// requests to destinations the estimator tracks. Seeded from today's local
+	// events so a restart keeps a capped user capped. A failed seed starts it
+	// empty (the cap is soft; fleet cost blocks still apply) and is logged.
+	userCost := cost.NewLedger(clk.Now)
+	var costSeedFailures int64
+	if n, seedErr := seedCostLedger(ctx, store, userCost, agentID); seedErr != nil {
+		costSeedFailures = 1
+		logger.Warn("user cost ledger not seeded from the local store; today's earlier spend is not counted", "error", seedErr)
+	} else if n > 0 {
+		logger.Debug("user cost ledger seeded", "keys", n)
+	}
+	if ucErr := metrics.RegisterUserCostLedger(
+		func() int64 { return int64(userCost.Refused()) },
+		func() int64 { return costSeedFailures },
+	); ucErr != nil {
+		logger.Warn("user cost metrics not registered", "error", ucErr)
+	}
 
 	// Optional auth transforms (OAuth2 / SigV4 / HMAC / API-key) per destination.
 	// The fetch client deliberately gets NO upstream.allowPrivateCIDRs: the SSRF
@@ -724,12 +761,14 @@ func Run(ctx context.Context, out io.Writer, p Params) error {
 	// it. Built (and its close deferred) BEFORE the async writer so the deferred
 	// LIFO order closes the sink AFTER asyncStore.Close() has drained its final
 	// batch into the tee. A path that cannot be opened fails startup here.
+	var sink *auditlog.Sink
 	if pol.Audit.JSONLog.Enabled {
 		sinkOpts := []auditlog.Option{}
 		if jsonLogOnStdout {
 			sinkOpts = append(sinkOpts, auditlog.WithWriter(out))
 		}
-		sink, sErr := auditlog.New(pol.Audit.JSONLog, newAuditMeta(pol, agentID), metrics, logger, sinkOpts...)
+		var sErr error
+		sink, sErr = auditlog.New(pol.Audit.JSONLog, newAuditMeta(pol, agentID), metrics, logger, sinkOpts...)
 		if sErr != nil {
 			return sErr
 		}
@@ -755,9 +794,12 @@ func Run(ctx context.Context, out io.Writer, p Params) error {
 	}
 	// Assembly-only harness seam (#363): hand the drain handle to whoever asked
 	// for it at assembly time. Production never sets OnAnalyticsWriter, so this
-	// is one nil check away from byte-identical behavior.
+	// is one nil check away from byte-identical behavior. With the decision
+	// stream on, the handle also drains the sink the writer tees into, so a
+	// reader of the decision log after Flush is as exact as a reader of the
+	// store.
 	if p.Overrides != nil && p.Overrides.OnAnalyticsWriter != nil {
-		p.Overrides.OnAnalyticsWriter(asyncStore)
+		p.Overrides.OnAnalyticsWriter(streamFlusher{analytics: asyncStore, sink: sink})
 	}
 
 	// Audit decorators wrap the analytics WRITE chain. Order matters and is load-
@@ -892,6 +934,7 @@ func Run(ctx context.Context, out io.Writer, p Params) error {
 		DLP:               dlpScanner,
 		Transformers:      transformers,
 		Cost:              costEstimator,
+		UserCost:          userCost,
 		UpstreamResolver:  upstreamDNS,
 
 		// Interception mode (#376): internal/config validated the proxy block
@@ -916,6 +959,7 @@ func Run(ctx context.Context, out io.Writer, p Params) error {
 		cfg.Inflight = p.Overrides.Inflight
 		if p.Overrides.Clock != nil {
 			cfg.IdentityClock = p.Overrides.Clock.Now
+			cfg.Now = p.Overrides.Clock.Now
 			idClk := p.Overrides.Clock
 			cfg.IdentityTimer = func(d time.Duration) proxy.IdentityTimer { return idClk.NewTimer(d) }
 		}

@@ -36,6 +36,7 @@ func (s *Server) mountDashboard(mux *http.ServeMux, dash *dashboard.Server) {
 		mux.Handle("/dashboard/", s.sessionAuditWrap(classify, dash.Handler()))
 		mux.Handle(sessionsAdminPath, http.NotFoundHandler())
 		s.mountTokenSessions(mux, classify, false)
+		s.mountPerUserSecrets(mux, classify, false)
 		mux.Handle(apiKeysPath, http.NotFoundHandler())
 		mux.Handle(apiKeysSubtree, http.NotFoundHandler())
 		return
@@ -50,6 +51,7 @@ func (s *Server) mountDashboard(mux *http.ServeMux, dash *dashboard.Server) {
 	// TODO(#39): a per-session rate limit arrives with the shared console limiter.
 	mux.Handle(sessionsAdminPath, s.apiKeyWrap(s.sessionAuditWrap(classify, requireRoleKeys(http.HandlerFunc(s.handleSessions), table, s.cfg.Console, s.cfg.Logger, s.apiKeyCounts, s.keyOwnerBlocked))))
 	s.mountTokenSessions(mux, classify, true)
+	s.mountPerUserSecrets(mux, classify, true)
 	s.mountAPIKeys(mux, classify, table)
 }
 
@@ -66,6 +68,7 @@ func cpDashboardRoutes() []dashboard.Route {
 		{Method: http.MethodGet, Path: tokenSessionsListPath, Action: "token_sessions.read"},
 		{Method: http.MethodPost, Path: tokenSessionsRevokeAllPath, Action: "token_sessions.revoke_all"},
 		{Method: http.MethodPost, Path: tokenSessionRevokePath, Action: "token_sessions.revoke"},
+		{Method: http.MethodPut, Path: perUserSecretsPath, Action: "per_user_secrets.write"},
 		{Method: http.MethodGet, Path: apiKeysPath, Action: "api_key.list"},
 		{Method: http.MethodPost, Path: apiKeysPath, Action: "api_key.create"},
 		{Method: http.MethodDelete, Path: apiKeysPath, Action: "api_key.revoke_owner"},
@@ -107,6 +110,75 @@ func (s *Server) registerAuthRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/auth/login", s.auth.handleLogin)
 	mux.Handle("/auth/callback", s.requestIDWrap(http.HandlerFunc(s.auth.handleCallback)))
 }
+
+// registerPortalRoutes mounts the consent portal's sign-in (W-P3-CSIG-02,
+// rule X9). They exist only when the consent block is enabled and a state DB
+// is open (s.portal is nil otherwise), so every /portal path is 404 without
+// one. None of them reads a console cookie, the sessions table, a bearer or an
+// API key.
+//
+//	GET /portal/login    no session (it is how one is obtained)
+//	GET /portal/callback no session; guards itself (state, purpose, browser cookie, PKCE, nonce)
+//	GET /portal          the minimal portal page; reads only the portal cookie
+//	GET /portal/api/me   requireSession (W-P3-CSIG-04)
+//	POST /portal/logout  requireSession, CSRF-checked
+//	/portal/             every other path: requireSession, then 404, so a
+//	                     signed-out browser is sent to sign in first and a
+//	                     later route (W-P3-PORT-*) slots in behind the same gate
+//
+// With admin audit on, the callback and logout get a request id and record
+// their own portal.login / portal.login_failed / portal.logout row.
+func (s *Server) registerPortalRoutes(mux *http.ServeMux) {
+	if s.portal == nil {
+		return
+	}
+	mux.HandleFunc(portalLoginPath, s.portal.handleLogin)
+	mux.Handle(portalCallbackPath, s.requestIDWrap(http.HandlerFunc(s.portal.handleCallback)))
+	mux.HandleFunc(portalHomePath, s.portal.handleHome)
+	mux.Handle(portalMePath, s.portalWrap(http.HandlerFunc(s.portal.handleMe)))
+	mux.Handle(portalLogoutPath, s.requestIDWrap(s.portalWrap(http.HandlerFunc(s.portal.handleLogout))))
+	mux.Handle(portalSubtree, s.portalWrap(http.NotFoundHandler()))
+}
+
+// registerConnectRoutes mounts the OAuth broker's connect routes (W-P3-BRKR-03)
+// only when the broker is enabled (initBroker); otherwise /connect/* is 404.
+//
+//	GET  /connect/start  portal session; changes nothing, 303 to the landing page
+//	POST /connect/start  portal session + CSRF/Origin; starts a PKCE flow, 303
+//	GET  /connect/callback  portal session; the provider's redirect target
+//	                     (W-P3-BRKR-04): exchanges the code and stores the grant
+//
+// Start goes through connectWrap: no portal session is 303 to /portal/login,
+// and no console credential (cookie, bearer, worker token, wak_ key) reaches
+// it. The callback goes through connectCallbackWrap: no session is a 401 page
+// and the code is never stored or replayed to a login redirect.
+func (s *Server) registerConnectRoutes(mux *http.ServeMux) {
+	if s.broker == nil || s.brokerHTTP == nil {
+		return
+	}
+	mux.Handle(connectStartPath, s.connectWrap(s.brokerHTTP.Start()))
+	mux.Handle(connectCallbackPath, s.connectCallbackWrap(s.brokerHTTP.Callback()))
+}
+
+// connectStartPath is the connect route's mux pattern, a literal so the
+// route-coverage walk can read it; TestConnectRoutePaths pins it to the
+// transport package's constant.
+const connectStartPath = "/connect/start"
+
+// connectCallbackPath is the provider's redirect target, pinned to
+// oauthbrokerhttp.CallbackPath by TestConnectCallbackRoutePath.
+const connectCallbackPath = "/connect/callback"
+
+// The portal's mux patterns, as literals so the route-coverage walk can read
+// them; TestPortalRoutePaths pins them to the portal package's constants.
+const (
+	portalLoginPath    = "/portal/login"
+	portalCallbackPath = "/portal/callback"
+	portalHomePath     = "/portal"
+	portalMePath       = "/portal/api/me"
+	portalLogoutPath   = "/portal/logout"
+	portalSubtree      = "/portal/"
+)
 
 // authMode is the console sign-in mode the dashboard reports as authMode:
 // "oidc" when console.auth is oidc, otherwise "none" (an absent console block

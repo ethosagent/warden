@@ -906,6 +906,335 @@ runs in the background with backoff, so an unreachable IdP never blocks startup 
 one `console_login` line (`result`, `reason`, `sub`, `duration_ms`), never a code, state,
 verifier, nonce or token.
 
+## Consent sign-in config (`consent:`)
+
+The `consent:` block configures the employee consent portal's sign-in: a
+dedicated `warden-portal` OIDC client, separate from the console's. Like
+`console:` it is control-plane-local: read from `--config` only (never the
+served copy under `--state-dir`, where a different block is ignored with a
+warning), never sent to workers, and kept byte-identical by the dashboard
+writers. An absent block or `enabled: false` changes nothing and mounts no
+route. The portal's sign-in routes are described under "Consent portal sign-in"
+below; the IdP link storage, the session middleware and logout arrive in later
+tickets of the consent sign-in feature.
+
+```yaml
+consent:
+  enabled: true
+  oidc:
+    issuer: https://idp.example.com        # must equal identity.issuer
+    clientID: warden-portal                # default
+    clientSecretEnv: WARDEN_PORTAL_DEX_CLIENT_SECRET   # env var NAME, never the secret
+    redirectURL: https://warden.example.com/portal/callback  # path exactly /portal/callback
+    # internalIssuerURL: http://dex:5556   # development split-horizon only
+  allowedGroups: []                        # empty: any user of the issuer
+  session:
+    idle: 30m                              # 0 < idle <= absolute <= 24h
+    absolute: 8h
+  idpLink:
+    enabled: true                          # request offline_access, keep the refresh token
+    refreshLifetime: 720h                  # the IdP's absolute refresh lifetime
+```
+
+- Scopes are fixed: `openid email profile groups`, plus `offline_access` while
+  `idpLink` is enabled.
+- The session defaults are shorter than the console's (1h / 12h) because a portal
+  session can approve third-party access for agents.
+- Startup refuses to run an enabled block unless `console.auth` is `oidc`,
+  `--state-dir` is set, the `clientSecretEnv` variable is non-empty (the error
+  names the variable, never its value), and `consent.oidc.issuer` equals
+  `identity.issuer` (a portal `sub` must match a data-plane `sub`). There is no dev
+  or demo bypass: use the Dex compose recipe (`deploy/compose/dex`).
+- While consent is enabled, a settings write that changes `identity.issuer` away
+  from `consent.oidc.issuer` is refused with 400 `identity_issuer_mismatch`.
+- `https` issuer unless `internalIssuerURL` is set; `redirectURL` is `https`
+  unless its host is loopback, and must differ from `console.oidc.redirectURL`.
+- `consent.store` is the CP-only user credential store; see
+  [CP-only user credential store](#cp-only-user-credential-store-consentstore).
+
+### Consent portal sign-in
+
+With the block enabled and `--state-dir` set the control plane mounts:
+
+| Route | What it does |
+|---|---|
+| `GET /portal/login?next=<path>` | stores a `purpose=portal` row in `oidc_pending` (10 min TTL, single use, its own 10,000 cap), sets the `__Host-warden_portal_login` binding cookie and redirects to the IdP (S256 PKCE, state, nonce) as the portal client |
+| `GET /portal/callback` | consumes only a `purpose=portal` row (a console state, or a missing or wrong binding cookie, is `state_invalid`), exchanges the code and verifies the ID token for the portal client (audience and `azp` = `consent.oidc.clientID`, RS256/ES256, nonce, 60s skew), admits the user and creates a `portal_sessions` row |
+| `GET /portal` | a minimal no-store page: the signed-in email and a sign-out form, or a sign-in link |
+| `GET /portal/api/me` | portal session: `{sub, email, expiresAt, csrf, link:{status, relinkDueAt}}`, `Cache-Control: no-store`; `401` without a session |
+| `POST /portal/logout` | portal session + CSRF: deletes the `portal_sessions` row and clears the cookie (`204`; a form post is redirected `303` to `/portal`); the IdP link and its stored refresh token stay |
+| `/portal/*` (any other path) | portal session, then `404` until a later page is mounted there |
+
+- `next` is kept only for a same-origin path under `/portal/` or `/connect/` (no
+  scheme, no `//`, no backslash, no dot segment); anything else lands on `/portal`.
+- Admission: no session, and nothing written, when the `sub` or `email` is on the
+  user block list (`login_error=blocked`), when `allowedGroups` is set and none of the
+  user's groups (first 256) matches (`not_allowed`), or when `idpLink` is enabled and
+  the token response has no refresh token (502 `{"error":"offline_access_not_granted"}`).
+  While no block list has loaded both routes refuse with 503 `block_list_unavailable`
+  and no existing portal session authenticates. A failed `portal_sessions` insert is
+  503 `session_store_unavailable` (an IdP link stored just before may then exist
+  without a session).
+- Other failures redirect to `/portal?login_error=<code>` with a code from
+  `state_invalid`, `nonce_mismatch`, `token_invalid`, `exchange_failed`, `idp_error`,
+  `idp_unavailable`; IdP error text is never echoed. Until discovery succeeds both
+  routes answer 503 `idp_unavailable`; startup and the worker routes are unaffected.
+- `portal_sessions` (migration `portal_sessions/0001`) holds `id_hash` (sha256 of a
+  fresh 32-byte id), `iss`, `sub`, `email`, `groups_json`, `created_at`,
+  `last_seen_at` (written at most once a minute) and `expires_at`. Idle and absolute
+  expiry use the control plane's clock; expired rows are swept every minute; sessions
+  survive restarts and are cleared by `warden-cp restore`. The cookie is
+  `__Host-warden_portal` (Secure, HttpOnly, SameSite=Lax, Path=/, no Domain) for an
+  https `redirectURL`; `warden_portal` only for an http loopback one, with a startup
+  warning. A portal session is not a console session: the console reads only
+  `__Host-warden_console` and `sessions`.
+- Each callback logs one `portal_login` line (`result`, `reason`, `sub`,
+  `duration_ms`); with admin audit on it records `portal.login` (target
+  `portal_session`, `target_ref` the session's short hash) or, after a portal state
+  was consumed, `portal.login_failed` with `{reason: <login_error code>}`, rate-limited
+  to 20 rows per address per minute by its own limiter (a portal flood does not use up
+  the `auth.login_failed` budget). No code, state, verifier, nonce, token or
+  cookie value is logged or recorded.
+
+### IdP link (`consent.idpLink`)
+
+With `consent.idpLink.enabled: true` (the default) the portal login asks for
+`offline_access`, and the callback stores the user's IdP refresh token before it
+creates the session, so offboarding can later refresh it to detect disabled users:
+
+- The token goes to the CP-only `consent.store` at logical key
+  `idp/<userKey>`, where `userKey` is derived from the verified ID token's `iss` and
+  `sub` (32 hex characters). With the default `namePrefix` the AWS secret name is
+  `warden-cp/idp/<userKey>`. No worker holds a credential for `consent.store`.
+- `idp_links` (migration `idp_links/0001`) holds only `iss`, `sub`, `user_key`,
+  `email`, `secret_key`, `refresh_ref` (the token's Reference: hash prefix, last four
+  characters and length), `generation`, `linked_at`, `refresh_issued_at`,
+  `relink_due_at` (`refresh_issued_at` + `idpLink.refreshLifetime`, the IdP's absolute
+  lifetime of the refresh chain), `last_refresh_at`, `last_refresh_status` and
+  `offboarded_at`. No column holds a token. Times are epoch milliseconds.
+- Writes for one user are serialized. A login writes the secret first and then
+  upserts the row, incrementing `generation` (the first link is generation 1; a
+  re-login keeps `linked_at` and resets `refresh_issued_at`, `relink_due_at`, the
+  last-refresh columns and `offboarded_at`). Offboarding's rotation writes only when
+  the stored generation is still the one it read, so it never overwrites a newer
+  login.
+- Fail closed: a failed `consent.store` write is 503 `secret_store_unavailable`
+  with no session and no row; a token response without a refresh token is 502
+  `offline_access_not_granted`. The control plane refuses to start with the IdP
+  link enabled and no `consent.store`, or a non-persistent one (`echo`).
+- Logout and session expiry leave the link and the stored token in place.
+- `warden-cp restore` keeps `idp_links`: the tokens live in `consent.store`,
+  outside the backup, so the rows still describe them.
+- Each stored link logs `idp_link_stored` with `user_key`, `ref` and
+  `generation`; with admin audit on it records `user.idp_linked` (target
+  `idp_link`, `target_ref` the user key). The token is never logged or recorded.
+  `GET /portal` shows the link status, generation and when to sign in again;
+  `GET /portal/api/me` reports `link.status` (`linked`, `missing`, `unknown` on a
+  read error, `disabled` with the IdP link off) and `link.relinkDueAt`.
+
+### Portal session middleware
+
+Every portal route but `/portal/login`, `/portal/callback` and `/portal` runs behind
+the portal session middleware (and `/connect/*` will):
+
+- It reads only the `__Host-warden_portal` cookie and `portal_sessions`. A console
+  session cookie, the `WARDEN_CP_TOKEN` bearer, a worker token or certificate and a
+  `wak_` API key are never read, so none of them opens a portal route (the
+  `Authorization` header and the console cookie are also stripped before a portal
+  handler runs); and the
+  console's middleware never reads the portal cookie, so a portal session gets `401`
+  on every `/dashboard/api/*` route, on `/central/secrets` and on `/auth/me`. The
+  worker routes (`/policy`, `/control/heartbeat`, `/central/ingest`) never touch the
+  portal store.
+- No session: a browser `GET`/`HEAD` outside `/portal/api/` is redirected `302` to
+  `/portal/login?next=<path>`; anything else is `401 {"error":"unauthenticated"}`.
+- The block list is rechecked on every request from the in-memory snapshot: a blocked
+  `sub` or email gets `403 {"error":"user_blocked"}` and all of that principal's portal
+  sessions are deleted. Adding a block entry (API, CLI or offboarding) also deletes
+  them at once. While no block list has loaded, or the session store fails, the answer
+  is `503` (`block_list_unavailable`, `session_store_unavailable`).
+- CSRF: every request other than `GET`, `HEAD` and `OPTIONS` must send
+  `X-Warden-CSRF` (or a `csrf` field in an `application/x-www-form-urlencoded` body)
+  equal to `HMAC-SHA256(raw portal session id, "warden-portal-csrf")`, the token
+  `/portal/api/me` serves. The console's token (label `warden-csrf`) never validates
+  here. An `Origin` header, when sent, must equal the `consent.oidc.redirectURL`
+  origin. Failures are `403 {"error":"csrf"}` and log `portal_csrf_denied` (session
+  short hash, method, path). Bodies of state-changing requests are capped at 64 KiB.
+- Logs: `portal_logout`, `portal_csrf_denied` and `portal_session_revoked` (`by_sub`,
+  `target_sub`, `count`); never a cookie value, CSRF token or full session handle. With
+  admin audit on a logout records `portal.logout` (target `portal_session`).
+- With consent disabled every `/portal/*` path is `404`.
+
+### OAuth broker: `POST /connect/start`
+
+Mounted only when `consent.providers` is non-empty, `--state-dir` is set and
+`consent.store` is persistent (aws). With providers and no store, or the echo
+store, the control plane refuses to start with `oauth broker requires a
+persistent consent.store`; with no providers every `/connect/*` path is `404`
+and no table, goroutine or wire field is added.
+
+- Auth: the portal session middleware. No session is `303` to `/portal/login`
+  (a relative `next` for a GET); the console cookie, the admin bearer, a worker
+  token or a `wak_` key never authenticate (a POST carrying one gets `401`).
+  CSRF and Origin are the portal rules above.
+- A blocked user is refused on every connect and portal entry point from one
+  shared in-memory snapshot (no per-request SQLite query), writing no
+  `portal_sessions`, `idp_links`, `oauth_grants` or consent.store row. Each
+  `/connect/start` or `/connect/callback` refusal, including a surviving session
+  caught by the middleware, writes one `connect.denied` admin audit row with
+  `{reason: user_blocked}`; a refused portal login is a `portal.login_failed`
+  row with `{reason: blocked}`.
+- `POST` form fields `provider`, `scopes` (space or comma separated, empty means
+  the provider's `defaultScopes`) and optional `pending`. Checks in order: the
+  provider exists (`404 unknown_provider`), the user is not blocked (`403
+  user_blocked`, `503 block_list_unavailable` while the list is unreadable),
+  10 starts per minute per user (`429 rate_limited` with `Retry-After`), the
+  pending belongs to this user (`404 pending_not_found`, identical to an unknown
+  id) and is open (`409 pending_not_active`), then the scope cap: requested
+  scopes must be inside the provider's `allowedScopes` and the pending's scopes
+  (`400 scope_not_allowed` listing the names). A user with 20 open attempts gets
+  `429 too_many_attempts`. No row is written for any refusal.
+- Success is `303` to the provider with `response_type=code`, `client_id`,
+  `redirect_uri` (`consent.connect.redirectURL`), a 32-byte `state`, a PKCE
+  `code_challenge` (S256) and the scopes (the union with the active grant's
+  scopes; a `githubApp` sends none), plus the provider's `extraAuthParams`, which
+  can never replace those. The response sets `__Host-warden_connect` (Secure,
+  HttpOnly, SameSite=Lax, Path=/, Max-Age 600) and `Cache-Control: no-store`,
+  `Referrer-Policy: no-referrer`. The state database keeps only the state's
+  SHA-256, the verifier and the cookie's SHA-256 (`connect_attempts`); the handler
+  makes no outbound call.
+- `GET /connect/start[?pending=<id>]` changes nothing: `303` to
+  `/portal/connect/<id>` or `/portal`.
+- Logs `oauth_connect_start` (`provider`, `user_key`, `pending_id`,
+  `scopes_count`, `outcome`, `reason`); never a state, verifier, challenge or
+  cookie value. The in-memory counter `warden_cp_oauth_connect_total{provider,
+  stage, outcome}` is exposed by `Server.OAuthConnectCounts`.
+### End-to-end test
+
+`make e2e-identity-scenario NAME=TestPortalSignIn` runs the portal sign-in
+against the L2 identity stack (real Dex with the seeded LDAP users, the
+`warden-portal` client, `consent.store` on a fake AWS Secrets Manager); see
+[docker-end-to-end.md](docker-end-to-end.md) "The L2 identity stack", next to
+the console SSO tests (`make e2e-identity-scenario NAME=TestConsoleSSO`).
+
+### Offboarding refresh job (`consent.offboarding`)
+
+With `consent.offboarding.mode: observe` (or `enforce`), the consent block,
+`--state-dir` and the IdP link on, the control plane runs a job that refreshes
+each portal user's stored IdP refresh token with the standard OIDC
+`refresh_token` grant against the IdP's token endpoint, as the `warden-portal`
+client (`consent.oidc`: the portal's lazily discovered token endpoint, the shared
+OIDC HTTP client and its `clientSecretEnv`). Dex is never called through its own
+APIs. The job only observes in this release: it records each link's state and
+publishes Findings, and it has no way to offboard anyone. `enforce` is accepted
+and behaves as `observe` until enforcement ships. With `mode: off` (the default)
+nothing is built, no goroutine starts and `/policy` is byte-identical.
+
+```yaml
+consent:
+  # ... oidc, idpLink, store as above
+  offboarding:
+    mode: off              # off | observe | enforce (enforce = observe for now)
+    interval: 1h           # 5m-24h; keep it well below the IdP's idle refresh
+                           # lifetime (Dex expiry.refreshTokens.validIfNotUsedFor, 168h)
+    concurrency: 4         # 1-32 refreshes in flight
+    requestTimeout: 10s    # one token-endpoint call; 1s-2m and below interval/2
+    maxFailures: 3         # consecutive transient failures before idp_refresh_failing
+    reauthWarning: 72h     # move a link to expiring this long before relink_due_at
+```
+
+The block is CP-local like the rest of `consent:` and never reaches workers.
+
+**Schedule.** The first run starts one minute after the control plane starts,
+then one run per `interval`. Inside a run each link is refreshed at its own
+`sha256(iss, sub)` offset within the first 2/5 of the interval, with at most
+`concurrency` calls in flight and a run deadline of `interval/2`. The job asks a
+leader check at the start of every run (always true for the single SQLite
+control plane). Each run logs one INFO `offboarding_job_run` line with `checked`,
+`ok`, `transient`, `expired`, `token_lost`, `suspect`, `upstream_refused`,
+`stale`, `store_error`, `skipped` and `duration_ms`. In-memory counters
+`warden_cp_offboarding_refresh_total{outcome}` and
+`warden_cp_offboarding_last_run_timestamp_seconds` carry no user label.
+
+**Protecting the chains.** The IdP consumes the presented refresh token on
+every refresh, so a refresh whose answer cannot be verified or stored loses that
+user's chain. Before it spends any token, each run checks that the issuer's
+signing keys can be fetched (discovery `jwks_uri`); if not, the run refreshes
+nobody, leaves every link unchanged and publishes one `idp_refresh_unavailable`
+Finding (`reason=keys_unreachable`). The run's first refresh goes alone. When a
+refreshed ID token stays unverifiable after a second try past the verifier's
+30s key refetch floor, or a rotated token cannot be written to `consent.store`
+after three attempts (1s and 3s apart), the run stops: the remaining links are
+counted transient and left unchanged, and one `idp_refresh_unavailable` Finding
+names the reason (`keys_unreachable` or `store_write_failed`). At most the
+in-flight refreshes lose their chain, not the whole fleet.
+
+**One refresh.** A link whose `relink_due_at` has passed is marked
+`reauth_required` with no IdP call. Otherwise the job reads the row and its
+stored token as one locked snapshot. A stored token that is not the one the row
+names is a persisted split: when it is the job's own pending rotation (the
+`consent.store` write landed, the row update did not) the row adopts it
+(`idp_link_rotation_adopted`) and the refresh goes on; anything else moves the
+link to `token_lost` with `last_error_code: store_mismatch` and a Finding. The
+job then posts `grant_type=refresh_token` (detached from the run deadline,
+bounded by `requestTimeout`; a request that got no answer is sent once more at
+once with the same token) and verifies the returned ID token: issuer, audience
+`warden-portal`, signature, expiry (no nonce on a refresh), and `iss`/`sub`
+equal to the row. An ID token that is only expired (clock skew) is accepted
+with `last_error_code: id_token_clock_skew`, since every other check passed. It then
+records the rotation's Reference in `rotation_pending_ref`, writes the rotated
+token with a generation compare-and-swap under the same per-user lock the portal
+callback uses (a login that won in the meantime keeps its token and nothing is
+written), retries a failed store write up to three times while the new token is
+held only in memory, and clears `rotation_pending_ref`. Email and
+`email_verified` come from the verified ID token. Every state write is the same
+generation compare-and-swap, so a verdict about an older token never lands on a
+row a newer login wrote.
+
+**Link states** (`idp_links.link_state`, migration `idp_links/0002`, which also
+adds `last_ok_at`, `consecutive_failures`, `last_error_code`,
+`rotation_pending_ref` and `email_verified`; none holds a token):
+
+| State | Meaning | Next step |
+|---|---|---|
+| `active` | the last refresh worked and the chain is not near its lifetime | none |
+| `expiring` | within `reauthWarning` of `relink_due_at` | one `offboarding_reauth_required` Finding; the user should sign in again |
+| `reauth_required` | `relink_due_at` passed, or the IdP answered `400 invalid_request "Refresh token expired."` | sign in again |
+| `token_lost` | the IdP answered `400` "invalid or has already been claimed" or `invalid_grant` (storage loss, a lost rotation); the rotated token's `consent.store` write failed; a new refresh token came with no ID token (`id_token_missing`), or with one that stayed unverifiable (`id_token_unverified`, keys unreachable or an unknown key id) or was otherwise rejected (`id_token_rejected`); or the stored token matches neither the row nor a pending rotation (`store_mismatch`) | sign in again; never an offboarding signal |
+| `suspect` | the returned ID token had a bad signature or the wrong issuer, audience or `azp` (`id_token_invalid`), or named another subject (`sub_mismatch`, which also publishes a high `idp_refresh_suspect` Finding) | investigate; nothing acts on it |
+| `offboarded` | set by offboarding | none |
+
+`reauth_required`, `token_lost` and `suspect` links are not refreshed again
+until a portal login, which resets the link to `active`. Moving into
+`expiring`, `reauth_required` or `token_lost` publishes one medium
+`offboarding_reauth_required` Finding for that user and chain.
+
+**Failures.** No answer, a timeout, `429`, `5xx`, a `200` that is not a token
+response (`bad_response`) and any answer the table does not know are
+transient: they increment `consecutive_failures`. When one
+user reaches `maxFailures` while the issuer answered other refreshes in the same
+run, a medium `idp_refresh_failing` Finding names that user; when more than half
+of a run's calls to one issuer are transient, one `idp_refresh_unavailable`
+Finding names the issuer instead and no per-user Finding is published. Dex's
+connector refusal (`500 invalid_request` with no description) is recorded as
+`last_error_code: upstream_refused` and alerted on nothing yet; it is the only
+answer offboarding enforcement will ever act on, after confirmation. `401
+invalid_client` publishes a critical `offboarding_config_error` Finding and
+pauses the job. Only a control-plane restart resumes it: the `consent:` block
+is not reloaded at runtime, so fix the client secret and restart. Findings carry the user's
+`sub` as their subject, a `sha256(sub)` prefix in the dedup key, and never an
+email, token or IdP error text; log lines carry only the `sha256(sub)` prefix
+and a class.
+
+**Detection depends on the IdP.** A refresh fails for a disabled user only if the
+upstream connector re-checks the user on refresh. Dex's LDAP connector fails a
+refresh only when `userSearch` no longer finds the user, so its
+`userSearch.filter` must exclude disabled accounts, for example
+`(!(userAccountControl:1.2.840.113556.1.4.803:=2))` on Active Directory or
+`(!(nsAccountLock=TRUE))` on 389 DS and FreeIPA (see the commented example in
+`deploy/compose/dex/config.yaml`). SAML and some upstream OIDC setups never
+report a disabled user on refresh.
+
 ## API keys (`console.apiKeys`)
 
 Scripts and CI can call the admin API with a scoped, expiring `wak_` key instead of
@@ -1341,6 +1670,12 @@ The *Console sessions* card on the Settings page uses the same API:
   tokens never reach them (`401` without a session). Each revoke logs
   `console_session_revoked` with `by_sub`, `target_sub` and `count` (and the first 8
   hex characters of a revoked handle), never a cookie value.
+- `?kind=portal` lists and revokes consent portal sessions (`portal_sessions`) the
+  same way, with the same admin gate, CSRF rule and value-free fields (each row also
+  carries `"kind":"portal"`); `?kind=console` or no `kind` is the console. A portal
+  revoke by `sub` ends portal sign-ins only (API keys and the IdP link stay) and logs
+  `portal_session_revoked`. `404 portal_disabled` when the portal is off; any other
+  `kind` is `400 invalid_kind`.
 
 **The UI follows the role.** After `GET /auth/me` succeeds the dashboard shows the
 signed-in email, the role and a *Log out* button, and hides every control whose
@@ -1406,6 +1741,7 @@ fails when the two differ.
 | `/dashboard/api/llmproviders` | POST | admin | `llmproviders.write` | `none` |
 | `/dashboard/api/llmproviders` | PUT | admin | `llmproviders.write` | `none` |
 | `/dashboard/api/mcp` | GET | viewer | `mcp.read` | `traffic:read` |
+| `/dashboard/api/per-user-secrets` | PUT | admin | `per_user_secrets.write` | `none` |
 | `/dashboard/api/policy` | GET | viewer | `policy.read` | `policy:read` |
 | `/dashboard/api/policy` | POST | editor | `policy.write` | `policy:write` |
 | `/dashboard/api/policy` | PUT | editor | `policy.write` | `none` |
@@ -1430,6 +1766,7 @@ fails when the two differ.
 | `/dashboard/api/token-sessions/revoke` | POST | admin | `token_sessions.revoke_all` | `none` |
 | `/dashboard/api/token-sessions/{sid}/revoke` | POST | admin | `token_sessions.revoke` | `none` |
 | `/dashboard/api/traffic` | GET | viewer | `traffic.read` | `traffic:read` |
+| `/dashboard/api/usage/users` | GET | viewer | `usage.users.read` | `traffic:read` |
 | `/dashboard/api/worker-enrollments` | GET | admin | `worker_enroll_token.read` | `workers:admin` |
 | `/dashboard/api/worker-enrollments` | POST | admin | `worker_enroll_token.create` | `none` |
 | `/dashboard/api/worker-enrollments/{id}` | DELETE | admin | `worker_enroll_token.revoke` | `workers:admin` |
@@ -2645,6 +2982,221 @@ Upgrade note: rename any existing `cp` or `cp/...` placeholder, `auth[]`
 credential value or stored secret before upgrading. The control plane and the
 workers refuse to load a config that names the reserved namespace.
 
+### CP-only user credential store (`consent.store`)
+
+Every per-user credential in P3 (IdP refresh tokens, provider grants, parked
+revokes and OAuth client secrets) lives in one CP-only store, `consent.store`,
+never in the distributed `secretStore`. The control plane hands workers its
+`secretStore` selector (and, when configured, its explicit credential) over the
+settings wire, so anything written there is readable by every worker; nothing
+hands a worker a credential for `consent.store`. The block is part of the
+CP-local `consent:` block: read from `--config` only, never on `/policy` or the
+settings wire, and never mounted on `/central/secrets` or the dashboard secret
+store tab.
+
+```yaml
+consent:
+  enabled: true
+  # oidc, session, idpLink ... as above
+  store:
+    backend: aws                 # aws | vault | echo (--dev only)
+    namePrefix: warden-cp/       # default; must end with /
+    aws:
+      region: us-east-1          # required for aws
+    # vault:                     # with backend: vault (KV version 2 only)
+    #   addr: https://vault.example.com:8200   # https unless the host is loopback
+    #   mount: secret            # a KV v2 mount; not sys, auth, identity or cubbyhole
+    #   namespace: team          # optional (Vault Enterprise / HCP)
+    #   tokenEnv: VAULT_TOKEN    # env var NAME (default VAULT_TOKEN), never the token
+```
+
+Logical keys (built only by the `secrets.UserKey` helpers; `<userKey>` is a
+fixed 32-hex pseudonym of the user's issuer and subject):
+
+| Key | Holds |
+|-----|-------|
+| `idp/<userKey>` | the user's IdP refresh token |
+| `users/<userKey>/<provider>` | the user's grant for a provider |
+| `revoking/<userKey>/<provider>` | a grant parked until its provider revoke succeeds |
+| `oauth-clients/<provider>` | a provider's OAuth client secret |
+
+With the default prefix the backend name of `idp/<userKey>` is
+`warden-cp/idp/<userKey>`.
+
+- **Credentials.** The AWS client takes credentials from the control plane's
+  environment or instance role only (env, then IMDS); the Vault token is read
+  from the CP environment variable named by `tokenEnv`. The block has no key or
+  token field, and the strict parser rejects one.
+- **Persistence.** With `consent.idpLink.enabled` (the default) the control
+  plane refuses to start unless `consent.store` is configured with a backend
+  that keeps values (aws or vault); no store and `echo` are refused, naming
+  `consent.idpLink.enabled` and `consent.store.backend`. Set
+  `idpLink.enabled: false` to run consent sign-in without a store.
+- **Startup refusals.** The control plane refuses to start, naming both keys,
+  when `consent.store.namePrefix` equals, starts with, or is a prefix of
+  `secretStore.aws.namePrefix` on the same backend (compared after trimming,
+  case-insensitively, and with the default prefix filled in). For AWS the region and
+  account are not taken into account: a worker grant on a prefix usually spans
+  regions, and the account behind a credential is not known before calling AWS.
+  It also refuses a `consent.store` that nests with `keys.store.aws.namePrefix`
+  and `backend: echo` without `--dev` (echo keeps no value). A settings write, rollback, applied draft or `warden policy
+  import` that would move `secretStore` onto the `consent.store` namespace is
+  refused with 400 `{"error":"user_store_overlap","detail":...}`.
+- **Reserved namespaces.** `idp/`, `users/`, `revoking/` and `oauth-clients/`
+  are reserved everywhere else, exactly like `cp/` above: config validation
+  rejects a `secrets[]` placeholder under one with `invalid_secret_key: reserved
+  namespace "<ns>/"`, a worker refuses one before any backend call, and
+  `/central/secrets` and `/dashboard/api/secretstore` leave them out of `GET`
+  and answer `POST` and `DELETE` with 403 `reserved_key`. No policy or console
+  edit can make a worker swap in, read or overwrite a per-user credential.
+
+Give only the control plane's role access to `warden-cp/*`. Worker roles, and
+any credential you put in `secretStore.aws`, must never cover it. Example IAM
+statements for the control plane role (use your own prefix if you changed it;
+keep `warden-cp/*` with the slash, so it does not also match
+`warden-cp-keys/`). `secretsmanager:ListSecrets` has no resource-level
+permissions, so it needs its own statement on `"*"`; listing returns names and
+metadata only, never values, and the names under `warden-cp/` carry only the
+pseudonymous `<userKey>` and provider ids, never a subject or email:
+
+```json
+[
+  {
+    "Sid": "WardenCpUserCredentialStore",
+    "Effect": "Allow",
+    "Action": [
+      "secretsmanager:GetSecretValue",
+      "secretsmanager:PutSecretValue",
+      "secretsmanager:CreateSecret",
+      "secretsmanager:DeleteSecret"
+    ],
+    "Resource": "arn:aws:secretsmanager:*:ACCOUNT_ID:secret:warden-cp/*"
+  },
+  {
+    "Sid": "WardenCpListSecrets",
+    "Effect": "Allow",
+    "Action": "secretsmanager:ListSecrets",
+    "Resource": "*"
+  }
+]
+```
+
+And an explicit deny on every worker role, so it holds even if a later grant
+is widened:
+
+```json
+{
+  "Sid": "NeverTheUserCredentialStore",
+  "Effect": "Deny",
+  "Action": "secretsmanager:*",
+  "Resource": "arn:aws:secretsmanager:*:ACCOUNT_ID:secret:warden-cp/*"
+}
+```
+
+#### Vault KV v2 backend (`backend: vault`)
+
+The Vault store speaks the KV version 2 HTTP API. The token is read once at
+startup from the control plane's environment variable named by `tokenEnv`
+(default `VAULT_TOKEN`); no YAML key, settings field or bundle carries it, and
+no log line or error holds it. Before it serves anything the control plane
+probes the mount (`GET /v1/sys/internal/ui/mounts/<mount>`, the preflight the
+`vault kv` CLI runs) with that token and namespace, and refuses to start when:
+
+- the variable is empty (the error names it);
+- the mount is not a KV version 2 engine rooted at exactly `mount`
+  (`secrets.ErrNotKV2`; a KV v1 mount would silently ignore compare-and-swap
+  and turn `metadata/` into an ordinary secret);
+- the mount or the namespace does not exist (404). A 404 at startup is never
+  read as an empty store;
+- the token has no capability on the mount (403), or Vault is unreachable.
+
+`addr` must be https unless the host is loopback (the token travels on every
+request), redirects are never followed, and `mount` may not be a Vault system
+path (`sys`, `auth`, `identity`, `cubbyhole`). Every new key is written with
+`max_versions=1`, so an overwritten refresh token is not recoverable from
+Vault's version history.
+
+A policy attached only to the control plane's token, and no worker policy that
+names the path (use your mount and prefix if you changed them):
+
+```hcl
+# warden-cp: the control plane token only
+path "secret/data/warden-cp/*"     { capabilities = ["create", "read", "update", "delete"] }
+# Every write first sets max_versions=1 on the key's metadata, so writes need
+# create and update on metadata/ too; Delete removes every version there.
+path "secret/metadata/warden-cp/*" { capabilities = ["create", "read", "update", "list", "delete"] }
+```
+
+The startup probe needs no rule of its own: Vault answers
+`sys/internal/ui/mounts/<mount>` for a token that holds any capability on a
+path inside the mount, and the two rules above are inside it. Do not grant a
+broader path such as `secret/*` to make the probe pass; a 403 from the probe
+means the token or the namespace is wrong.
+
+Two mount-level settings are recommended as a backstop:
+
+- `vault write secret/config max_versions=1`: even a key written outside
+  Warden keeps one version.
+- `cas_required`: the store writes with `options.cas` (compare-and-swap) where
+  it reads a version first, and a plain `Put` fails on a `cas_required=true`
+  mount. Leave `cas_required` off on the consent.store mount (or the key
+  metadata) until every writer of it uses compare-and-swap.
+
+`List` walks `metadata/` and can return a key whose `Get` is not found (its
+data was soft-deleted); callers treat that as absent.
+
+Upgrade note: an existing `secrets[]` placeholder or `auth[]` credential value
+under `idp/`, `users/`, `revoking/` or `oauth-clients/` now fails validation with
+the message above; rename it before upgrading. Other placeholders are
+unaffected.
+
+## Per-user secrets config (`perUserSecrets:`)
+
+`perUserSecrets` turns on per-user credentials (P3 "Act as the user"): a
+per-user placeholder is swapped for the calling user's own access token,
+minted by the control plane from the grant that user connected in the consent
+portal. It is a CP-local top-level block, a sibling of `secretStore`. It is
+off by default; with the block absent or `enabled: false`, `GET /policy`, its
+ETag, the signed bundle and worker behaviour are unchanged. The block is never
+on `GET /policy` or the settings wire; workers receive the value-free mappings
+only as a signed-bundle section. It holds no secret: grants live only in
+`consent.store`.
+
+```yaml
+perUserSecrets:
+  enabled: true
+  workerCacheTTL: 5m              # default 5m; allowed 30s to 15m
+  mappings:
+    - placeholder: GOOGLE_USER    # 8-128 characters of [A-Za-z0-9_{}-]
+      provider: google            # a consent.providers id
+      scopes: [https://www.googleapis.com/auth/gmail.readonly]
+      domains: [gmail.googleapis.com]   # required; allowlist domain grammar
+      in: [header]                # header and/or query; default [header]
+      agents: [support-bot]       # required; the bound agent ids allowed
+```
+
+Validation (only while `enabled` is true, so a half-written disabled block in
+the served copy never blocks a start): `domains` is required and uses the
+allowlist grammar (exact, `*.suffix`, `~regex`); `in` is `header` and/or
+`query` (the body is not supported, so a mapping never buffers a body);
+`provider` is a provider id (`^[a-z][a-z0-9-]{0,31}$`); every agent is a valid
+agent id; scopes are non-empty, without whitespace and without duplicates.
+A per-user placeholder must not equal, contain or be contained in a static
+`secrets[]` placeholder or another mapping's placeholder, because the static
+swap replaces substrings (`GOOGLE` and `GOOGLE_USER` are refused together).
+The strict parser rejects any other key, so no value or token field exists.
+
+With `enabled: true` the control plane refuses to start, naming the missing
+key, unless:
+
+- `consent.store` is configured (with `consent.enabled`) on a backend that
+  keeps values (aws or vault);
+- `tokenService.enabled` is true (only a bound Warden token can release a
+  user's credential);
+- `--bundles` is `offer` or `require` (the mappings and revocations reach
+  workers only in the signed bundle);
+- every mapping's `provider` is listed in `consent.providers`.
+
 ## Worker CA (`workerCA:`)
 
 The worker CA is a CP-held intermediate that issues short-lived worker client
@@ -3019,6 +3571,40 @@ A worker that pins the key and verifies the envelope is described in
   issuer is refused the same way), because the
   two token kinds are told apart by their issuer. Nothing but the issuer URL and
   public thumbprints is added: no key material reaches the bundle, logs or audit.
+- **Per-user sections.** With `perUserSecrets.enabled` the payload carries two
+  more sections, both covered by the signature and both absent otherwise (with
+  the block absent or disabled the payload bytes, the ETag and the publish log
+  are unchanged; the legacy wire never carries them). `sections.perUserSecrets`
+  is the value-free mapping list (`placeholder`, `provider`, `scopes`, `domains`,
+  `in`, `agents`) plus `workerCacheTTLSeconds`. `sections.userGrantEpochs` is
+  `{userKey: epoch}`, keyed by the hashed user key (never a `sub` or an email);
+  an epoch is the publish-log seq of the revocation, so it only grows. A worker
+  that does not know the sections ignores them. The control plane re-reads the
+  block from the served config on every build and runs the startup checks
+  (consent.store, token service, signed bundles, registered providers) again:
+  an enabled block that fails them is not served, and the section last served
+  stays. A change of the block appends a `per_user_secrets` row first, like a
+  JWKS change. A revocation (`EpochStore.Bump`, called by the portal revoke and
+  offboarding) appends a `user_grant` row, records the epoch and signs a bundle
+  that wakes the long poll. Entries older than 2 x the longest allowed
+  `workerCacheTTL` (30 minutes) are pruned by a one-minute ticker, which appends
+  no row. The `userGrantEpochs` bytes signed for a seq are frozen (kept in
+  `bundle_state`, so also across a restart): a worker hashes every section byte,
+  so a re-sign of one seq never differs, and a pruned entry leaves the section
+  only with the next seq. `PUT /dashboard/api/per-user-secrets` (admin only; no
+  API key) saves the block. It is refused with `409 workers_lack_capability`
+  while a connected worker bound to an agent the save newly serves lacks
+  `usersecrets/v1`; an admin may pass `?force=true`, which the admin audit
+  records with the worker ids, and an editor gets `403 role_required`. A mapping
+  added by editing the served config instead logs one
+  `per_user_secrets_workers_lack_capability` warning naming those workers. An
+  enabled block that fails the startup checks or cannot be read is not served
+  (the last section stays), `/healthz` answers `degraded: perUserSecrets stale`
+  and one line is logged per transition. The epoch table comes from migration
+  `bundles/0002`, which is not optional (the block can be enabled at runtime):
+  `schema_version` grows by one on every control plane running this build,
+  feature on or off, so a backup taken on it cannot be restored on the previous
+  binary.
 - **Credential.** `settings.secrets.accessKeyId` and `secretAccessKey` are not in
   the signed payload. They travel in the envelope's unsigned `credentials`
   sidecar and the payload carries their SHA-256. Nothing logs either.
@@ -3595,8 +4181,10 @@ poll. A worker backing off after control-plane errors applies it after at most t
 - **Transparent mode.** There is no CONNECT, so only an `X-Warden-Identity` header
   on terminated traffic identifies a user; a transparent connection is tracked
   only once such a header resolves.
-- **Rate limits restart.** Every policy replace resets the rate-limit windows, so a
-  block change resets them fleet-wide.
+- **Rate limits restart.** Every policy replace resets the rate-limit windows of
+  the allowlist entries, so a block change resets them fleet-wide. The per-user
+  limit windows ([policy.md](policy.md)) are the exception: a block change does
+  not reset them.
 
 ### Degraded modes
 
@@ -3606,6 +4194,147 @@ poll. A worker backing off after control-plane errors applies it after at most t
   unblock.
 - **No `--state-dir`:** the control plane has no block-list store, so the
   block-list API answers 503 `state_dir_required` and `/policy` is unchanged.
+
+## Fleet cost blocks
+
+A rule's `dailyCostUSD` (W-P3-PUL-01) is a cap on **estimated** spend per user per
+UTC day. Each worker keeps its own ledger, so on its own a user could spend the
+cap once on every worker. The control plane closes that gap: it totals today's
+spend per (user, rule) over the whole fleet from the per-user daily rollup and
+serves the users at or over their rule's cap to every worker as
+`costBlockedUsers: [{"sub", "rule", "day"}]` on `/policy` (and inside the signed
+bundle).
+
+- **When it runs.** At startup (before the first `/policy` is answered), at most
+  once every 30 s after an ingest batch that carries a user and a rule, at each
+  00:00 UTC, and soon after a change of the served rules. It runs only while the
+  served policy has a rule with `dailyCostUSD` and the fleet analytics store is
+  `sqlite`; with `--analytics-provider memory` it stays off and logs one WARN,
+  and each worker's own ledger is the only cap.
+- **What is served.** Only attributed users under a configured rule
+  (`userLimits` by name, `defaultUserLimit` as `default`): anonymous spend and
+  spend under an unknown or removed rule name are never published. Entries are
+  sorted by sub and rule, carry today's UTC date, and are dropped from the wire
+  as soon as their day ends or their rule loses its cap, even before the next
+  run. The list is capped at 5000 entries, keeping the largest spenders, and cut
+  further so the whole `/policy` body stays under the worker's 1 MiB read limit.
+- **Never versioned.** The list is computed state merged in when `/policy` is
+  built, like the block list: no policy version holds it, so a rollback can
+  neither restore nor clear it.
+- **Publish log and bundles.** A change of the list appends one publish-log row
+  with reason `user_cost` and moves the ETag, so a signed bundle gets a new seq
+  and held long-polls wake. More spend by a user already on the list changes
+  nothing and writes nothing.
+- **Failures.** A rollup query error keeps the previous list and ETag, logs
+  `user_cost_recompute_failed` at ERROR and counts the error; the list is never
+  emptied because of a failure. Logs carry counts only, never a sub or email.
+- **Restart.** Every change of the list is also written to the state DB
+  (`warden-cp.db`, table `user_cost_blocks`; never the fleet analytics DB and
+  never a policy version). At startup the control plane serves that last good
+  list when it is for today (a row from an earlier day starts empty), then a live
+  recompute replaces it. So a restart with a failing rollup still serves the list
+  with 200, and every other policy change (deny entries, the block list,
+  settings) keeps reaching workers. A failed write logs `user_cost_persist_failed`
+  at ERROR, is counted and is retried on every later run until it succeeds; the
+  in-memory list is still served. A row that cannot be read logs
+  `user_cost_load_failed` and counts as unknown, not empty: the startup rebuild
+  decides, and only if it also fails is the policy held as without a state dir
+  (below). A backup restore keeps the row.
+- **No `--state-dir`.** Without a state DB there is no persisted list. The
+  control plane retries the rebuild a few times before its first load; while a
+  `dailyCostUSD` rule is served and no rebuild has succeeded since start, the
+  policy is held (no new `/policy` is served; it retries every 5 s), so workers
+  keep their cached list rather than receiving a policy that unblocks everyone.
+- **Truncation.** Over-cap users left out by the 5000 cap or the size cut are
+  counted in an in-memory gauge and logged once per list.
+- **Off by default.** With no `dailyCostUSD` rule nothing is queried and
+  `/policy` and its ETag are byte-identical to a build without this feature.
+
+### Rollout guard for cost caps
+
+A worker without the `usercost/v1` capability does not enforce cost caps (it
+fails open). A policy save that adds a rule with `dailyCostUSD`, or sets
+`dailyCostUSD` on a rule that had none, answers
+`409 {"error":"workers_lack_capability","capability":"usercost/v1","workers":[ids]}`
+while any connected worker (a heartbeat or poll in the last 45 s) lacks it. This
+covers the dashboard policy write, a rollback, and an approvals draft when it is
+applied. An admin can retry with `?force=true`; the admin audit row records
+`force`, `capability` and the worker ids (`workersLacking`). A rateLimit-only rule
+and a changed cap value need no check. `warden policy import` runs offline and
+cannot see connected workers: it refuses a file that adds a cap against the
+head unless `--force` is passed, and the `policy.import` audit row then records
+`force` and `capability`.
+
+## Per-user limits rollout
+
+The rules (`userLimits`, `defaultUserLimit`, `anonymousLimit`) are documented in
+[policy.md](policy.md): the tiers, `perAgent`, the anonymous bucket, why a strict
+guarantee needs identity mode `require`, per-worker rate limits (N workers allow
+up to N times the rate), the cost overshoot bound, raw-tunnel handling, estimated
+(not billed) spend, the UTC-day reset and the NTP requirement. This section is
+the operator side on the control plane.
+
+**Order.** Control plane first, then workers; only then save the first rule.
+
+1. Upgrade the control plane. Until a rule is saved nothing changes: `/policy`
+   and its ETag are byte-identical.
+2. Upgrade the workers. A worker advertises `userlimits/v1` (it enforces rate
+   limits and understands the rule keys) and `usercost/v1` (it enforces
+   `dailyCostUSD` and `costBlockedUsers`) on its heartbeat. An older worker
+   refuses a whole policy wire that carries a limit rule and freezes on its last
+   good policy, and fails open on cost caps.
+3. Check the fleet view (`GET /dashboard/api/workers`, the Workers tab) shows both
+   capabilities on every worker you rely on. The Users usage view also warns when
+   a connected worker lacks `userlimits/v1`.
+4. Save the rules. A save that adds a rule with a `rateLimit` answers
+   `409 workers_lack_capability` (`userlimits/v1`) while a worker lacks it, and one
+   that adds or sets `dailyCostUSD` does the same for `usercost/v1` (see the
+   rollout guard above). The guards run in one fixed order (identity require
+   mode, `userlimits/v1`, `usercost/v1`) so every writer names the same first 409.
+   `?force=true` by an admin goes through; the admin audit row accumulates every
+   forced capability and the workers lacking it.
+
+Changing `userLimits`, `defaultUserLimit` or `anonymousLimit` is a widening edit
+for the two-person rule (a rule can move a user to a looser budget), so with
+approvals on it is held for review.
+
+### How the pieces fit
+
+- Workers forward every event with `agent_id` and `limit_rule` to
+  `/central/ingest`. The control plane keeps a per-user daily rollup
+  (`user_usage_daily`, 35 days, independent of events retention) updated in the
+  same transaction as the event insert, so a retried batch never double counts.
+- The cost aggregator (above) turns today's rollup into `costBlockedUsers`.
+  Time from the last over-cap request to a block on another worker: the worker's
+  forward interval, plus up to the 30 s recompute debounce, plus one policy
+  long-poll cycle. The block survives a worker or control plane restart (the
+  worker ledger is reseeded from local events; the control plane persists its last
+  good list) and lapses at the next UTC midnight on each worker, even with the
+  control plane stopped.
+- Two enforcement points never share state: a worker's rate buckets and its
+  ledger are its own. Only the cost block list moves between workers.
+
+### The Users usage view
+
+`GET /dashboard/api/usage/users?window=24h|7d|30d&sort=cost|requests&limit=` (role
+viewer, or an API key with `traffic:read`) returns per user: requests, denies by
+reason (`user_rate_limited`, `user_cost_limited`, ...), estimated cost, top
+agents, the matched rule, its cap, today's spend and whether the user is
+cost-blocked, plus the anonymous (unattributed) totals. It reads the fleet rollup,
+so it answers `404 usage_unavailable` when the control plane's analytics store
+cannot produce it. Responses are cached for 30 s per window (sort and limit are applied per request). Claims are
+rendered with text, never HTML, and no metric label carries a sub or email.
+Drill down with `?user=` on the traffic view.
+
+### Known limits
+
+- Costs are estimates (bytes/4 at the built-in prices), not invoices.
+- A gRPC call refused after its response headers is charged to the worker's live
+  ledger, but its deny event carries no cost, so a worker restart (reseed) and the
+  fleet rollup (`costBlockedUsers`, the usage view) do not count it (see
+  policy.md); a follow-up closes it.
+- With `--analytics-provider memory` the control plane publishes no cost blocks: each
+  worker's own ledger is the only cap.
 
 ## What's deliberately not here (yet)
 

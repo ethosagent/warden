@@ -50,11 +50,13 @@ var Fakes = map[string]FakeEntry{
 	"config.ConfigProvider":    entry("fakes.FakeConfigProvider", newConfigProviderFake, configProviderConformance),
 	"secrets.SecretProvider":   entry("fakes.FakeSecretProvider", newSecretProviderFake, secretProviderConformance),
 	"secrets.SecretStore":      entry("fakes.NewFakeSecretStore", func(testing.TB) *fakes.FakeSecretStore { return fakes.NewFakeSecretStore() }, secretStoreConformance),
+	"secrets.VersionedStore":   entry("fakes.NewFakeSecretStore", func(testing.TB) *fakes.FakeSecretStore { return fakes.NewFakeSecretStore() }, versionedStoreConformance),
 	"analytics.AnalyticsStore": entry("fakes.FakeAnalyticsStore", func(testing.TB) *fakes.FakeAnalyticsStore { return &fakes.FakeAnalyticsStore{} }, analyticsStoreConformance),
 	"proxy.Dialer":             entry("harness mappingDialer (via New)", newDialerFake, dialerConformance),
 	"proxy.NameResolver":       entry("dnstest.New + proxy.NewUpstreamResolver", newNameResolverFake, nameResolverConformance),
 	"identity.Verifier":        entry("fakes.NewVerifier", func(testing.TB) *fakes.Verifier { return fakes.NewVerifier() }, verifierConformance),
 	"keys.PrivateKeyStore":     entry("fakes.NewFakeKeyStore", func(testing.TB) *fakes.FakeKeyStore { return fakes.NewFakeKeyStore() }, keyStoreConformance),
+	"offboard.TokenClient":     entry("fakes.OIDCIssuer refresh_token grant (newTokenClientFake)", newTokenClientFake, tokenClientConformance),
 	"clock.Clock":              entry("clocktest.NewFake", func(testing.TB) *clocktest.Fake { return clocktest.NewFake(time.Unix(1_700_000_000, 0)) }, clockConformance),
 }
 
@@ -78,6 +80,7 @@ var Excluded = map[string]string{
 	"controlplane.PolicyVersionStore": "the control plane's own versioned policy store on the cpstate SQLite DB; the harness runs the real one (--policy-store=versioned), a fake would hide the compare-and-swap and transaction behaviour",
 	"dashboard.BlockListStore":        "the dashboard's view of the control plane's own block list on the cpstate SQLite DB (controlplane.BlockStore); the harness runs the real one, a fake would hide the limits and uniqueness the store enforces",
 	"worker.ControlPlaneClient":       "the worker's view of the control plane; the harness runs the real control plane (*config.RemoteProvider) rather than a fake",
+	"oauthbroker.SecretResolver":      "reads an OAuth client secret (oauth-clients/<id>) from consent.store; it is a one-method seam the control plane implements as controlplane.ClientSecretResolver over the consent.store secret store (W-P3-BRKR-06; no route consumes it until W-P3-BRKR-03/04), whose in-memory fake (fakes.MemorySecretStore) the harness will use; package tests cover the lazy retry and 503 mapping with a stub",
 	"apikeys.Store":                   "the control plane's own api_keys table on the cpstate SQLite DB (sqlitestore.SQLiteStore in apikeys/adapters/sqlitestore); no external system behind it, the harness will run the real one once the CP wires API keys (W-P2-APIK-02), and a fake would hide the atomic cap check and the data_version reload",
 	"keys.MetaStore":                  "the control plane's own signing_keys table on the cpstate SQLite DB (keys/adapters/metastore); the harness runs the real one, a fake would hide the compare-and-swap and unique-index behaviour that keeps the key lifecycle from forking",
 	"agentreg.Store":                  "the control plane's own agent registry on the cpstate SQLite DB (agentreg.SQLiteStore); the harness runs the real one, a fake would hide the revision compare-and-swap, key-uniqueness and cap behaviour that agentregtest.Run pins for every implementation",
@@ -87,10 +90,15 @@ var Excluded = map[string]string{
 	"approvals.Store":                 "the control plane's own change_drafts and change_approvals tables on the cpstate SQLite DB (approvals/adapters/sqlstore); the harness runs the real one, a fake would hide the compare-and-swap transitions and the unique and append-only constraints the approvals gate depends on",
 	"approvals.ReplayStore":           "the draft_replays table on the cpstate SQLite DB (approvals/adapters/sqlstore); the harness runs the real one, a fake would hide the settle-once compare-and-swap that discards a late replay result",
 	"keys.Signer":                     "local CPU-only signing over stdlib crypto (GenerateLocal/NewLocalSigner); no external system behind the port, and a fake would hide the JOSE wire encodings (r||s, RFC 7638 kids) the verifiers pin",
+	"oauthbroker.WritebackAlerter":    "the one-method seam the control plane binds to its own finding bus (publishFinding) for the user_token_writeback_failed finding; no external system behind it, and controlplane.TestUserTokenWritebackFinding pins the finding it publishes",
+	"oauthbroker.GrantStore":          "the control plane's own pending_authorizations, connect_attempts and oauth_grants tables on the cpstate SQLite DB (oauthbroker/adapters/sqlite); no external system behind it, the harness runs the real one (WithOAuthBroker), and a fake would hide the single-statement caps, the DELETE ... RETURNING single use and the compare-and-set transitions that oauthbrokertest.Run pins for every implementation",
 
 	// Worker CA enrollment (W-P2-WCA-02), on the cpstate SQLite DB like the stores above.
 	"controlplane.EnrollmentTokenStore": "the control plane's own enrollment tokens; the harness runs the real one, a fake would hide the single-use transaction and the data_version reload",
 	"controlplane.WorkerCertStore":      "the control plane's own issued-cert table; the harness runs the real one, a fake would hide the uniqueness and revoke rules",
+
+	// Offboarding refresh job (W-P3-OFFB-02).
+	"offboard.LinkStore": "the refresh job's view of portal.LinkStore over the control plane's own idp_links table and consent.store; the harness runs the real one (consent.store is the fake AWS account), a fake would hide the per-user lock and the generation compare-and-swap that keep a refresh from overwriting a newer login",
 }
 
 // --- keys.PrivateKeyStore ---
@@ -233,8 +241,8 @@ func secretStoreConformance(t *testing.T, f *fakes.FakeSecretStore) {
 	var s secrets.SecretStore = f
 	ctx := context.Background()
 
-	if _, err := s.Get(ctx, "k"); !errors.Is(err, secrets.ErrSecretNotFound) {
-		t.Fatalf("Get(absent) error = %v, want ErrSecretNotFound", err)
+	if _, err := s.Get(ctx, "k"); !errors.Is(err, secrets.ErrSecretNotFound) || !errors.Is(err, secrets.ErrNotFound) {
+		t.Fatalf("Get(absent) error = %v, want ErrNotFound and ErrSecretNotFound", err)
 	}
 	if err := s.Put(ctx, "k", "v1"); err != nil {
 		t.Fatal(err)
@@ -282,8 +290,38 @@ func secretStoreConformance(t *testing.T, f *fakes.FakeSecretStore) {
 	if err := s.Delete(ctx, "k"); err != nil {
 		t.Errorf("Delete of an absent key must be idempotent, got %v", err)
 	}
-	if _, err := s.Get(ctx, "k"); !errors.Is(err, secrets.ErrSecretNotFound) {
-		t.Errorf("Get after Delete error = %v, want ErrSecretNotFound", err)
+	if _, err := s.Get(ctx, "k"); !errors.Is(err, secrets.ErrNotFound) {
+		t.Errorf("Get after Delete error = %v, want ErrNotFound", err)
+	}
+}
+
+// --- secrets.VersionedStore ---
+
+func versionedStoreConformance(t *testing.T, f *fakes.FakeSecretStore) {
+	var s secrets.VersionedStore = f
+	ctx := context.Background()
+
+	if _, _, err := s.GetVersion(ctx, "k"); !errors.Is(err, secrets.ErrNotFound) {
+		t.Fatalf("GetVersion(absent) error = %v, want ErrNotFound", err)
+	}
+	if err := s.PutIfVersion(ctx, "k", "v1", 0); err != nil {
+		t.Fatalf("PutIfVersion(absent, 0) = %v; version 0 must create", err)
+	}
+	if err := s.PutIfVersion(ctx, "k", "other", 0); !errors.Is(err, secrets.ErrVersionConflict) {
+		t.Fatalf("PutIfVersion(existing, 0) = %v, want ErrVersionConflict", err)
+	}
+	v, ver, err := s.GetVersion(ctx, "k")
+	if err != nil || v != "v1" || ver != 1 {
+		t.Fatalf("GetVersion = %q, %d, %v; want v1 at version 1", v, ver, err)
+	}
+	if err := s.PutIfVersion(ctx, "k", "v2", ver); err != nil {
+		t.Fatalf("PutIfVersion(current) = %v", err)
+	}
+	if err := s.PutIfVersion(ctx, "k", "stale", ver); !errors.Is(err, secrets.ErrVersionConflict) {
+		t.Fatalf("PutIfVersion(stale) = %v, want ErrVersionConflict", err)
+	}
+	if v, ver, _ := s.GetVersion(ctx, "k"); v != "v2" || ver != 2 {
+		t.Errorf("after a conflict GetVersion = %q, %d; want v2 at version 2, unchanged", v, ver)
 	}
 }
 

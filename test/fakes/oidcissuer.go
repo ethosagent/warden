@@ -187,6 +187,20 @@ func (i *OIDCIssuer) serve(l net.Listener) {
 	i.mu.Unlock()
 }
 
+// ServeHTTP serves r in process, as the listener would: a test that plays the
+// browser leg needs no client of its own. A stopped issuer answers 503, the way
+// an unreachable IdP fails a browser.
+func (i *OIDCIssuer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	i.mu.Lock()
+	running := i.srv != nil
+	i.mu.Unlock()
+	if !running {
+		http.Error(w, "fake issuer is stopped", http.StatusServiceUnavailable)
+		return
+	}
+	i.route(w, r)
+}
+
 // route dispatches the two endpoints by path (a switch, not a mux, so the fake
 // registers no routes: X9 keeps those in a server's routes.go).
 func (i *OIDCIssuer) route(w http.ResponseWriter, r *http.Request) {
@@ -228,6 +242,10 @@ func (i *OIDCIssuer) handleDiscovery(w http.ResponseWriter, _ *http.Request) {
 
 func (i *OIDCIssuer) handleJWKS(w http.ResponseWriter, _ *http.Request) {
 	i.jwksReqs.Add(1)
+	if st := i.jwksDown(); st != 0 {
+		http.Error(w, "fake jwks failure", st)
+		return
+	}
 	i.mu.Lock()
 	keys := make([]map[string]string, 0, len(i.keys))
 	for _, k := range i.keys {
@@ -590,6 +608,15 @@ func Valid(sub, email string, groups ...string) MintOption {
 		if len(groups) > 0 {
 			WithGroups(groups...)(s)
 		}
+	}
+}
+
+// ExpiredBy is a token whose exp was d ago (iat 5 minutes before that).
+func ExpiredBy(d time.Duration) MintOption {
+	return func(s *mintSpec) {
+		now := s.iss.now()
+		WithIAT(now.Add(-d - 5*time.Minute))(s)
+		WithExp(now.Add(-d))(s)
 	}
 }
 

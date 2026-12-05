@@ -29,6 +29,8 @@ var All = slices.Concat(
 		{Name: "healthz", Run: healthz},
 		{Name: "user_filter_api", Opts: []harness.Option{harness.Fleet(1)}, Run: userFilterAPI},
 		{Name: "top_users_api", Opts: []harness.Option{harness.Fleet(1)}, Run: topUsersAPI},
+		{Name: "fleet_agent_id", Opts: []harness.Option{harness.Fleet(1)}, Run: fleetAgentID},
+		{Name: "user_usage_api", Opts: []harness.Option{harness.Fleet(1)}, Run: userUsageAPI},
 
 		// Fail closed: the control plane is down when the worker boots.
 		{Name: "fail_closed_at_boot", Opts: []harness.Option{harness.Fleet(1), harness.ControlPlaneDownAtBoot()}, Run: failClosedAtBoot},
@@ -86,6 +88,40 @@ var All = slices.Concat(
 		// Console enforcement (W-P1-SSO-06): oidc starts, the shared bearer opens no
 		// human route, and workers keep pulling /policy with it.
 		{Name: "console_oidc_bearer_rejected", Opts: consoleOpts(), Run: consoleOIDCBearerRejected},
+		// Consent portal sign-in (W-P3-CSIG-02): a portal login through the issuer
+		// fake creates a portal_sessions row behind __Host-warden_portal (no
+		// console session), and one without a refresh token creates nothing.
+		{Name: "portal_login", Opts: portalOpts(), Run: portalLogin},
+		// IdP link (W-P3-CSIG-03): a portal login writes the refresh token to the
+		// persistent CP-only consent.store at warden-cp/idp/<userKey> and only a
+		// Reference to idp_links; a re-login bumps the generation; a store outage
+		// fails the login closed.
+		{Name: "portal_idp_link", Opts: portalOpts(), Run: portalIdPLink},
+		// Portal session (W-P3-CSIG-04): /portal/api/me and its CSRF token, no
+		// console route for a portal cookie and no portal route for a console
+		// session, CSRF/Origin-checked logout, admin list and revoke, and a
+		// block that ends the portal session at once.
+		{Name: "portal_session", Opts: portalOpts(), Run: portalSession},
+		// OAuth broker start (W-P3-BRKR-03): POST /connect/start redirects to the
+		// provider with PKCE S256, a state, the capped scopes and a bound cookie;
+		// the state database holds only hashes and the verifier; a scope outside
+		// the cap, a missing CSRF token or session, a blocked user and an eleventh
+		// start in a minute write nothing.
+		{Name: "connect_start", Opts: connectOpts(), Run: connectStart},
+		{Name: "connect_callback", Opts: connectCallbackOpts(), Run: connectCallback},
+		// Offboarding refresh job in observe mode (W-P3-OFFB-02): the scheduled
+		// run rotates the stored IdP refresh token with a generation bump, and an
+		// upstream refusal is recorded without touching the user's session.
+		{Name: "portal_offboarding_refresh", Opts: portalOffboardingOpts(), Run: portalOffboardingRefresh},
+		// OAuth broker account rules (W-P3-BRKR-08): the connected provider
+		// account is recorded on the grant; one outside allowedAccountDomains or
+		// not matching the signed-in user's email is refused, revoked at the
+		// provider and stored nowhere, without touching a working grant.
+		{Name: "connect_account", Opts: connectAccountOpts(), Run: connectAccount},
+		// Blocked-user refusals (W-P3-OFFB-06): a blocked sub's portal session,
+		// connect callback and fresh portal login are all refused, write
+		// nothing, and the login leaves its audit row.
+		{Name: "blocked_user_refusals", Opts: blockedUserRefusalsOpts(), Run: blockedUserRefusals},
 
 		// Break-glass login (W-P1-OPS1-08): a real argon2id login opens a Secure
 		// admin session with a signed row, an ERROR line and a Finding per
@@ -189,6 +225,25 @@ var All = slices.Concat(
 		// scoped rules are served.
 		{Name: "scoped_policy_fleet_flag", Opts: []harness.Option{harness.Fleet(1)}, Run: scopedPolicyFleetFlag},
 		{Name: "scoped_policy_replay_affected_users", Opts: identityOpts(), Run: scopedPolicyReplayAffectedUsers},
+		// Per-user rate limits (W-P3-PUL-09): every request is charged with its
+		// own verified subject, so two users on one client have two budgets, a
+		// token-less request uses the anonymous rule, and only the user over the
+		// limit gets 429 user_rate_limited; events carry agent_id and limit_rule.
+		{Name: "user_rate_limit", Opts: userRateLimitOpts(), Run: userRateLimit},
+		// Per-user daily cost caps (W-P3-PUL-04): a streamed LLM answer is
+		// priced from the relayed bytes; over the cap the user gets 403
+		// user_cost_limited, another user keeps his budget, and a worker
+		// restart reseeds the ledger from local events.
+		{Name: "user_cost_cap", Opts: userCostCapOpts(), Run: userCostCap},
+		// Per-user limits end to end (W-P3-PUL-10): two workers and one CP with
+		// the fleet store; rate and cost denies, the anonymous bucket, the
+		// CP-published costBlockedUsers on the second worker, the usage totals
+		// and no judge calls for limit denials.
+		{Name: "user_limits_e2e", Opts: userLimitsOpts(), Run: userLimitsE2E},
+		// The same two scenarios with the fake clock starting at 23:45 UTC, so
+		// the midnight guard's jump and the one-clock UTC day run every CI pass.
+		{Name: "user_cost_cap_near_midnight", Opts: append(userCostCapOpts(), nearMidnightStart()), Run: userCostCap},
+		{Name: "user_limits_e2e_near_midnight", Opts: append(userLimitsOpts(), nearMidnightStart()), Run: userLimitsE2E},
 		// MCP subject seam (W-P1-GPOL-04): the verified subject reaches the MCP
 		// gateway through RequestMeta without changing any verdict.
 		{Name: "mcp_subject_seam_unchanged", Opts: mcpSubjectOpts(), Run: mcpSubjectSeamUnchanged},
@@ -277,6 +332,21 @@ var All = slices.Concat(
 		// cp/ secret namespace reserved (W-P2-WCA-07): hidden from the list,
 		// POST and DELETE refused with 403 reserved_key.
 		{Name: "reserved_secret_namespace", Opts: strictAuthOpts(), Run: reservedSecretNamespace},
+		// Per-user credential namespaces reserved (W-P3-CSIG-06): idp/, users/,
+		// revoking/ and oauth-clients/ are hidden from the list and refused on
+		// POST and DELETE with 403 reserved_key.
+		{Name: "reserved_user_secret_namespaces", Opts: strictAuthOpts(), Run: reservedUserSecretNamespaces},
+		{Name: "consent_store_vault", Opts: consentStoreVaultOpts(), Run: consentStoreVault},
+		// Per-user bundle sections (W-P3-PUS-08): perUserSecrets and
+		// userGrantEpochs are signed-bundle sections, value-free, absent from the
+		// legacy wire and from a control plane with the feature off; a revoke
+		// bump wakes a held long poll with a larger epoch. In-process only.
+		{Name: "peruser_bundle_sections", Opts: consentStoreVaultOpts(), Run: perUserBundleSections},
+		{Name: "peruser_bundle_sections_off", Opts: bundlesOfferOpts(), Run: perUserBundleSectionsOff},
+		// Epoch bump on revoke and the usersecrets/v1 report (W-P3-PORT-05): the
+		// adapter bump wakes a held long poll with the user key's epoch, lists the
+		// connected workers lacking usersecrets/v1 and the fleet view flags them.
+		{Name: "grant_epoch_revoke_report", Opts: consentStoreVaultOpts(), Run: grantEpochRevokeReport},
 		// Held long-poll (W-P1-WTOK-09): a revoke out of process returns that
 		// token's held /policy with 401 while another token's stays parked.
 		{Name: "worker_token_longpoll_revoke", Opts: workerTokenOpts(), Run: workerTokenLongPollRevoke},

@@ -9,7 +9,9 @@ package analytics
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -163,6 +165,25 @@ type Event struct {
 	// or "idp"). Stamped only for a valid identity; bounded enum, never token
 	// content.
 	IdentityTokenType string `json:"identity_token_type,omitempty"`
+	// AgentID is the agent that made the request (the verified subject's agent,
+	// else the worker's resolved agent id). Stamped by the proxy
+	// (W-P3-PUL-02); the fleet store fills its own agent_id column from it at
+	// ingest (W-P3-PUL-07). "" when unknown.
+	AgentID string `json:"agent_id,omitempty"`
+	// LimitRule is the name of the per-user limit rule that applied to the
+	// request, "" when none did. A plain string so the evaluator and proxy
+	// (W-P3-PUL-03/-09) fill it without this package knowing their types.
+	// Together with UserSub and AgentID it keys the per-user daily usage
+	// rollup (W-P3-PUL-07) and ledger seeding (W-P3-PUL-04).
+	LimitRule string `json:"limit_rule,omitempty"`
+	// UserTokenProvider is the registered OAuth provider id (e.g. "google")
+	// whose per-user access token was swapped into this request (W-P3-PUS-10).
+	// Deliberately NOT Provider, which is the LLM cost provider. A provider id
+	// only: never a token, ref or scope. "" when no per-user swap happened.
+	UserTokenProvider string `json:"user_token_provider,omitempty"`
+	// UserTokenRetried marks a request replayed once after an upstream 401 with a
+	// CP-refreshed per-user token (W-P3-PUS-05).
+	UserTokenRetried bool `json:"user_token_retried,omitempty"`
 }
 
 // EncodeGroups serialises a group list as a JSON array for a single column or
@@ -350,6 +371,9 @@ type SQLiteStore struct {
 	// sharedRO is true when ro aliases db (in-memory DSNs, where a separate ro
 	// handle cannot see the same in-memory database). Close then closes db once.
 	sharedRO bool
+	// uidEpoch is this database's random sync epoch (see ensureUIDEpoch),
+	// mixed into every event UID so a recreated database never reuses one.
+	uidEpoch string
 }
 
 var (
@@ -480,6 +504,10 @@ CREATE TABLE IF NOT EXISTS events (
 		{"identity_reason", `ALTER TABLE events ADD COLUMN identity_reason TEXT NOT NULL DEFAULT ''`},
 		{"user_act", `ALTER TABLE events ADD COLUMN user_act TEXT NOT NULL DEFAULT ''`},
 		{"identity_token_type", `ALTER TABLE events ADD COLUMN identity_token_type TEXT NOT NULL DEFAULT ''`},
+		{"agent_id", `ALTER TABLE events ADD COLUMN agent_id TEXT NOT NULL DEFAULT ''`},
+		{"limit_rule", `ALTER TABLE events ADD COLUMN limit_rule TEXT NOT NULL DEFAULT ''`},
+		{"user_token_provider", `ALTER TABLE events ADD COLUMN user_token_provider TEXT NOT NULL DEFAULT ''`},
+		{"user_token_retried", `ALTER TABLE events ADD COLUMN user_token_retried INTEGER NOT NULL DEFAULT 0`},
 	} {
 		if err := s.addColumnIfAbsent(c.name, c.ddl); err != nil {
 			return err
@@ -489,10 +517,49 @@ CREATE TABLE IF NOT EXISTS events (
 	if _, err := s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_events_user_sub_ts ON events (user_sub, ts)`); err != nil {
 		return fmt.Errorf("analytics: migrate user index: %w", err)
 	}
+	// W-P3-PUL-02 created (user_sub, limit_rule, ts) for the cost seed, which
+	// it cannot serve without a full scan; nothing reads it, so it is dropped
+	// (idempotent: a database that never had it, or a concurrent opener that
+	// dropped it first, is a no-op).
+	if _, err := s.db.Exec(`DROP INDEX IF EXISTS idx_events_user_rule_ts`); err != nil {
+		return fmt.Errorf("analytics: migrate drop user rule index: %w", err)
+	}
+	// Seeds the worker's daily cost ledger (CostByUserSince, W-P3-PUL-04): a
+	// ts range over a covering index, so the boot-time sum reads only today's
+	// index entries and never the table. A user_sub-leading index cannot
+	// serve `ts >= ?` without a full scan.
+	if _, err := s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_events_ts_user_rule_cost ON events (ts, user_sub, limit_rule, cost_usd)`); err != nil {
+		return fmt.Errorf("analytics: migrate cost seed index: %w", err)
+	}
 	// lower(user_email) lets SQLite plan the User filter's OR as two index
 	// lookups (user_sub, lower(user_email)) instead of a scan.
 	if _, err := s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_events_user_email_lower ON events (lower(user_email))`); err != nil {
 		return fmt.Errorf("analytics: migrate user email index: %w", err)
+	}
+	return s.ensureUIDEpoch()
+}
+
+// ensureUIDEpoch loads this database's sync epoch, creating it on first open
+// (including the first open of a database that predates it). The epoch is 16
+// bytes from crypto/rand, persisted in store_meta, and never changes for the
+// life of the file. eventUID mixes it in so a worker whose local database is
+// recreated (rowids restart at 1) or a replica sharing a proxy id never sends
+// a UID another database already used, which the control plane would drop as
+// a duplicate (W-P3-PUL-07). INSERT OR IGNORE makes concurrent first opens
+// agree on one epoch.
+func (s *SQLiteStore) ensureUIDEpoch() error {
+	if _, err := s.db.Exec(`CREATE TABLE IF NOT EXISTS store_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`); err != nil {
+		return fmt.Errorf("analytics: migrate store_meta: %w", err)
+	}
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return fmt.Errorf("analytics: uid epoch: %w", err)
+	}
+	if _, err := s.db.Exec(`INSERT OR IGNORE INTO store_meta (key, value) VALUES ('uid_epoch', ?)`, hex.EncodeToString(b[:])); err != nil {
+		return fmt.Errorf("analytics: uid epoch: %w", err)
+	}
+	if err := s.db.QueryRow(`SELECT value FROM store_meta WHERE key = 'uid_epoch'`).Scan(&s.uidEpoch); err != nil {
+		return fmt.Errorf("analytics: uid epoch: %w", err)
 	}
 	return nil
 }
@@ -647,7 +714,8 @@ func (s *SQLiteStore) StoreEvent(e Event) error {
 		e.LatencyMs, encodeSwappedRefs(e.SwappedRefs), encodeEvidence(e.Evidence),
 		e.AddrClass,
 		e.UserSub, e.UserEmail, EncodeGroups(e.UserGroups), boolToInt(e.UserGroupsTruncated),
-		e.UserSID, e.IdentityStatus, e.IdentityReason, e.UserAct, e.IdentityTokenType)
+		e.UserSID, e.IdentityStatus, e.IdentityReason, e.UserAct, e.IdentityTokenType,
+		e.AgentID, e.LimitRule, e.UserTokenProvider, boolToInt(e.UserTokenRetried))
 	if err != nil {
 		return fmt.Errorf("analytics: insert event: %w", err)
 	}
@@ -657,8 +725,8 @@ func (s *SQLiteStore) StoreEvent(e Event) error {
 // insertColumns is the shared column list + placeholder tuple for an events
 // INSERT, used by both StoreEvent and StoreEventsBatch so the two paths can
 // never drift.
-const insertColumns = `(ts, domain, port, protocol, method, url, decision, response_status, secret_ref, judge_reason, tool, reason, cost_usd, provider, compliance, data_classes, dlp_action, dlp_rule, dlp_partial, dlp_encoded, latency_ms, swapped_refs, evidence, addr_class, user_sub, user_email, user_groups, user_groups_truncated, user_sid, identity_status, identity_reason, user_act, identity_token_type)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+const insertColumns = `(ts, domain, port, protocol, method, url, decision, response_status, secret_ref, judge_reason, tool, reason, cost_usd, provider, compliance, data_classes, dlp_action, dlp_rule, dlp_partial, dlp_encoded, latency_ms, swapped_refs, evidence, addr_class, user_sub, user_email, user_groups, user_groups_truncated, user_sid, identity_status, identity_reason, user_act, identity_token_type, agent_id, limit_rule, user_token_provider, user_token_retried)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 
 // StoreEventsBatch inserts every event in a single transaction — one fsync for
 // the whole batch instead of one per event — setting any zero timestamp to now,
@@ -697,7 +765,8 @@ func (s *SQLiteStore) StoreEventsBatch(evs []Event) error {
 			e.LatencyMs, encodeSwappedRefs(e.SwappedRefs), encodeEvidence(e.Evidence),
 			e.AddrClass,
 			e.UserSub, e.UserEmail, EncodeGroups(e.UserGroups), boolToInt(e.UserGroupsTruncated),
-			e.UserSID, e.IdentityStatus, e.IdentityReason, e.UserAct, e.IdentityTokenType); err != nil {
+			e.UserSID, e.IdentityStatus, e.IdentityReason, e.UserAct, e.IdentityTokenType,
+			e.AgentID, e.LimitRule, e.UserTokenProvider, boolToInt(e.UserTokenRetried)); err != nil {
 			_ = tx.Rollback()
 			return fmt.Errorf("analytics: insert batch event: %w", err)
 		}
@@ -725,7 +794,7 @@ func (s *SQLiteStore) Prune() error {
 
 // GetEvents returns events matching filter, newest first.
 func (s *SQLiteStore) GetEvents(filter EventFilter) ([]Event, error) {
-	q := `SELECT ts, domain, port, protocol, method, url, decision, response_status, secret_ref, judge_reason, tool, reason, cost_usd, provider, compliance, data_classes, dlp_action, dlp_rule, dlp_partial, dlp_encoded, latency_ms, swapped_refs, evidence, addr_class, user_sub, user_email, user_groups, user_groups_truncated, user_sid, identity_status, identity_reason, user_act, identity_token_type
+	q := `SELECT ts, domain, port, protocol, method, url, decision, response_status, secret_ref, judge_reason, tool, reason, cost_usd, provider, compliance, data_classes, dlp_action, dlp_rule, dlp_partial, dlp_encoded, latency_ms, swapped_refs, evidence, addr_class, user_sub, user_email, user_groups, user_groups_truncated, user_sid, identity_status, identity_reason, user_act, identity_token_type, agent_id, limit_rule, user_token_provider, user_token_retried
           FROM events WHERE 1=1`
 	var args []any
 	if filter.Domain != "" {
@@ -781,13 +850,14 @@ func (s *SQLiteStore) GetEvents(filter EventFilter) ([]Event, error) {
 			evidence    string
 			userGroups  string
 			groupsTrunc int
+			retried     int
 		)
 		if err := rows.Scan(&ts, &e.Domain, &e.Port, &e.Protocol, &e.Method,
 			&e.URL, &e.Decision, &e.ResponseStatus, &e.SecretRef, &e.JudgeReason, &e.Tool, &e.Reason,
 			&e.CostUSD, &e.Provider, &compliance,
 			&dataClasses, &e.DLPAction, &e.DLPRule, &dlpPartial, &dlpEncoded,
 			&e.LatencyMs, &swappedRefs, &evidence, &e.AddrClass,
-			&e.UserSub, &e.UserEmail, &userGroups, &groupsTrunc, &e.UserSID, &e.IdentityStatus, &e.IdentityReason, &e.UserAct, &e.IdentityTokenType); err != nil {
+			&e.UserSub, &e.UserEmail, &userGroups, &groupsTrunc, &e.UserSID, &e.IdentityStatus, &e.IdentityReason, &e.UserAct, &e.IdentityTokenType, &e.AgentID, &e.LimitRule, &e.UserTokenProvider, &retried); err != nil {
 			return nil, fmt.Errorf("analytics: scan: %w", err)
 		}
 		e.Compliance = decodeCompliance(compliance)
@@ -798,6 +868,7 @@ func (s *SQLiteStore) GetEvents(filter EventFilter) ([]Event, error) {
 		e.Evidence = decodeEvidence(evidence)
 		e.UserGroups = DecodeGroups(userGroups)
 		e.UserGroupsTruncated = groupsTrunc != 0
+		e.UserTokenRetried = retried != 0
 		e.Timestamp = time.Unix(0, ts).UTC()
 		out = append(out, e)
 	}
@@ -818,7 +889,7 @@ func (s *SQLiteStore) count() (int, error) {
 
 // GetOldestEventIDs returns the IDs and events of the oldest N events.
 func (s *SQLiteStore) GetOldestEventIDs(limit int) ([]int64, []Event, error) {
-	const q = `SELECT id, ts, domain, port, protocol, method, url, decision, response_status, secret_ref, judge_reason, tool, reason, cost_usd, provider, compliance, data_classes, dlp_action, dlp_rule, dlp_partial, dlp_encoded, latency_ms, swapped_refs, evidence, addr_class, user_sub, user_email, user_groups, user_groups_truncated, user_sid, identity_status, identity_reason, user_act, identity_token_type
+	const q = `SELECT id, ts, domain, port, protocol, method, url, decision, response_status, secret_ref, judge_reason, tool, reason, cost_usd, provider, compliance, data_classes, dlp_action, dlp_rule, dlp_partial, dlp_encoded, latency_ms, swapped_refs, evidence, addr_class, user_sub, user_email, user_groups, user_groups_truncated, user_sid, identity_status, identity_reason, user_act, identity_token_type, agent_id, limit_rule, user_token_provider, user_token_retried
 	            FROM events ORDER BY id ASC LIMIT ?`
 	rows, err := s.db.Query(q, limit)
 	if err != nil {
@@ -841,13 +912,14 @@ func (s *SQLiteStore) GetOldestEventIDs(limit int) ([]int64, []Event, error) {
 			evidence    string
 			userGroups  string
 			groupsTrunc int
+			retried     int
 		)
 		if err := rows.Scan(&id, &ts, &e.Domain, &e.Port, &e.Protocol, &e.Method,
 			&e.URL, &e.Decision, &e.ResponseStatus, &e.SecretRef, &e.JudgeReason, &e.Tool, &e.Reason,
 			&e.CostUSD, &e.Provider, &compliance,
 			&dataClasses, &e.DLPAction, &e.DLPRule, &dlpPartial, &dlpEncoded,
 			&e.LatencyMs, &swappedRefs, &evidence, &e.AddrClass,
-			&e.UserSub, &e.UserEmail, &userGroups, &groupsTrunc, &e.UserSID, &e.IdentityStatus, &e.IdentityReason, &e.UserAct, &e.IdentityTokenType); err != nil {
+			&e.UserSub, &e.UserEmail, &userGroups, &groupsTrunc, &e.UserSID, &e.IdentityStatus, &e.IdentityReason, &e.UserAct, &e.IdentityTokenType, &e.AgentID, &e.LimitRule, &e.UserTokenProvider, &retried); err != nil {
 			return nil, nil, fmt.Errorf("analytics: scan oldest IDs: %w", err)
 		}
 		e.Compliance = decodeCompliance(compliance)
@@ -858,6 +930,7 @@ func (s *SQLiteStore) GetOldestEventIDs(limit int) ([]int64, []Event, error) {
 		e.Evidence = decodeEvidence(evidence)
 		e.UserGroups = DecodeGroups(userGroups)
 		e.UserGroupsTruncated = groupsTrunc != 0
+		e.UserTokenRetried = retried != 0
 		e.Timestamp = time.Unix(0, ts).UTC()
 		ids = append(ids, id)
 		out = append(out, e)

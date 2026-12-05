@@ -145,7 +145,9 @@ type H struct {
 	// scopedAllow (WithScopedAllow) extends the control plane's boot YAML;
 	// closers run at cleanup, before the leak check.
 	scopedAllow []scopedAllowSpec
-	closers     []func()
+	// userLimits (WithUserLimits) adds per-user limit rules to the boot YAML.
+	userLimits *userLimitsSpec
+	closers    []func()
 
 	// inflights is one quiescence tracker per worker (the assembly-only
 	// worker.Overrides.Inflight seam): every request scope enters at request-read
@@ -183,6 +185,27 @@ type H struct {
 	// listen address (its https origin is the registered redirect URL).
 	wantConsole bool
 	consoleAddr string
+	// wantConsent (WithConsent) adds the CP-local consent block (the portal
+	// sign-in) on top of the console.
+	wantConsent bool
+	// wantBroker (WithOAuthBroker) adds consent.providers on top of the consent
+	// block: the OAuth broker's connect routes over the real GrantStore.
+	wantBroker bool
+	// wantOAuthFake (WithOAuthProviderFake) points the broker's google provider
+	// at oauthFake, started in boot; without it the built-in Google endpoints
+	// stay.
+	wantOAuthFake bool
+	oauthFake     *fakes.OAuthProvider
+	// offboardingMode (WithOffboarding) is consent.offboarding.mode ("" omits
+	// the block: mode off).
+	offboardingMode string
+	// oauthDomains and oauthEmailMatch (WithOAuthAccountRules) are the google
+	// provider's allowedAccountDomains and requireEmailMatch.
+	oauthDomains    []string
+	oauthEmailMatch bool
+	// userStoreAWS is the AWS account behind consent.store (WithConsent): the
+	// CP-only user credential store the IdP link writes to.
+	userStoreAWS *fakes.FakeAWSSecretsClient
 	// versionedPolicy (WithVersionedPolicyStore) boots the control plane with
 	// --policy-store=versioned and a state dir.
 	versionedPolicy bool
@@ -219,6 +242,12 @@ type H struct {
 	// wantCentral (WithCentralForwarding) makes every worker forward its events
 	// to the control plane's /central/ingest.
 	wantCentral bool
+	// wantFleetCostBlocks (WithFleetCostBlocks) boots the CP with the sqlite fleet
+	// store and the fake clock so the fleet cost aggregator runs.
+	wantFleetCostBlocks bool
+	// clockStart (WithFakeClockStart) maps the real boot time to the fake
+	// clock's start; nil starts it at the real time.
+	clockStart func(time.Time) time.Time
 	// workerAgentID (WithWorkerAgent) is the --agent-id every worker boots with.
 	workerAgentID string
 	// wantBackup (WithBackup) boots the control plane with --backup-dir.
@@ -252,6 +281,10 @@ type H struct {
 	// bundleMode (WithBundles) boots the control plane with --bundles set to
 	// it, on top of the versioned policy store and the signing keys.
 	bundleMode string
+	// wantPerUserVault (WithPerUserSecretsVault) boots the control plane with
+	// consent, a Vault consent.store on consentVault and perUserSecrets on.
+	wantPerUserVault bool
+	consentVault     *fakes.FakeVaultKV
 	// bundleModeSet is true once WithBundles was applied (its mode may be the
 	// empty default); without it the harness control plane runs --bundles=off.
 	bundleModeSet bool
@@ -698,6 +731,12 @@ func New(t testing.TB, opts ...Option) *H {
 	for _, opt := range opts {
 		opt(h)
 	}
+	if h.wantPerUserVault && (h.wantConsent || h.wantBroker) {
+		// Each option renders its own consent block (oidc client, store,
+		// providers); merging them would silently drop one side's config.
+		t.Fatal("harness: WithPerUserSecretsVault owns the consent block (vault store and google provider); " +
+			"it cannot combine with WithConsent or WithOAuthBroker")
+	}
 	// Baseline BEFORE boot: only goroutines the harness itself starts can
 	// outlive it.
 	h.leakBaseline = runtime.NumGoroutine()
@@ -732,7 +771,14 @@ func (h *H) boot() {
 	h.proxyCACertDst, h.proxyCAKeyDst = h.proxyCA.write(h.tb, h.root, "proxy-ca")
 	h.upstreamCA = newCA(h.tb, "warden-harness-upstream-ca")
 
-	h.fake = clocktest.NewFake(time.Now())
+	start := time.Now()
+	if h.clockStart != nil {
+		start = h.clockStart(start)
+	}
+	h.fake = clocktest.NewFake(start)
+	if h.wantOAuthFake {
+		h.oauthFake = fakes.NewOAuthProvider(h.tb)
+	}
 	if h.wantIssuer {
 		h.issuer = fakes.NewOIDCIssuer(h.tb, fakes.WithIssuerClock(h.fake.Now))
 		if h.wantIssuerDown {
@@ -770,6 +816,9 @@ func (h *H) boot() {
 	}
 	if h.wantCPAdmin {
 		h.prepareCPAdmin()
+	}
+	if h.wantPerUserVault {
+		h.preparePerUserVault()
 	}
 
 	if h.suppliedTarget != nil {
@@ -863,7 +912,10 @@ func (h *H) buildInprocessTarget() *inprocess {
 	h.applyCPAdmin(&ip.cp.params)
 	h.applyBackup(&ip.cp.params)
 	h.applyKeys(&ip.cp.params)
+	h.applyConsent(&ip.cp.params)
+	h.applyBroker(&ip.cp.params)
 	h.applyBundles(&ip.cp.params)
+	h.applyFleetCostBlocks(&ip.cp.params)
 	h.applyAPIKeys(&ip.cp.params)
 	h.applyStrict(&ip.cp.params)
 	h.applyStrictCerts(&ip.cp.params)
@@ -883,10 +935,14 @@ func (h *H) writeCPConfig() string {
 	for _, sc := range h.scopedAllow {
 		fmt.Fprintf(&b, "    - domain: %s\n      groups: [%s]\n", sc.domain, strings.Join(sc.groups, ", "))
 	}
+	b.WriteString(h.userLimitsYAML())
 	b.WriteString(h.identityYAML())
 	b.WriteString(h.consoleYAML())
+	b.WriteString(h.consentYAML())
+	b.WriteString(h.brokerYAML())
 	b.WriteString(h.keysYAML())
 	b.WriteString(h.tokenServiceYAML())
+	b.WriteString(h.perUserVaultYAML())
 	b.WriteString(h.workerCAYAML())
 	b.WriteString(h.fakeJudgeYAML())
 	b.WriteString(h.auditJSONLogYAML())

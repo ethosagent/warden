@@ -137,6 +137,7 @@ func authzTable() map[routeKey]authzRow {
 		{get, "/dashboard/api/secrets", readRow(viewer, "secrets.read", none)},
 		{get, "/dashboard/api/endpoints", readRow(viewer, "endpoints.read", scopeTrafficRead)},
 		{get, "/dashboard/api/analytics", readRow(viewer, "analytics.read", scopeTrafficRead)},
+		{get, "/dashboard/api/usage/users", readRow(viewer, "usage.users.read", scopeTrafficRead)},
 		{get, "/dashboard/api/mcp", readRow(viewer, "mcp.read", scopeTrafficRead)},
 		{get, "/dashboard/api/workers", readRow(viewer, "workers.read", scopeTrafficRead)},
 		{get, "/dashboard/api/query/schema", readRow(viewer, "query.schema", scopeTrafficRead)},
@@ -236,6 +237,10 @@ func authzTable() map[routeKey]authzRow {
 		{get, tokenSessionsListPath, readRow(admin, "token_sessions.read", none)},
 		{post, tokenSessionsRevokeAllPath, auditedRow(admin, "token_sessions.revoke_all", auditTargetTokenSessions, none)},
 		{post, tokenSessionRevokePath, auditedRow(admin, "token_sessions.revoke", auditTargetTokenSessions, none)},
+		// Per-user secrets block (W-P3-PUS-08): admin only; ScopeNone, so no API
+		// key reaches it. The writer repeats the admin check and applies the
+		// workers_lack_capability rollout guard.
+		{put, perUserSecretsPath, auditedRow(admin, "per_user_secrets.write", auditTargetPerUserSecrets, none)},
 		// API key management (W-P2-APIK-03), served by the control plane itself.
 		// Every row is ScopeNone but /self: no key lists, creates or revokes keys.
 		// The handlers apply the object-level rules (own keys unless admin; create
@@ -306,6 +311,26 @@ func cpRouteTable() map[routeKey]authzRow {
 		{get, "/auth/callback", handler("auth.callback")},
 		{post, "/auth/logout", handler("auth.logout")},
 		{post, "/auth/breakglass", handler("auth.breakglass")},
+		// The consent portal (W-P3-CSIG-02): a portal session is not a console
+		// Principal, so these never reach the console authz middleware.
+		// Mounted only with consent.enabled and a state dir.
+		{get, portalLoginPath, handler("portal.login")},
+		{get, portalCallbackPath, handler("portal.callback")},
+		{get, portalHomePath, handler("portal.home")},
+		// Behind the portal session middleware (W-P3-CSIG-04): the portal
+		// cookie only, CSRF on writes. The subtree answers 404 to a signed-in
+		// request and sends a signed-out browser to /portal/login.
+		{get, portalMePath, handler("portal.me")},
+		{post, portalLogoutPath, handler("portal.logout")},
+		{get, portalSubtree, handler("portal.subtree")},
+		// The OAuth broker (W-P3-BRKR-03): the portal session middleware and
+		// CSRF, mounted only when consent.providers is set. GET only redirects.
+		{get, connectStartPath, handler("connect.start")},
+		{post, connectStartPath, handler("connect.start")},
+		// The provider's redirect target (W-P3-BRKR-04): the portal session
+		// middleware (no session is 401, never a redirect); no CSRF token, it is a
+		// GET, and the single-use state plus the connect cookie bind it instead.
+		{get, connectCallbackPath, handler("connect.callback")},
 	}
 	t := make(map[routeKey]authzRow, len(rows))
 	for _, r := range rows {

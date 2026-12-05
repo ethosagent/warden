@@ -41,6 +41,9 @@ type policyServer struct {
 	logger     *slog.Logger
 	registry   *WorkerRegistry
 	watch      *policyWatch
+	// lintWarned holds the per-user limit lint warnings already logged, so a
+	// reload logs each distinct one once.
+	lintWarned sync.Map
 
 	// overlays are applied in order by loadPolicy after the base wire is built.
 	// overlayMu guards appends; sealed is set by the first Refresh or ServePolicy,
@@ -80,6 +83,10 @@ type policyServer struct {
 	lastWire  policyWire
 	lastETag  string
 	lastHead  int64
+	// onLoaded, when set (at wiring time, before the first Refresh), runs
+	// after every successful load with the wire just served. It must not
+	// call Refresh.
+	onLoaded func(policyWire)
 }
 
 // Publish-log values of an ETag change without a new version.
@@ -95,6 +102,11 @@ const (
 	// or off) while the served policy did not.
 	publishReasonTokenIssuer = "token_issuer"
 	publishReasonRestore     = "restore"
+	// publishReasonPerUserSecrets marks a row appended because the signed
+	// perUserSecrets section changed while the served policy did not
+	// (W-P3-PUS-08); publishReasonUserGrant marks an EpochStore.Bump.
+	publishReasonPerUserSecrets = "per_user_secrets"
+	publishReasonUserGrant      = "user_grant"
 )
 
 // wireOverlay merges serve-time data into the served wire: data that must reach
@@ -254,7 +266,11 @@ func (ps *policyServer) Refresh() { ps.refresh(false) }
 func (ps *policyServer) refresh(resign bool) {
 	ps.refreshMu.Lock()
 	defer ps.refreshMu.Unlock()
-	ctx := context.Background()
+	ps.refreshLocked(context.Background(), resign)
+}
+
+// refreshLocked is refresh with refreshMu already held.
+func (ps *policyServer) refreshLocked(ctx context.Context, resign bool) {
 	wire, fps, head, err := ps.loadPolicy(ctx)
 	if err != nil {
 		var oe *overlayError
@@ -269,11 +285,19 @@ func (ps *policyServer) refresh(resign bool) {
 		}
 		return
 	}
+	if head > 0 {
+		// File mode lints the loaded file (loadFile); a versioned head is
+		// linted here, when it is applied.
+		ps.lintServed(wire)
+	}
 	etag := etagFor(wire)
 	ps.recordPublish(ctx, head, etag, fps)
 	ps.watch.set(wire, etag, fps)
 	ps.loaded, ps.lastWire, ps.lastETag, ps.lastHead = true, wire, etag, head
 	ps.publishBundle(ctx, wire, etag, head, resign)
+	if ps.onLoaded != nil {
+		ps.onLoaded(wire)
+	}
 }
 
 // recordPublish appends a publish-log row when the served ETag of head (0 =
@@ -495,14 +519,48 @@ func (ps *policyServer) loadFile() (policyWire, error) {
 		ps.logger.Warn("control plane: policy file contains blockedUsers; ignored (manage the block list from the console)",
 			"entries", len(p.BlockedUsers))
 	}
+	for _, msg := range config.LintUserLimits(p) {
+		if _, dup := ps.lintWarned.LoadOrStore(msg, struct{}{}); !dup {
+			ps.logger.Warn("control plane: " + msg)
+		}
+	}
 	// SettingsWireFromPolicy projects only the secret-free behavioral blocks and
 	// returns nil when the config is pure allow/deny, so the "settings" key stays
 	// absent in that case (back-compat).
-	return policyWire{
-		Allowlist: p.Allowlist,
-		Denylist:  p.Denylist,
-		Settings:  config.SettingsWireFromPolicy(p),
-	}, nil
+	return policyWireOfPolicy(p), nil
+}
+
+// lintServed logs config.LintUserLimits for a served versioned head, each
+// distinct warning once. The identity modes come from the head's settings.
+// Whether a worker has a CA is known only to that worker, which lints its own
+// effective config, so the CA warning is not raised here.
+func (ps *policyServer) lintServed(w policyWire) {
+	if len(w.UserLimits) == 0 && w.DefaultUserLimit == nil && w.AnonymousLimit == nil {
+		return
+	}
+	for _, msg := range config.LintUserLimits(lintPolicyOfWire(w)) {
+		if _, dup := ps.lintWarned.LoadOrStore(msg, struct{}{}); !dup {
+			ps.logger.Warn("control plane: " + msg)
+		}
+	}
+}
+
+// lintPolicyOfWire is the policy LintUserLimits needs from a served wire: the
+// limit rules plus the agents' and the default identity modes.
+func lintPolicyOfWire(w policyWire) config.Policy {
+	p := policyOfWire(w)
+	// A non-empty CA path only switches off the per-worker CA warning (see
+	// lintServed); nothing reads the value.
+	p.TLS.CACert = "per-worker"
+	if w.Settings != nil {
+		if w.Settings.Identity != nil {
+			p.Identity = *w.Settings.Identity
+		}
+		for _, a := range w.Settings.Agents {
+			p.Agents = append(p.Agents, config.AgentPolicy(a))
+		}
+	}
+	return p
 }
 
 // ServePolicy serves the current allow/deny policy with ETag-based long-poll.

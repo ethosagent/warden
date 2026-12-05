@@ -423,6 +423,7 @@ var notVersionedWriteRoutes = map[routeKey]string{
 	{http.MethodPost, "/dashboard/api/detection"}:            "CP-local detection block",
 	{http.MethodPut, "/dashboard/api/detection"}:             "CP-local detection block",
 	{http.MethodPost, "/dashboard/api/backup"}:               "writes a backup, not a version",
+	{http.MethodPut, "/dashboard/api/per-user-secrets"}:      "CP-local perUserSecrets block, served as signed-bundle sections, not a version",
 	{http.MethodPost, "/dashboard/api/worker-tokens"}:        "worker token store",
 	{http.MethodDelete, "/dashboard/api/worker-tokens/{id}"}: "worker token store",
 	{http.MethodPost, "/dashboard/api/blocked-users"}:        "adding a block narrows access: the immediate kill switch, never held (W-P2-APPR-08)",
@@ -526,11 +527,11 @@ func TestVersionedStoreCreateCallers(t *testing.T) {
 	createCall := regexp.MustCompile(`\.Create\(ctx, `)
 	publishCall := regexp.MustCompile(`\.(publish|publishLocked)\(ctx, `)
 	// wantCreate call the policy version store's Create; otherCreate call other
-	// stores' Create (sessions, worker tokens). Any other file with a
+	// stores' Create (sessions, portal sessions, worker tokens). Any other file with a
 	// `.Create(ctx, ` call fails: classify it here after routing a version write
 	// through Server.writeVersioned.
 	wantCreate := map[string]bool{"policy_publish.go": true, "policycli.go": true, "policystore.go": true}
-	otherCreate := map[string]bool{"approvals_agents.go": true, "auth.go": true, "breakglass.go": true, "workertokens_admin.go": true, "workertokens_cli.go": true,
+	otherCreate := map[string]bool{"approvals_agents.go": true, "auth.go": true, "portal_auth.go": true, "breakglass.go": true, "workertokens_admin.go": true, "workertokens_cli.go": true,
 		"agents.go": true, "agentcli.go": true, "enrollment_cli.go": true, "enrollment_admin.go": true}
 	wantPublish := map[string]bool{"policy_publish.go": true, "approvals_apply.go": true}
 	files, err := filepath.Glob("*.go")

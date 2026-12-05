@@ -27,8 +27,11 @@ const (
 	SchemaDecisionV1 = "warden.decision.v1"
 	// SchemaRev 2 adds the user_blocked reason (W-P1-BLOCK-02); 3 adds
 	// agent_disabled (W-P2-AREG-05); 4 adds user.act and user.token_type
-	// (W-P2-WBND-02).
-	SchemaRev = 4
+	// (W-P2-WBND-02); 5 adds limit_rule and lets agent_id come from the event
+	// (W-P3-PUL-02); 6 adds the user_rate_limited reason (W-P3-PUL-03); 7
+	// adds the user_cost_limited and user_cost_unmeasurable reasons
+	// (W-P3-PUL-04).
+	SchemaRev = 7
 )
 
 // QueryMode says what FromEvent may record of the request query.
@@ -117,6 +120,7 @@ type Record struct {
 	SwappedRefs   []string `json:"swapped_refs,omitempty"`
 	Compliance    []string `json:"compliance,omitempty"`
 	JudgeReason   string   `json:"judge_reason,omitempty"`
+	LimitRule     string   `json:"limit_rule,omitempty"`
 	User          *User    `json:"user,omitempty"`
 	Truncated     bool     `json:"truncated,omitempty"`
 }
@@ -125,13 +129,15 @@ type Record struct {
 // into Record, each with the reason. TestEventFieldsAccountedFor enforces
 // that every Event field is either mapped by FromEvent or listed here.
 var excludedEventFields = map[string]string{
-	"SecretRef":      "references a secret by hash/last-4; a credential-adjacent value never leaves the store",
-	"Evidence":       "masked scan samples; content-derived, not needed to explain a decision",
-	"AddrClass":      "SSRF detail already summarised by the ssrf_* reason",
-	"DLPEncoded":     "reserved and always false in this phase",
-	"UID":            "set only at central sync, after the line is written",
-	"ProxyID":        "set by the aggregating store at read time; the line carries Meta.ProxyID",
-	"IdentityReason": "not exported in v1: a non-valid status needs no detail on the line",
+	"SecretRef":         "references a secret by hash/last-4; a credential-adjacent value never leaves the store",
+	"Evidence":          "masked scan samples; content-derived, not needed to explain a decision",
+	"AddrClass":         "SSRF detail already summarised by the ssrf_* reason",
+	"DLPEncoded":        "reserved and always false in this phase",
+	"UID":               "set only at central sync, after the line is written",
+	"ProxyID":           "set by the aggregating store at read time; the line carries Meta.ProxyID",
+	"IdentityReason":    "not exported in v1: a non-valid status needs no detail on the line",
+	"UserTokenProvider": "per-user token provider (W-P3-PUS-10) feeds the consent portal via analytics; not on the v1 decision line",
+	"UserTokenRetried":  "per-user token 401 retry flag (W-P3-PUS-10); analytics only, not on the v1 decision line",
 }
 
 // ExcludedEventFields returns a copy of the deliberately unmapped Event fields
@@ -177,6 +183,11 @@ func FromEvent(ev analytics.Event, m Meta, q QueryMode) Record {
 		SwappedRefs:   boundedList(ev.SwappedRefs),
 		Compliance:    boundedList(ev.Compliance),
 		JudgeReason:   cut(stripControl(ev.JudgeReason), maxJudgeBytes),
+		LimitRule:     cut(ev.LimitRule, maxFieldBytes),
+	}
+	// The event's agent (the request's verified agent) wins over the worker's.
+	if ev.AgentID != "" {
+		r.AgentID = cut(ev.AgentID, maxFieldBytes)
 	}
 	if ev.IdentityStatus != "" {
 		u := &User{Status: cut(ev.IdentityStatus, maxFieldBytes)}

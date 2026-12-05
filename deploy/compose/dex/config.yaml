@@ -44,6 +44,13 @@ staticClients:
     secretEnv: WARDEN_CONSOLE_DEX_CLIENT_SECRET
     redirectURIs:
       - https://localhost:7070/auth/callback
+  # Consent portal sign-in (P3). Kept OUT of warden's trustedPeers below, so a
+  # refresh token the CP holds for a user can never mint aud=warden data-plane tokens.
+  - id: warden-portal
+    name: Warden consent portal
+    secretEnv: WARDEN_PORTAL_DEX_CLIENT_SECRET
+    redirectURIs:
+      - https://localhost:7070/portal/callback
   - id: warden
     name: Warden data plane
     secretEnv: WARDEN_DEX_CLIENT_SECRET
@@ -79,6 +86,13 @@ connectors:
       bindPW: $LDAP_BIND_PW
       userSearch:
         baseDN: ou=people,dc=example,dc=org
+        # Warden's offboarding refresh job (consent.offboarding) detects a
+        # disabled user only when Dex's refresh no longer finds them here, so
+        # in production this filter must exclude disabled accounts, e.g.:
+        #   Active Directory (userAccountControl bit 2, ACCOUNTDISABLE):
+        #     filter: "(&(objectClass=person)(!(userAccountControl:1.2.840.113556.1.4.803:=2)))"
+        #   389 DS / FreeIPA (nsAccountLock):
+        #     filter: "(&(objectClass=inetOrgPerson)(!(nsAccountLock=TRUE)))"
         filter: "(objectClass=inetOrgPerson)"
         username: uid
         idAttr: uid

@@ -42,6 +42,9 @@ import (
 	"github.com/ethosagent/warden/internal/detect"
 	"github.com/ethosagent/warden/internal/integration"
 	"github.com/ethosagent/warden/internal/keys"
+	"github.com/ethosagent/warden/internal/oauthbroker"
+	oauthbrokerhttp "github.com/ethosagent/warden/internal/oauthbroker/http"
+	"github.com/ethosagent/warden/internal/offboard"
 	"github.com/ethosagent/warden/internal/secrets"
 	"github.com/ethosagent/warden/internal/workerca"
 )
@@ -85,6 +88,10 @@ type Config struct {
 	Bundles BundlesConfig
 	// bundleKeys replaces Keys' KeySet as the publisher's key source (tests).
 	bundleKeys bundleKeys
+	// userCostStartupBackoff replaces the waits between the fleet cost
+	// aggregator's startup attempts without a state DB (tests); nil uses
+	// defaultUserCostStartupBackoff.
+	userCostStartupBackoff []time.Duration
 	// WorkerCA is the worker intermediate CA (workerCA.enabled). Nil with
 	// WorkerCAEnabled false is the disabled default; nil with WorkerCAEnabled
 	// true is the degraded state (the key backend was unreachable at start): the
@@ -166,9 +173,33 @@ type Config struct {
 	// sessions, login and role enforcement on /dashboard/ and /central/secrets;
 	// the zero value (Auth "" == none) changes no behaviour.
 	Console config.ConsoleConfig
+	// Consent is the CP-local consent sign-in config, resolved from --config by
+	// resolveConsent. Nil (the default) means the portal is off and nothing is
+	// mounted; when set, the settings writers keep identity.issuer equal to
+	// Consent.OIDC.Issuer.
+	Consent *config.ConsentConfig
+	// UserStore is the CP-only user credential store built from consent.store
+	// (NewUserStore, W-P3-CSIG-06), or nil when the block is absent. It holds
+	// the per-user credentials under the reserved namespaces. It is NEVER the
+	// SecretStore above: no route (/central/secrets, the dashboard secret
+	// store) and no worker ever reads it.
+	UserStore secrets.SecretStore
+	// PerUserLoad and PerUserCheck feed the signed-bundle sections perUserSecrets
+	// and userGrantEpochs (W-P3-PUS-08). PerUserLoad returns the perUserSecrets
+	// block as it stands in the served config now; PerUserCheck is
+	// checkPerUserSecretsStartup bound to this control plane. The publisher calls
+	// both on every build and serves an enabled block only once PerUserCheck
+	// accepts it. Nil PerUserLoad = the feature is not wired: no section is ever
+	// served and the bundle is what it was before the feature.
+	PerUserLoad  func() (config.PerUserSecretsConfig, error)
+	PerUserCheck func(config.PerUserSecretsConfig) error
 	// ClientSecret is the console OIDC client secret, read by Run from the
 	// environment variable console.oidc.clientSecretEnv names. It is never logged.
 	ClientSecret string
+	// ConsentClientSecret is the portal OIDC client secret, read by Run from
+	// the environment variable consent.oidc.clientSecretEnv names. It is never
+	// logged.
+	ConsentClientSecret string
 	// Now is the clock for sessions, pending logins and ID-token checks (nil =
 	// time.Now). The L1 harness injects its fake clock through Params.Clock.
 	Now func() time.Time
@@ -212,6 +243,25 @@ type Config struct {
 	// and later features that register scopes use these, never their own.
 	APIKeyStore    apikeys.Store
 	APIKeyRegistry *apikeys.Registry
+	// GrantStore is the OAuth broker's metadata store (W-P3-BRKR-02), set only
+	// when the broker is enabled (consent.providers non-empty, --state-dir, a
+	// persistent consent.store; wired in W-P3-BRKR-03) over a cpstate DB opened
+	// with the broker migrations enabled. Start runs its 1-minute sweeper. Nil
+	// means the broker is off: no sweeper, no tables.
+	GrantStore oauthbroker.GrantStore
+	// UserTokenMetrics receives the CP user-token instruments
+	// (observability.Metrics implements it); nil records nothing.
+	UserTokenMetrics oauthbroker.EngineMetrics
+	// OAuthRegistry is the provider registry built from consent.providers
+	// (oauthbroker.NewRegistry) when the broker is enabled. With GrantStore,
+	// Consent and the portal it mounts /connect/start (W-P3-BRKR-03); nil keeps
+	// every /connect path 404.
+	OAuthRegistry *oauthbroker.Registry
+	// OAuthExchanger performs the authorization code exchange for
+	// GET /connect/callback (W-P3-BRKR-04): Run builds the SSRF-safe one
+	// (adapters/exchange); a test may inject another. With UserStore it
+	// completes the broker; without either, /connect/callback stays 404.
+	OAuthExchanger oauthbroker.TokenExchanger
 }
 
 // policyWire is the shape sent to workers: allow/deny policy plus the optional
@@ -226,6 +276,14 @@ type policyWire struct {
 	// BlockedUsers is the user block list (sub and email only; reason and actor
 	// stay on the CP). Omitempty keeps the wire and ETag unchanged when empty.
 	BlockedUsers []config.BlockedUser `json:"blockedUsers,omitempty"`
+	// UserLimits, DefaultUserLimit and AnonymousLimit are the per-user limit
+	// rules (W-P3-PUL-01); CostBlockedUsers is the computed fleet cost block
+	// list, set on the served wire only (never stored in a policy version).
+	// All omitempty, so a policy without them keeps its body and ETag.
+	UserLimits       []config.UserLimit       `json:"userLimits,omitempty"`
+	DefaultUserLimit *config.UserLimit        `json:"defaultUserLimit,omitempty"`
+	AnonymousLimit   *config.UserLimit        `json:"anonymousLimit,omitempty"`
+	CostBlockedUsers []config.CostBlockedUser `json:"costBlockedUsers,omitempty"`
 	// RegisteredAgents is the agent registry as workers need it: id, status and
 	// key thumbprints only (W-P2-AREG-04). Omitempty keeps the wire and ETag
 	// byte-identical when the registry is empty or absent.
@@ -292,6 +350,11 @@ type Server struct {
 	// blocks is the user block list store; nil without State (and then no
 	// blocked_users overlay is registered).
 	blocks *BlockStore
+	// userCost publishes fleet cost blocks (W-P3-PUL-08); nil with the memory
+	// analytics provider.
+	userCost *userCostAggregator
+	// userCostOffWarn makes the memory-provider warning one line per process.
+	userCostOffWarn sync.Once
 	// agents is the agent registry; nil without State or Config.AgentStore, in
 	// which case the agent routes answer 503 state_dir_required.
 	agents       agentreg.Store
@@ -350,6 +413,24 @@ type Server struct {
 	// auth is the console OIDC login (/auth/login, /auth/callback); set only when
 	// sessions are.
 	auth *authService
+	// portal is the consent portal's sign-in (/portal/login, /portal/callback,
+	// /portal); set only with Consent and State (W-P3-CSIG-02).
+	portal *portalService
+	// broker and brokerHTTP run POST /connect/start; set only with the
+	// OAuth broker's gate (initBroker), else /connect/* is 404.
+	broker     *oauthbroker.Broker
+	brokerHTTP *oauthbrokerhttp.Handler
+	// grantLocks is the per-(userKey, provider) mutex every writer of a grant
+	// takes (the callback, the reconciler, and the refresh, revoke and
+	// offboarding code that follows); one set per control plane.
+	grantLocks *oauthbroker.GrantLocks
+	// offboarding is the IdP refresh job (W-P3-OFFB-02); nil unless the
+	// portal's IdP link is on and consent.offboarding.mode is not off.
+	offboarding     *offboard.Job
+	offboardMetrics *offboard.Metrics
+	// userTokens is the user-token refresh engine (W-P3-PUS-03), built with the
+	// broker when consent.store is set; nil otherwise. W-P3-PUS-07 mounts it.
+	userTokens *oauthbroker.Engine
 	// audit is the admin audit middleware's state; nil when cfg.AdminAudit is
 	// (admin audit disabled), in which case no route is wrapped.
 	audit *adminAuditor
@@ -465,11 +546,15 @@ func New(cfg Config) *Server {
 	s.initBlockStore()
 	s.initAgentStore()
 	s.registerAgentOverlay()
+	s.initUserCost() // last overlay: it sizes the list against the rest of the body
 	s.initApprovals()
 	s.gate = approvals.NewGate(s.cfg.Console.Approvals.Enabled, s.approvals)
 	s.policy.Refresh() // initial load so /policy and the dashboard have policy immediately
 	s.initSessions()
 	s.initAuth()
+	s.initPortal()
+	s.initBroker()
+	s.initOffboarding()
 	s.initAPIKeys()
 	s.initBreakGlass()
 	s.warnAdminToken()
@@ -531,8 +616,14 @@ func New(cfg Config) *Server {
 // policy file (editor edits refresh synchronously). It also starts the retention
 // prune loop when the store supports it. It returns when ctx is done.
 func (s *Server) Start(ctx context.Context) {
+	// Fleet cost blocks are rebuilt from the rollup before Start returns, so
+	// the first long-poll after a restart carries them (Run serves after).
+	s.startUserCost(ctx)
 	if s.approvals != nil {
 		go s.sweepApprovals(ctx)
+	}
+	if s.cfg.GrantStore != nil {
+		go s.sweepOAuthBroker(ctx)
 	}
 	if s.sessions != nil {
 		go s.sweepSessions(ctx)
@@ -543,6 +634,9 @@ func (s *Server) Start(ctx context.Context) {
 	if s.auth != nil {
 		go s.auth.discover(ctx)
 		go s.auth.sweep(ctx)
+	}
+	if s.portal != nil {
+		s.portal.start(ctx)
 	}
 	// Alert pipeline: start the embeddable assembly (manager start + the
 	// detection tick loop, both ctx-scoped). The pipeline captures ctx as its
@@ -568,6 +662,8 @@ func (s *Server) Start(ctx context.Context) {
 
 	// Token table retention (tokenService.enabled), on the control plane's clock.
 	s.runTokenRetention(ctx)
+	// Revocation epochs older than 2 x workerCacheTTL (per-user secrets only).
+	s.runEpochPrune(ctx)
 	if s.policy.bundlesOn() {
 		go s.policy.resignLoop(ctx, s.cfg.Clock)
 	}
@@ -584,6 +680,12 @@ func (s *Server) Start(ctx context.Context) {
 			}
 		}
 	}()
+
+	// The offboarding IdP refresh job (consent.offboarding.mode observe or
+	// enforce); its first run is one minute after Start.
+	if s.offboarding != nil {
+		s.offboarding.Start(ctx)
+	}
 
 	// Retention: a persistent store prunes events past its retention window on a
 	// slow cadence. The in-memory store does not implement pruner (it is
@@ -649,6 +751,12 @@ func (s *Server) Handler() http.Handler {
 			_, _ = w.Write([]byte("degraded: bundle signing failed\n"))
 			degraded = true
 		}
+		if s.policy.perUserStale() {
+			// The perUserSecrets block in the config is not being served (it fails
+			// the startup checks or cannot be read); the last section stays.
+			_, _ = w.Write([]byte("degraded: perUserSecrets stale\n"))
+			degraded = true
+		}
 		if s.WorkerCADegraded() {
 			// /policy and the rest serve; the worker CA is not issuing.
 			_, _ = w.Write([]byte("degraded: worker_ca key unavailable\n"))
@@ -699,9 +807,20 @@ func (s *Server) Handler() http.Handler {
 	// publishes), and (2) the event→Finding bridge publishes immediate block/reason
 	// Findings onto the CURRENT manager's bus (a reload may have swapped it). Both
 	// nil-safe; fail-open.
+	// The fleet cost aggregator (W-P3-PUL-08) schedules a debounced recompute
+	// from the same hook.
+	var onEvents []func(string, []analytics.Event)
 	if s.integrationsStore != nil {
+		onEvents = append(onEvents, s.pipeline.Observe)
+	}
+	if s.userCost != nil {
+		onEvents = append(onEvents, s.userCost.onEvents)
+	}
+	if len(onEvents) > 0 {
 		ingest.SetOnEvents(func(proxyID string, events []analytics.Event) {
-			s.pipeline.Observe(proxyID, events)
+			for _, fn := range onEvents {
+				fn(proxyID, events)
+			}
 		})
 	}
 	mux.Handle("/central/ingest", ingestAuthErrors(ingest))
@@ -725,8 +844,11 @@ func (s *Server) Handler() http.Handler {
 	// secret-free policy view; the dashboard's secrets panel is naturally empty.
 	emptySecrets, _ := secrets.NewCache(secrets.NewEnvFetcher(map[string]string{}), 0, nil)
 	wire, _, _, _ := s.policy.snapshot()
-	dashPolicy := config.Policy{Allowlist: wire.Allowlist, Denylist: wire.Denylist}
+	dashPolicy := policyOfWire(wire)
 	dash := dashboard.NewServer(s.central, dashPolicy, emptySecrets)
+	// The usage window's UTC day and the response caches follow the control
+	// plane's clock (a fake clock under the L1 harness).
+	dash.SetClock(s.cfg.Clock.Now)
 	// Retain the dashboard so a settings / llmProviders edit can re-inject the
 	// Explore NL→SQL generator live (see injectExploreLLM). Set before serving.
 	s.dash = dash
@@ -734,7 +856,7 @@ func (s *Server) Handler() http.Handler {
 	// immediately rather than a startup snapshot.
 	dash.SetLivePolicy(func() config.Policy {
 		w, _, _, _ := s.policy.snapshot()
-		return config.Policy{Allowlist: w.Allowlist, Denylist: w.Denylist}
+		return policyOfWire(w)
 	})
 	// Editing is a control-plane-only capability, sourced from the ConfigEditor
 	// seam: persist edits to the served config file so workers pull them on their
@@ -811,13 +933,29 @@ func (s *Server) Handler() http.Handler {
 	// worker whose policy version differs from what the CP currently serves,
 	// and (versioned mode) the version its heartbeat ETag maps to.
 	var tracker WorkerTracker = s.registry
+	// The usage view reads the served limit rules and cost block list, and the
+	// cost block computation state (W-P3-PUL-05).
+	dash.SetUsagePolicy(func() config.Policy {
+		w, _, _, _ := s.policy.snapshot()
+		p := policyOfWire(w)
+		p.CostBlockedUsers = w.CostBlockedUsers
+		return p
+	})
+	dash.SetCostBlockStatus(func() dashboard.CostBlockStatus {
+		if s.userCost == nil {
+			return dashboard.CostBlockStatus{}
+		}
+		return dashboard.CostBlockStatus{Enabled: true, Truncated: s.userCost.Truncated(), RecomputeErrors: s.userCost.RecomputeErrors()}
+	})
 	dash.SetBundlesServed(func() bool { return s.policy.bundleHeadSeq() > 0 })
 	dash.SetWorkers(func() []dashboard.WorkerView {
 		cur := s.policy.currentETag()
 		views := tracker.Views()
 		FlagNoGroupPolicy(views, s.scopedEntries())
+		FlagNoUserLimits(views, s.userLimitsServed())
 		FlagNoIdentityChallenge(views, s.challengeServed())
 		FlagNoIdentityRequire(views, s.servedSettings())
+		FlagNoUserSecrets(views, s.policy.servedPerUserAgents())
 		for i := range views {
 			views[i].Behind = views[i].PolicyETag != "" && views[i].PolicyETag != cur
 		}
@@ -887,6 +1025,8 @@ func (s *Server) Handler() http.Handler {
 	// Write guard and mount (bearer in none mode; sessions and roles in oidc): routes.go.
 	s.mountDashboard(mux, dash)
 	s.registerAuthRoutes(mux)
+	s.registerPortalRoutes(mux)
+	s.registerConnectRoutes(mux)
 
 	return mux
 }
@@ -1060,6 +1200,11 @@ type policyYAML struct {
 	Denylist  []config.DenylistEntry  `yaml:"denylist"`
 	// BlockedUsers keeps policy.blockedUsers in the file across an edit.
 	BlockedUsers []config.BlockedUser `yaml:"blockedUsers,omitempty"`
+	// UserLimits, DefaultUserLimit and AnonymousLimit keep the per-user limit
+	// keys in the file across an edit (W-P3-PUL-01).
+	UserLimits       []config.UserLimit `yaml:"userLimits,omitempty"`
+	DefaultUserLimit *config.UserLimit  `yaml:"defaultUserLimit,omitempty"`
+	AnonymousLimit   *config.UserLimit  `yaml:"anonymousLimit,omitempty"`
 }
 
 // writePolicy validates and atomically persists an edited allow/deny policy to
@@ -1094,7 +1239,16 @@ func (s *Server) WritePolicy(ctx context.Context, p config.Policy, meta dashboar
 		_ = yaml.Unmarshal(cur, &root)
 	}
 
-	if err := renderPolicyBlock(root, p.Allowlist, p.Denylist, p.BlockedUsers); err != nil {
+	prev := policyYAMLFromRoot(root)
+	if err := renderPolicyEdit(root, p); err != nil {
+		return err
+	}
+	next := policyYAMLFromRoot(root)
+	// An edit without limit keys keeps the file's, so renderPolicyEdit makes
+	// prev and next equal and no guard fires.
+	if err := s.rolloutGuards(ctx,
+		policyWire{UserLimits: prev.UserLimits, DefaultUserLimit: prev.DefaultUserLimit, AnonymousLimit: prev.AnonymousLimit},
+		policyWire{UserLimits: next.UserLimits, DefaultUserLimit: next.DefaultUserLimit, AnonymousLimit: next.AnonymousLimit}); err != nil {
 		return err
 	}
 
@@ -1112,9 +1266,9 @@ func (s *Server) WritePolicy(ctx context.Context, p config.Policy, meta dashboar
 // renderPolicyBlock replaces root's policy block with allow/deny and makes sure
 // a logging block exists (kept from the current file when present, otherwise
 // info/json). It is the policy half of WritePolicy and renderDocToRoot.
-func renderPolicyBlock(root map[string]yaml.Node, allow []config.AllowlistEntry, deny []config.DenylistEntry, blocked []config.BlockedUser) error {
+func renderPolicyBlock(root map[string]yaml.Node, py policyYAML) error {
 	var policyNode yaml.Node
-	if err := policyNode.Encode(policyYAML{Allowlist: allow, Denylist: deny, BlockedUsers: blocked}); err != nil {
+	if err := policyNode.Encode(py); err != nil {
 		return fmt.Errorf("controlplane: encode policy block: %w", err)
 	}
 	root["policy"] = policyNode
@@ -1152,7 +1306,7 @@ func readRoot(path string) map[string]yaml.Node {
 // live value (the preserve-on-empty rule). Blocks no dashboard writer owns
 // (dlp, advisory) are left as the served file has them.
 func renderDocToRoot(root map[string]yaml.Node, doc policyWire) error {
-	if err := renderPolicyBlock(root, doc.Allowlist, doc.Denylist, nil); err != nil {
+	if err := renderPolicyBlock(root, policyYAMLOfWire(doc)); err != nil {
 		return err
 	}
 	var settings config.SettingsWire
@@ -1202,11 +1356,23 @@ func validateDocAgainst(rootPath, tmpDir string, doc policyWire) error {
 // renames it into place. Callers refresh the watch afterward. The caller MUST
 // hold s.writeMu.
 func (s *Server) atomicWriteConfig(root map[string]yaml.Node) error {
-	tmpName, err := s.writeValidatedTemp(root)
+	return s.atomicWriteConfigChecked(root, nil)
+}
+
+// atomicWriteConfigChecked is atomicWriteConfig with an optional check on the
+// loaded candidate policy (the parsed, normalized document) that runs before
+// the rename; a check error leaves the served file unchanged.
+func (s *Server) atomicWriteConfigChecked(root map[string]yaml.Node, check func(config.Policy) error) error {
+	tmpName, pol, err := s.writeCheckedTemp(root)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = os.Remove(tmpName) }() // no-op once renamed
+	if check != nil {
+		if err := check(pol); err != nil {
+			return err
+		}
+	}
 	// The bytes just validated, hashed by persist as this CP's own write so the
 	// file-mode re-read does not audit it as an external edit (W-P1-AAUD-08).
 	data, err := os.ReadFile(tmpName)
@@ -1336,7 +1502,7 @@ func (s *Server) writeSettingsChecked(ctx context.Context, in config.SettingsWir
 	if s.versions != nil {
 		return s.publishSettings(ctx, in, meta, check)
 	}
-	if err := s.checkIssuerCollision(in.Identity); err != nil {
+	if err := s.checkIssuerBindings(&in); err != nil {
 		return err
 	}
 	s.writeMu.Lock()
@@ -1374,7 +1540,13 @@ func (s *Server) writeSettingsChecked(ctx context.Context, in config.SettingsWir
 		return err
 	}
 
-	if err := s.atomicWriteConfig(root); err != nil {
+	// The bindings are checked again on the document as workers will be served
+	// it (encoded, re-parsed and normalized), not only on the input wire: the
+	// encoders trim and default-fill values, so a raw-wire check alone could
+	// pass a value that normalizes into a refused one.
+	if err := s.atomicWriteConfigChecked(root, func(p config.Policy) error {
+		return s.checkIssuerBindings(config.SettingsWireFromPolicy(p))
+	}); err != nil {
 		return err
 	}
 	// Wake long-poll waiters with the new settings now, like writePolicy.
@@ -1981,4 +2153,76 @@ func observabilitySettingsNode(s *config.ObservabilitySettings) (*yaml.Node, err
 		return nil, err
 	}
 	return &node, nil
+}
+
+// policyYAMLOfPolicy is the policy block a dashboard edit writes: allow/deny,
+// the block list and the per-user limit rules of p.
+func policyYAMLOfPolicy(p config.Policy) policyYAML {
+	return policyYAML{
+		Allowlist: p.Allowlist, Denylist: p.Denylist, BlockedUsers: p.BlockedUsers,
+		UserLimits: p.UserLimits, DefaultUserLimit: p.DefaultUserLimit, AnonymousLimit: p.AnonymousLimit,
+	}
+}
+
+// policyYAMLOfWire is the policy block of a stored doc. The block list is a
+// CP-store overlay and the cost blocks are computed, so neither is written.
+func policyYAMLOfWire(w policyWire) policyYAML {
+	return policyYAML{
+		Allowlist: w.Allowlist, Denylist: w.Denylist,
+		UserLimits: w.UserLimits, DefaultUserLimit: w.DefaultUserLimit, AnonymousLimit: w.AnonymousLimit,
+	}
+}
+
+// policyWireOfPolicy projects a loaded policy to the served wire: allow/deny,
+// the per-user limit rules and the secret-free settings. The block list, the
+// agent registry and the cost blocks are overlays, never taken from a file.
+func policyWireOfPolicy(p config.Policy) policyWire {
+	return policyWire{
+		Allowlist: p.Allowlist, Denylist: p.Denylist,
+		UserLimits: p.UserLimits, DefaultUserLimit: p.DefaultUserLimit, AnonymousLimit: p.AnonymousLimit,
+		Settings: config.SettingsWireFromPolicy(p),
+	}
+}
+
+// policyOfWire is the secret-free policy view the dashboard shows and edits.
+func policyOfWire(w policyWire) config.Policy {
+	return config.Policy{
+		Allowlist: w.Allowlist, Denylist: w.Denylist,
+		UserLimits: w.UserLimits, DefaultUserLimit: w.DefaultUserLimit, AnonymousLimit: w.AnonymousLimit,
+	}
+}
+
+// userLimitsServed reports whether the served policy carries any per-user
+// limit rule.
+func (s *Server) userLimitsServed() bool {
+	w, _, ok, _ := s.policy.snapshot()
+	return ok && (len(w.UserLimits) > 0 || w.DefaultUserLimit != nil || w.AnonymousLimit != nil)
+}
+
+// hasUserLimits reports whether py carries any of the three per-user limit keys.
+func (py policyYAML) hasUserLimits() bool {
+	return len(py.UserLimits) > 0 || py.DefaultUserLimit != nil || py.AnonymousLimit != nil
+}
+
+// policyYAMLFromRoot reads the per-user limit keys of root's current policy
+// block. A missing or unreadable block yields none.
+func policyYAMLFromRoot(root map[string]yaml.Node) policyYAML {
+	var cur policyYAML
+	if node, ok := root["policy"]; ok {
+		_ = node.Decode(&cur)
+	}
+	return cur
+}
+
+// renderPolicyEdit writes a dashboard policy edit into root's policy block.
+// The editors own allow/deny only: an edit whose Policy carries no per-user
+// limit keys keeps the ones already in root (the file's, or the head doc's in
+// versioned mode), so saving an allowlist never deletes a limit rule.
+func renderPolicyEdit(root map[string]yaml.Node, p config.Policy) error {
+	py := policyYAMLOfPolicy(p)
+	if !py.hasUserLimits() {
+		cur := policyYAMLFromRoot(root)
+		py.UserLimits, py.DefaultUserLimit, py.AnonymousLimit = cur.UserLimits, cur.DefaultUserLimit, cur.AnonymousLimit
+	}
+	return renderPolicyBlock(root, py)
 }
