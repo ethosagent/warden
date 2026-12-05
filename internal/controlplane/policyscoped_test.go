@@ -199,4 +199,18 @@ func TestLintScopedWithoutIdentity(t *testing.T) {
 	if !strings.Contains(buf.String(), "no identity block") {
 		t.Fatalf("projected wire did not warn: %s", buf.String())
 	}
+	// Add the identity block, then remove it: the WARN comes back.
+	buf.Reset()
+	ps.lintScopedWithoutIdentity(withID)
+	ps.lintScopedWithoutIdentity(scoped)
+	if got := strings.Count(buf.String(), "no identity block"); got != 1 {
+		t.Fatalf("re-warnings after add then remove = %d, want 1\n%s", got, buf.String())
+	}
+	// A changed scoped count warns again.
+	buf.Reset()
+	two := policyWire{Allowlist: []config.AllowlistEntry{scopedEntry("a.example.com", "g"), scopedEntry("b.example.com", "g")}}
+	ps.lintScopedWithoutIdentity(two)
+	if got := strings.Count(buf.String(), "no identity block"); got != 1 {
+		t.Fatalf("warnings after the count changed = %d, want 1", got)
+	}
 }

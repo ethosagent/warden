@@ -1,11 +1,13 @@
 package scenarios
 
 import (
+	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
 
 	"github.com/ethosagent/warden/internal/config"
+	"github.com/ethosagent/warden/internal/dashboard"
 	"github.com/ethosagent/warden/test/fakes"
 	"github.com/ethosagent/warden/test/harness"
 )
@@ -49,4 +51,42 @@ func identityLocalKept(t *testing.T, h *harness.H) {
 	if st, _ := h.ConnectReplyAt(0, challengeTarget, ""); st != http.StatusProxyAuthRequired {
 		t.Fatalf("anonymous CONNECT after the policy change = %d, want 407: the changed poll turned the local identity off", st)
 	}
+}
+
+const requireOnlyAgent = "require-only-agent"
+
+func identityCPRequireOnlyOpts() []harness.Option {
+	return []harness.Option{harness.WithControlPlaneAdminToken(), harness.WithWorkerAgent(requireOnlyAgent)}
+}
+
+// identityCPRequireOnly: neither the worker nor the control plane has an
+// identity block. A dashboard settings save then distributes only a per-agent
+// identity mode (require needs no issuer). The worker must apply it, not fall
+// back to its local config (identity off), which would admit token-less CONNECTs.
+func identityCPRequireOnly(t *testing.T, h *harness.H) {
+	h.Upstream(identityHost)
+	if st, _ := h.ConnectReplyAt(0, challengeTarget, ""); st != http.StatusOK {
+		t.Fatalf("anonymous CONNECT with identity off = %d, want 200", st)
+	}
+	admin := h.ControlPlaneAdminToken()
+	got, err := h.CP().SendBearer(admin, http.MethodGet, "/dashboard/api/settings", nil, nil)
+	if err != nil || got.Status != http.StatusOK {
+		t.Fatalf("read the distributed settings: %d %s %v", got.Status, got.Body, err)
+	}
+	body, err := json.Marshal(config.SettingsWire{Agents: []config.AgentSettings{{ID: requireOnlyAgent, Identity: config.IdentityModeRequire}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hdr := http.Header{}
+	if v := got.Header.Get(dashboard.PolicyVersionHeader); v != "" {
+		hdr.Set("If-Match", `"v`+v+`"`)
+	}
+	resp, err := h.CP().SendBearer(admin, http.MethodPost, "/dashboard/api/settings", hdr, body)
+	if err != nil || resp.Status != http.StatusOK {
+		t.Fatalf("save the settings: %d %s %v", resp.Status, resp.Body, err)
+	}
+	h.Eventually("the worker to apply the control plane's require mode", func() bool {
+		st, _ := h.ConnectReplyAt(0, challengeTarget, "")
+		return st == http.StatusProxyAuthRequired
+	})
 }

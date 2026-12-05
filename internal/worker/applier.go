@@ -90,10 +90,11 @@ func (a *SettingsApplier) Apply() { a.apply(false) }
 // already set the ETag). It differs from Apply in one way: a block the control
 // plane does not distribute (judge, DLP, compliance) leaves the local boot
 // config of that block in place instead of turning it off. Identity and agents
-// go together, at boot and on every changed poll: an absent identity block
-// keeps (or returns to) the local identity and agents; a present one is applied
-// with the CP's agents (which may replace a stricter local per-agent mode: that
-// is the CP's intent). The first changed long-poll then applies the full Apply
+// go together, at boot and on every changed poll: when the CP distributes no
+// identity block and no per-agent identity mode, the worker keeps (or returns
+// to) its local identity and agents; otherwise the CP's block and agents are
+// applied (which may replace a stricter local per-agent mode: that is the CP's
+// intent). The first changed long-poll then applies the full Apply
 // semantics for the other blocks. The MCP gateway is skipped: Run builds the boot gateway from the distributed
 // block already, and rebuilding it here would orphan the handle the dashboard
 // and the MCP snapshot push hold.
@@ -295,15 +296,17 @@ func (a *SettingsApplier) applyRest(settings *config.SettingsWire, boot bool) {
 	// The wiring rebuilds the verifier only when an issuer, internalIssuerURL,
 	// audience, JWKS, azp, groupsClaim, skew or TTL input moved; a mode-only change swaps the mode. A rebuild
 	// failure or an unknown mode keeps the previous config.
-	// Identity and agents go together on the identity block, at boot and on
-	// every changed poll. A present block is applied with the CP's agents. An
-	// absent one means the CP does not manage identity: the worker serves its
-	// LOCAL boot identity block and agents (a.pol), so a dashboard policy save
+	// Identity and agents go together, at boot and on every changed poll. The
+	// control plane manages identity when it distributes an identity block or
+	// any per-agent identity mode (a require-only agents entry needs no
+	// issuer): then the CP's block and agents are applied, so a CP-set mode is
+	// never dropped. Only when it distributes neither does the worker serve its
+	// LOCAL boot identity block and agents (a.pol): a dashboard policy save
 	// never turns a locally configured identity off, and a CP that stops
 	// distributing identity returns the worker to its local config instead of
 	// leaving the last distributed one in place.
 	if settings != nil && a.identity != nil {
-		if settings.Identity != nil {
+		if cpManagesIdentity(settings) {
 			a.identity.apply(config.IdentityFromSettings(settings.Identity), config.AgentsFromSettings(settings.Agents))
 		} else {
 			a.identity.apply(a.pol.Identity, a.pol.Agents)
@@ -334,6 +337,20 @@ func (a *SettingsApplier) applyRest(settings *config.SettingsWire, boot bool) {
 				"runningOTLPEndpoint", a.obsCfg.OTLPEndpoint, "requestedOTLPEndpoint", wantObs.OTLPEndpoint)
 		}
 	}
+}
+
+// cpManagesIdentity reports whether the settings carry identity config: an
+// identity block, or any agent entry with its own identity mode.
+func cpManagesIdentity(s *config.SettingsWire) bool {
+	if s.Identity != nil {
+		return true
+	}
+	for _, ag := range s.Agents {
+		if ag.Identity != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // bindTokens installs the Warden verifier snapshot from the verified bundle

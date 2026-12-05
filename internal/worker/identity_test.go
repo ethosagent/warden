@@ -484,13 +484,25 @@ func TestSettingsApplierKeepsLocalIdentity(t *testing.T) {
 		}
 	})
 
+	t.Run("CP per-agent require with no identity block is applied", func(t *testing.T) {
+		for _, boot := range []bool{false, true} {
+			a, fake, _, _, _ := identityApplier(t)
+			fake.settings = &config.SettingsWire{Agents: []config.AgentSettings{{ID: "default", Identity: "require"}}}
+			a.apply(boot)
+			if a.identity.live.mode != proxy.IdentityModeRequire {
+				t.Fatalf("boot=%v: identity mode = %q, want the CP's require", boot, a.identity.live.mode)
+			}
+		}
+	})
+
 	t.Run("local per-agent mode survives a policy save", func(t *testing.T) {
 		a, fake, _, _, _ := identityApplier(t)
 		a.pol.Identity = local
 		a.pol.Agents = []config.AgentPolicy{{ID: "default", Identity: "require"}}
 		a.identity.apply(a.pol.Identity, a.pol.Agents)
-		// The CP agents block is not the local one and must not be read for identity.
-		fake.settings = &config.SettingsWire{Agents: []config.AgentSettings{{ID: "default", Identity: "off"}}}
+		// The CP sends no identity block and no per-agent identity mode (its agents
+		// entry only carries other fields): the local per-agent mode stands.
+		fake.settings = &config.SettingsWire{Agents: []config.AgentSettings{{ID: "default"}}}
 		a.Apply()
 		if a.identity.live.mode != proxy.IdentityModeRequire {
 			t.Fatalf("identity mode = %q, want the local per-agent require", a.identity.live.mode)

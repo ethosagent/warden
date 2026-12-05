@@ -44,6 +44,10 @@ type policyServer struct {
 	// lintWarned holds the per-user limit lint warnings already logged, so a
 	// reload logs each distinct one once.
 	lintWarned sync.Map
+	// scopedNoIDWarned is the scoped-entry count last warned about while the
+	// served policy has no identity block (0 = none), so the WARN repeats only
+	// when that count changes or the block comes and goes.
+	scopedNoIDWarned atomic.Int64
 
 	// overlays are applied in order by loadPolicy after the base wire is built.
 	// overlayMu guards appends; sealed is set by the first Refresh or ServePolicy,
@@ -552,6 +556,7 @@ func (ps *policyServer) lintServed(w policyWire) {
 // (identity_required). It logs no group or user names.
 func (ps *policyServer) lintScopedWithoutIdentity(w policyWire) {
 	if w.Settings != nil && w.Settings.Identity != nil {
+		ps.scopedNoIDWarned.Store(0) // re-arm: removing the block later warns again
 		return
 	}
 	n := 0
@@ -562,13 +567,15 @@ func (ps *policyServer) lintScopedWithoutIdentity(w policyWire) {
 	}
 	n += len(w.ScopedAllowlist)
 	if n == 0 {
+		ps.scopedNoIDWarned.Store(0)
 		return
 	}
-	const msg = "policy has group- or user-scoped allow entries but the control plane distributes no identity block; " +
-		"workers keep their local identity config, and a worker with identity off denies every scoped entry (identity_required)"
-	if _, dup := ps.lintWarned.LoadOrStore(msg, struct{}{}); !dup {
-		ps.logger.Warn("control plane: "+msg, "scopedEntries", n)
+	if ps.scopedNoIDWarned.Swap(int64(n)) == int64(n) {
+		return
 	}
+	ps.logger.Warn("control plane: policy has group- or user-scoped allow entries but the control plane distributes no identity block; "+
+		"workers keep their local identity config, and a worker with identity off denies every scoped entry (identity_required)",
+		"scopedEntries", n)
 }
 
 // lintPolicyOfWire is the policy LintUserLimits needs from a served wire: the
