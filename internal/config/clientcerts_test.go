@@ -128,3 +128,19 @@ func TestClientCerts_NeverServedToWorkers(t *testing.T) {
 		}
 	}
 }
+
+func TestClientCerts_ServedAgents(t *testing.T) {
+	pol, err := parseCC(t, "    mode: attribute\n"+ccFiles+"    agents: [machine-a, \" build-7 \"]\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := pol.Proxy.ClientCerts.Agents; len(got) != 2 || got[0] != "machine-a" || got[1] != "build-7" {
+		t.Errorf("agents = %v, want [machine-a build-7]", got)
+	}
+	if _, err := parseCC(t, "    mode: attribute\n"+ccFiles+"    agents: [\"bad id!\"]\n"); err == nil || !strings.Contains(err.Error(), "agents[0]") {
+		t.Errorf("an invalid served agent id: err = %v", err)
+	}
+	if _, err := parseCC(t, "    mode: off\n    agents: [machine-a]\n"); err == nil {
+		t.Error("agents with the mode off must be refused like the rest of the block")
+	}
+}

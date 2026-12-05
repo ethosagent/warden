@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"encoding/hex"
 	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -234,8 +235,9 @@ func TestClientCertBinding_ParseX5tS256(t *testing.T) {
 func TestClientCertRegistry_MapsAndUnmapsLive(t *testing.T) {
 	var a tls.Certificate
 	var fa string
-	ce := newCertEnv(t, config.ClientCertsRequire, nil, func(ce *certEnv, _ *config.ClientCertConfig) {
+	ce := newCertEnv(t, config.ClientCertsRequire, nil, func(ce *certEnv, cc *config.ClientCertConfig) {
 		a, fa = ce.pki.issue(t, leafOpts{})
+		cc.Agents = []string{"machine-a"}
 	})
 	if st := ce.get(t, &a); st != 0 {
 		t.Fatalf("a certificate nobody maps = %d, want closed", st)
@@ -315,6 +317,7 @@ func TestClientCertRegistry_PrecedenceOverLocalMappings(t *testing.T) {
 	ce := newCertEnv(t, config.ClientCertsAttribute, nil, func(ce *certEnv, cc *config.ClientCertConfig) {
 		a, fa = ce.pki.issue(t, leafOpts{})
 		s, _ = ce.pki.issue(t, leafOpts{dns: []string{"san.example"}})
+		cc.Agents = []string{"registry-agent"}
 		cc.Mappings = []config.ClientCertMapping{mapFP("local-agent", fa), {DNSSAN: "san.example", Agent: "san-agent"}}
 	})
 	ce.p.SetClientCertRegistry([]config.RegisteredAgent{{ID: "registry-agent", Status: "active", Certs: []string{fa}}})
@@ -338,8 +341,9 @@ func TestClientCertRegistry_PrecedenceOverLocalMappings(t *testing.T) {
 func TestClientCertRegistry_DisabledAgentIsRefused(t *testing.T) {
 	var a tls.Certificate
 	var fa string
-	ce := newCertEnv(t, config.ClientCertsRequire, nil, func(ce *certEnv, _ *config.ClientCertConfig) {
+	ce := newCertEnv(t, config.ClientCertsRequire, nil, func(ce *certEnv, cc *config.ClientCertConfig) {
 		a, fa = ce.pki.issue(t, leafOpts{})
+		cc.Agents = []string{"machine-a"}
 	})
 	ce.p.SetClientCertRegistry([]config.RegisteredAgent{{ID: "machine-a", Status: "disabled", Certs: []string{fa}}})
 	ce.p.SetZoneAgentsDisabled([]string{"machine-a"})
@@ -365,5 +369,99 @@ func TestClientCertRegistry_IgnoresMalformed(t *testing.T) {
 	p.SetClientCertRegistry(nil)
 	if p.certRegP.Load() != nil {
 		t.Error("a nil list did not clear the registry view")
+	}
+}
+
+// A registry maps every agent's certificates on every worker, but a worker
+// honours one only for an agent it is configured to serve: the worker's own
+// policy, identity mode and limits apply to whatever it attributes.
+func TestClientCertRegistry_UnservedAgentDoesNotMap(t *testing.T) {
+	var a tls.Certificate
+	var fa string
+	ce := newCertEnv(t, config.ClientCertsRequire, nil, func(ce *certEnv, _ *config.ClientCertConfig) {
+		a, fa = ce.pki.issue(t, leafOpts{})
+	})
+	ce.p.SetClientCertRegistry([]config.RegisteredAgent{{ID: "agent-b", Status: "active", Certs: []string{fa}}})
+	if st := ce.get(t, &a); st != 0 {
+		t.Fatalf("a certificate registered to an unserved agent = %d, want closed", st)
+	}
+	if r := ce.denyReasons(1); len(r) != 1 || r[0] != string(denyreason.AgentUnregistered) {
+		t.Errorf("deny reasons = %v, want agent_unregistered", r)
+	}
+	// The worker's own agent is always served.
+	ce.p.SetClientCertRegistry([]config.RegisteredAgent{{ID: "agent", Status: "active", Certs: []string{fa}}})
+	if st := ce.get(t, &a); st != 200 {
+		t.Fatalf("a certificate registered to the worker's own agent = %d, want 200", st)
+	}
+}
+
+// A token bound to agent B's certificate does not pass on worker A unless A is
+// configured to serve B.
+func TestClientCertBinding_CrossAgentOnlyWhenServed(t *testing.T) {
+	for _, served := range []bool{false, true} {
+		bv := &bindVerifier{}
+		var b tls.Certificate
+		var fb string
+		ce := newCertEnv(t, config.ClientCertsAttribute, func(cfg *Config) {
+			cfg.Identity = IdentityConfig{Verifier: bv, Mode: IdentityModeAttribute}
+		}, func(ce *certEnv, cc *config.ClientCertConfig) {
+			b, fb = ce.pki.issue(t, leafOpts{})
+			if served {
+				cc.Agents = []string{"agent-b"}
+			}
+		})
+		ce.p.SetClientCertRegistry([]config.RegisteredAgent{{ID: "agent-b", Status: "active", Certs: []string{fb}}})
+		bv.claims = boundClaims(t, "agent-b", "T1", fb)
+		bv.set(t, 1, map[string]identity.WardenAgent{
+			"agent-b": {Active: true, JKT: jktSet("T1")},
+			"agent":   {Active: true, JKT: jktSet("T1")},
+		})
+		h := ce.sessionToken(t, &b)
+		if h == nil {
+			t.Fatalf("served=%v: the CONNECT was refused", served)
+		}
+		h.get("")
+		ev := lastEvent(t, ce.store, 1)
+		switch {
+		case served && (ev.IdentityStatus != "valid" || ev.AgentID != "agent-b"):
+			t.Errorf("served: status/agent = %q/%q, want valid/agent-b", ev.IdentityStatus, ev.AgentID)
+		case !served && (ev.IdentityStatus != "invalid" || ev.IdentityReason != string(identity.ReasonAgentMismatch)):
+			t.Errorf("not served: status/reason = %q/%q, want invalid/agent_mismatch (never agent-b's identity)", ev.IdentityStatus, ev.IdentityReason)
+		}
+	}
+}
+
+// A certificate that verified but maps to no agent can still be revoked: its
+// open connection is cut on the next request, and so is a token bound to it.
+func TestClientCertRevocation_CutsUnmappedVerifiedCertificate(t *testing.T) {
+	bv := &bindVerifier{}
+	var a tls.Certificate
+	var fa string
+	ce := newCertEnv(t, config.ClientCertsAttribute, func(cfg *Config) {
+		cfg.Identity = IdentityConfig{Verifier: bv, Mode: IdentityModeAttribute}
+	}, func(ce *certEnv, _ *config.ClientCertConfig) { a, fa = ce.pki.issue(t, leafOpts{}) })
+	bv.claims = boundClaims(t, "agent", "T1", fa)
+	bv.set(t, 1, map[string]identity.WardenAgent{"agent": {Active: true, JKT: jktSet("T1")}})
+	h := ce.sessionToken(t, &a)
+	if h == nil || h.get("") != 200 {
+		t.Fatal("the bound token over its certificate was not served")
+	}
+	ce.p.SetClientCertRegistry([]config.RegisteredAgent{{ID: "other", Status: "active", RevokedCerts: []string{fa}}})
+	if st := h.get(""); st != http.StatusForbidden {
+		t.Fatalf("open connection of a revoked unmapped certificate = %d, want 403", st)
+	}
+}
+
+func TestClientCertRefused_NoAllocations(t *testing.T) {
+	p := &Proxy{}
+	tag := &certTag{agent: "a", verified: true}
+	un := &certTag{verified: true}
+	p.SetClientCertRegistry([]config.RegisteredAgent{{ID: "a", Certs: []string{strings.Repeat("ab", 32)}}})
+	if n := testing.AllocsPerRun(100, func() {
+		_ = p.certRefused(connIdentity{cert: tag})
+		_ = p.certRefused(connIdentity{cert: un})
+		_ = p.certRefused(connIdentity{})
+	}); n != 0 {
+		t.Errorf("certRefused allocates %v per run, want 0", n)
 	}
 }

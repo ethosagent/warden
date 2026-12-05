@@ -94,6 +94,14 @@ func Validate(a Agent) (Agent, error) {
 	if out.RevokedCertThumbprints, err = normalizeCertThumbprints("revoked_cert_thumbprints", a.RevokedCertThumbprints, MaxRevokedCerts); err != nil {
 		return Agent{}, err
 	}
+	if out.ForgetRevokedCertThumbprints, err = normalizeCertThumbprints("forget_revoked_cert_thumbprints", a.ForgetRevokedCertThumbprints, MaxRevokedCerts); err != nil {
+		return Agent{}, err
+	}
+	for _, t := range out.ForgetRevokedCertThumbprints {
+		if slices.Contains(out.RevokedCertThumbprints, t) || slices.Contains(out.CertThumbprints, t) {
+			return Agent{}, Invalid("forget_revoked_cert_thumbprints", "a thumbprint cannot be forgotten and revoked or trusted in one write")
+		}
+	}
 	for _, t := range out.CertThumbprints {
 		if slices.Contains(out.RevokedCertThumbprints, t) {
 			return Agent{}, Invalid("cert_thumbprints", "a thumbprint cannot be both trusted and revoked")

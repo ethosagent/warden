@@ -96,7 +96,13 @@ type Agent struct {
 	// CertThumbprints (an explicit re-trust) clears it. Disjoint from
 	// CertThumbprints.
 	RevokedCertThumbprints []string `json:"revoked_cert_thumbprints,omitempty"`
-	Status                 Status   `json:"status"`
+	// ForgetRevokedCertThumbprints is write-only input of Update: revoked
+	// thumbprints to drop from the registry's memory (the only way to shrink the
+	// revoked list, which is capped at MaxRevokedCerts). A forgotten certificate
+	// is no longer revoked here, so forget only ones that are expired or no longer
+	// chain to a trusted CA. Never set on a value a Store returns.
+	ForgetRevokedCertThumbprints []string `json:"-"`
+	Status                       Status   `json:"status"`
 	// Revision starts at 1 and increments on every Update and SetStatus. It
 	// is the compare-and-swap token: callers pass the revision they read.
 	Revision  int64     `json:"revision"`

@@ -756,6 +756,7 @@ audit:
 #        agent: ci-runner
 #      - dnsSan: build-9.corp.example                    # exact, case-insensitive, no wildcards
 #        agent: build-9
+#    agents: []                             # other agents whose registry certificates this worker honours (default: its own and the mapped ones)
 #    revoked: []                            # fingerprints refused although they chain to the bundle
 
 # Group-scoped policy (docs/group-policy.md). The block below is a complete,

@@ -104,7 +104,9 @@ func (h *H) setupClientCerts() {
 	for _, m := range cs.machines {
 		leaf := cs.machineCA.Leaf(LeafSpec{CommonName: m, DNS: []string{m + ".machines.test"}})
 		cs.leaves[m] = leaf
-		if !cs.registryOnly {
+		if cs.registryOnly {
+			cfg.Agents = append(cfg.Agents, m)
+		} else {
 			cfg.Mappings = append(cfg.Mappings, config.ClientCertMapping{DNSSAN: m + ".machines.test", Agent: m})
 		}
 	}

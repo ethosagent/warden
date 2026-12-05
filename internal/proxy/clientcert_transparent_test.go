@@ -157,6 +157,7 @@ func TestTransparentClientCerts_RevocationCutsOpenConnection(t *testing.T) {
 	var fa string
 	_, cc := transparentCertCfg(t, config.ClientCertsRequire, func(pki *certPKI, cc *config.ClientCertConfig) {
 		a, fa = pki.issue(t, leafOpts{})
+		cc.Agents = []string{"machine-a"}
 	})
 	e := newTransparentEnv(t, transparentOpts{cfgEdit: func(c *Config) { c.ClientCerts = cc }})
 	e.p.SetClientCertRegistry([]config.RegisteredAgent{{ID: "machine-a", Status: "active", Certs: []string{fa}}})

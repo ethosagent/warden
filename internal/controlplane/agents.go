@@ -390,6 +390,12 @@ func mergeCertInput(cur agentreg.Agent, in dashboard.AgentInput) (trusted, revok
 	trusted, revoked = cur.CertThumbprints, cur.RevokedCertThumbprints
 	if in.RevokedCertThumbprints != nil {
 		revoked = *in.RevokedCertThumbprints
+	} else if in.ForgetRevokedCertThumbprints != nil {
+		// Carried over from the stored list, minus what the edit forgets.
+		forget := *in.ForgetRevokedCertThumbprints
+		revoked = slices.DeleteFunc(slices.Clone(revoked), func(t string) bool {
+			return slices.ContainsFunc(forget, func(f string) bool { n, _ := agentreg.NormalizeCertThumbprint(f); return n == t })
+		})
 	}
 	if in.CertThumbprints != nil {
 		return *in.CertThumbprints, revoked
@@ -410,6 +416,9 @@ func agentFromInput(in dashboard.AgentInput) agentreg.Agent {
 	}
 	if in.RevokedCertThumbprints != nil {
 		ag.RevokedCertThumbprints = *in.RevokedCertThumbprints
+	}
+	if in.ForgetRevokedCertThumbprints != nil {
+		ag.ForgetRevokedCertThumbprints = *in.ForgetRevokedCertThumbprints
 	}
 	for _, raw := range in.Keys {
 		ag.Keys = append(ag.Keys, agentreg.Key{JWK: raw})

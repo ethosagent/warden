@@ -28,6 +28,7 @@ proxy:
         agent: build-7
       - uriSan: spiffe://corp.example/ns/ci/sa/runner   # SPIFFE-style, exact match
         agent: ci-runner
+    agents: []                    # other agents this worker serves for registry certificates (below)
     revoked: []                   # fingerprints refused although they chain to the bundle
 ```
 
@@ -137,6 +138,15 @@ every poll, **with no restart**. A worker maps a verified certificate to the age
 that lists it, and a registry mapping needs no `proxy.clientCerts.mappings` entry (the
 block then only needs the CA bundle and the listener certificate).
 
+**Which agents a worker honours.** The registry lists every agent's certificates, but a
+worker maps one only to an agent it is set up to serve: its own agent, the agents of its
+local `mappings`, and the agents named in `proxy.clientCerts.agents`. A registry thumbprint
+of any other agent does not map on that worker (`agent_unregistered` in `require` mode,
+anonymous in `attribute` mode), and a token bound to it is refused (`agent_mismatch`). The
+worker applies **its own** policy, identity mode and per-user limits to whatever it
+attributes, so list an agent here only when this worker's configuration is right for it.
+Registry-only deployments therefore name their machines' agents under `agents:`.
+
 **Precedence with the local block.** The two sources merge:
 
 1. **Revocation from either source wins.** A thumbprint in the local `revoked` list or in
@@ -154,7 +164,14 @@ cuts new connections and open terminated ones on their next request. It is stick
 edit that omits it keeps it revoked, and only an explicit re-trust (listing it as
 trusted again, which is held for approval) clears it. *Removing* a thumbprint from the
 trusted list stops it mapping for new connections; a connection already open keeps its
-identity until it closes. To cut an open connection, revoke. A dashboard or a client that
+identity until it closes. To cut an open connection, revoke.
+
+An agent keeps at most 256 revoked thumbprints. At the ceiling a further revocation is
+refused until some are dropped: `forgetRevokedCertThumbprints` in the agent PUT removes
+them from the revoked list at once. That **un-revokes** them (a forgotten certificate that
+still chains to the CA and maps by a SAN works again), so forget only certificates that
+have expired or been retired. It is audited (`certsForgotten`, thumbprint prefixes) and,
+with approvals on, held as a draft (`agent.cert_unrevoked`). A dashboard or a client that
 predates these fields cannot drop them: an edit that does not send a list leaves it as
 stored.
 
@@ -197,11 +214,18 @@ without the machine's key.
   in `X-Warden-Identity`. The match is by thumbprint of a certificate that chained to
   `caBundle`, mapped to an agent or not.
 - **Which agent.** A bound token is bound to the agent its certificate maps to, not to the
-  worker's own: the worker checks `act.sub` and `cnf.jkt` against that agent's registry
+  worker's own, when the worker serves that agent (see
+  [above](#registry-held-certificates)); otherwise it is refused as `agent_mismatch`. The
+  worker's own policy and identity mode still apply to it. The worker checks `act.sub` and `cnf.jkt` against that agent's registry
   entry (`agent_mismatch`, `cnf_mismatch`, `agent_disabled` apply as usual). The event is
   attributed to that agent (`identity_source: token`), and the user the token names is
   recorded next to the machine. This is what lets one shared worker serve many machines,
   each with a token for its own agent.
+- **Mixed fleets.** A worker that predates this feature (no
+  `identity/client-cert-registry-v1`) ignores `x5t#S256` and treats a bound token as an
+  ordinary bearer token, so the binding protects nothing there. The control plane flags
+  every online worker without the capability while the registry holds any certificate;
+  upgrade it, or keep bound tokens away from it.
 - A token without `x5t#S256` is unchanged: bound to the worker's agent, and a conflict
   over another agent's certificate.
 
@@ -210,7 +234,10 @@ without the machine's key.
 With `proxy.mode: both` the same `proxy.clientCerts` block applies to the transparent
 listeners ([transparent interception](transparent-interception.md)), where it can: the workload's own
 TLS handshake is intercepted (the worker presents a certificate for the destination
-name), and the :443 listener **asks for a client certificate in that handshake**. A
+name), and the :443 listener **asks for a client certificate in that handshake**.
+Unlike the CONNECT listener, where a missing or untrusted certificate is refused before any
+policy decision, here the SNI policy admit has already run when the certificate is checked:
+a refusal is an audited close after the handshake. A
 workload that is already configured with one by its platform (a service mesh, projected
 pod certificates) presents it; the worker verifies it against `caBundle`, maps it and
 attributes the connection exactly like a CONNECT client's, with the same modes, deny
@@ -223,6 +250,8 @@ What this cannot do, by design:
   mode it is refused (`cert_required`, detail `plaintext`); in `attribute` mode it is served
   anonymous on the certificate rung. Route port-80 traffic through the per-machine sidecar,
   or use `attribute` mode.
+- **In `attribute` mode every intercepted handshake carries a CertificateRequest.** A client
+  that holds an identity in an OS certificate store may offer one, or prompt its user.
 - **`require` mode applies to every transparent :443 connection**: a workload that has no
   certificate is closed after its handshake with an audited `cert_required`. The block's
   mode is one setting for both listeners.

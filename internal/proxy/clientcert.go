@@ -69,6 +69,10 @@ type ClientCerts struct {
 	byURI   map[string]string
 	byDNS   map[string]string
 	revoked map[[sha256.Size]byte]struct{}
+	// served holds the agents besides the worker's own that a certificate may
+	// map to: proxy.clientCerts.agents and the agents of local mappings. A
+	// registry thumbprint of any other agent does not map here.
+	served map[string]struct{}
 }
 
 // NewClientCerts loads the listener certificate and the CA bundle and builds
@@ -98,6 +102,7 @@ func NewClientCerts(c config.ClientCertConfig) (*ClientCerts, error) {
 		byURI:   make(map[string]string),
 		byDNS:   make(map[string]string),
 		revoked: make(map[[sha256.Size]byte]struct{}, len(c.Revoked)),
+		served:  make(map[string]struct{}, len(c.Agents)+len(c.Mappings)),
 		tlsCfg: &tls.Config{
 			Certificates: []tls.Certificate{pair},
 			MinVersion:   tls.VersionTLS12,
@@ -110,7 +115,11 @@ func NewClientCerts(c config.ClientCertConfig) (*ClientCerts, error) {
 			SessionTicketsDisabled: true,
 		},
 	}
+	for _, a := range c.Agents {
+		cc.served[a] = struct{}{}
+	}
 	for _, m := range c.Mappings {
+		cc.served[m.Agent] = struct{}{}
 		switch {
 		case m.Fingerprint != "":
 			fp, ok := parseFingerprint(m.Fingerprint)
@@ -295,6 +304,12 @@ func (p *Proxy) classify(cc *ClientCerts, certs []*x509.Certificate) certDecisio
 		return certDecision{tag: anonymousCert, reason: denyreason.CertUntrusted, detail: verifyDetail(err)}
 	}
 	agent, ok := p.registryCertAgent(fp)
+	if ok && !cc.serves(agent, p.cfg.AgentID) {
+		// The registry maps this certificate to an agent this worker was never
+		// set up to serve: its policy and identity mode would be the wrong
+		// ones. Treated as unmapped here, never as that agent.
+		ok = false
+	}
 	if !ok {
 		agent, ok = cc.lookup(leaf, fp)
 	}
@@ -310,6 +325,16 @@ func (p *Proxy) classify(cc *ClientCerts, certs []*x509.Certificate) certDecisio
 		return certDecision{tag: &certTag{agent: agent, fp: fp, verified: true}, reason: denyreason.AgentDisabled}
 	}
 	return certDecision{tag: &certTag{agent: agent, fp: fp, verified: true}}
+}
+
+// serves reports whether agent is the worker's own or one it is configured to
+// serve for certificates.
+func (cc *ClientCerts) serves(agent, own string) bool {
+	if agent == own {
+		return true
+	}
+	_, ok := cc.served[agent]
+	return ok
 }
 
 // registryCertAgent maps fp through the registry's thumbprints.
@@ -564,17 +589,19 @@ func certTokenConflict(t *certTag, claims identity.Claims, st identity.Status) b
 
 // certRefused is the per-request re-check of a connection's certificate
 // identity: a fingerprint revoked since accept, or an agent disabled since
-// accept, refuses the connection's next request. Two atomic loads; no
-// allocation.
+// accept, refuses the connection's next request. A handful of atomic loads and
+// map lookups; no allocation.
 func (p *Proxy) certRefused(ci connIdentity) denyreason.Reason {
 	t := ci.cert
-	if t == nil || t.agent == "" {
+	if t == nil || (t.agent == "" && !t.verified) {
 		return ""
 	}
+	// A verified certificate that maps to no agent is still revocable: a token
+	// bound to it must not outlive its revocation either.
 	if p.certRevoked(t.fp) {
 		return denyreason.CertUntrusted
 	}
-	if p.registryAgentDisabled(t.agent) {
+	if t.agent != "" && p.registryAgentDisabled(t.agent) {
 		return denyreason.AgentDisabled
 	}
 	return ""

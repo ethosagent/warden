@@ -449,7 +449,8 @@ func (s *Store) Update(ctx context.Context, a agentreg.Agent, actor string) (age
 }
 
 // stickyRevoked is the revoked set an update leaves: what the caller revokes
-// plus what is revoked now, minus a thumbprint the caller explicitly trusts
+// plus what is revoked now, minus a thumbprint the caller forgets (the audited
+// way to stay under the revoked cap) and minus one the caller explicitly trusts
 // again (lists it in CertThumbprints without revoking it in the same write). A
 // stale client that omits the revoked list therefore cannot un-revoke anything.
 func stickyRevoked(cur, in agentreg.Agent) []string {
@@ -457,6 +458,9 @@ func stickyRevoked(cur, in agentreg.Agent) []string {
 	for _, t := range cur.RevokedCertThumbprints {
 		if slices.Contains(out, t) {
 			continue
+		}
+		if slices.ContainsFunc(in.ForgetRevokedCertThumbprints, func(x string) bool { n, _ := agentreg.NormalizeCertThumbprint(x); return n == t }) {
+			continue // forgotten on purpose
 		}
 		if slices.ContainsFunc(in.CertThumbprints, func(x string) bool { n, _ := agentreg.NormalizeCertThumbprint(x); return n == t }) {
 			continue // an explicit re-trust

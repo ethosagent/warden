@@ -97,10 +97,11 @@ func putCertRefs(d map[string]string, before, after agentreg.Agent) {
 	revoked, _ := setDiff(before.RevokedCertThumbprints, after.RevokedCertThumbprints)
 	// A thumbprint that moved from trusted to revoked is a revocation, not a removal.
 	removed = slices.DeleteFunc(removed, func(t string) bool { return slices.Contains(after.RevokedCertThumbprints, t) })
+	_, forgotten := setDiff(before.RevokedCertThumbprints, after.RevokedCertThumbprints)
 	for _, l := range []struct {
 		key  string
 		list []string
-	}{{adminaudit.DetailCertsAdded, added}, {adminaudit.DetailCertsRemoved, removed}, {adminaudit.DetailCertsRevoked, revoked}} {
+	}{{adminaudit.DetailCertsAdded, added}, {adminaudit.DetailCertsRemoved, removed}, {adminaudit.DetailCertsRevoked, revoked}, {adminaudit.DetailCertsForgotten, forgotten}} {
 		if len(l.list) == 0 {
 			continue
 		}
@@ -213,8 +214,8 @@ func changedFields(before, after agentreg.Agent) []string {
 		out = append(out, "allowedScopes")
 	}
 	ca, cr := setDiff(before.CertThumbprints, after.CertThumbprints)
-	va, _ := setDiff(before.RevokedCertThumbprints, after.RevokedCertThumbprints)
-	if len(ca)+len(cr)+len(va) > 0 {
+	va, vr := setDiff(before.RevokedCertThumbprints, after.RevokedCertThumbprints)
+	if len(ca)+len(cr)+len(va)+len(vr) > 0 {
 		out = append(out, "machineCerts")
 	}
 	if before.Status != after.Status {

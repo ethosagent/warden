@@ -147,13 +147,13 @@ func TestFlagNoClientCertRegistry(t *testing.T) {
 	views := []dashboard.WorkerView{
 		{Online: true, Caps: []string{config.CapClientCertsV1}},                                 // serves certs, cannot apply the registry
 		{Online: true, Caps: []string{config.CapClientCertsV1, config.CapClientCertRegistryV1}}, // current
-		{Online: true, Caps: []string{config.CapAgentRegV1}},                                    // cannot run client certs at all
+		{Online: true, Caps: []string{config.CapAgentRegV1}},                                    // older: would treat a bound token as a bearer token
 		{Online: false, Caps: []string{config.CapClientCertsV1}},                                // offline
 	}
 	FlagNoClientCertRegistry(views, true)
 	got := []bool{views[0].NoClientCertRegistry, views[1].NoClientCertRegistry, views[2].NoClientCertRegistry, views[3].NoClientCertRegistry}
-	if !slices.Equal(got, []bool{true, false, false, false}) {
-		t.Errorf("flags = %v, want [true false false false]", got)
+	if !slices.Equal(got, []bool{true, false, true, false}) {
+		t.Errorf("flags = %v, want [true false true false]", got)
 	}
 	FlagNoClientCertRegistry(views, false)
 	if views[0].NoClientCertRegistry {
@@ -168,5 +168,39 @@ func TestCertRegistryServed(t *testing.T) {
 	w := policyWire{RegisteredAgents: []config.RegisteredAgent{{ID: "a"}, {ID: "b", RevokedCerts: []string{certFP(1)}}}}
 	if !certRegistryServed(w) {
 		t.Error("a revoked certificate is not reported")
+	}
+}
+
+// Forgetting a revoked thumbprint un-revokes it: it is held for approval,
+// applies on approval and is audited by prefix; a revocation otherwise stays.
+func TestAgentsAPI_ForgetRevokedCert(t *testing.T) {
+	e := newDraftEnv(t, nil)
+	seedAgent(t, e, "bot", "devs")
+	a := certFP(10)
+	rev := e.agent(t, "bot").Revision
+	rec := e.do("admin", http.MethodPut, agentPathBase+"/bot", agentBody(t, "bot", "Agent bot", `,"revokedCertThumbprints":["`+a+`"]`), agentRev(rev)...)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("revoke = %d %s", rec.Code, rec.Body)
+	}
+	rev = e.agent(t, "bot").Revision
+
+	forget := agentBody(t, "bot", "Agent bot", `,"forgetRevokedCertThumbprints":["`+a+`"]`)
+	d := e.heldBy(t, e.do("admin", http.MethodPut, agentPathBase+"/bot", forget, agentRev(rev)...), "agents", approvals.CodeAgentCertForgotten)
+	if cur := e.agent(t, "bot"); !slices.Equal(cur.RevokedCertThumbprints, []string{a}) {
+		t.Fatalf("a held forget changed the revoked list: %v", cur.RevokedCertThumbprints)
+	}
+	if rec := e.approveTarget(t, "admin2", d.ID); rec.Code != http.StatusOK {
+		t.Fatalf("approve = %d %s", rec.Code, rec.Body)
+	}
+	if cur := e.agent(t, "bot"); len(cur.RevokedCertThumbprints) != 0 {
+		t.Fatalf("revoked after the approved forget = %v", cur.RevokedCertThumbprints)
+	}
+	if got, _ := servedAgent(e, "bot"); len(got.RevokedCerts) != 0 {
+		t.Errorf("served revoked = %v, want none", got.RevokedCerts)
+	}
+	rows := e.auditRows("agent.update")
+	last := rows[len(rows)-1]
+	if last.Details["certsForgotten"] != a[:12] || !strings.Contains(last.Details["changed"], "machineCerts") {
+		t.Errorf("forget audit details = %v, want certsForgotten %s", last.Details, a[:12])
 	}
 }

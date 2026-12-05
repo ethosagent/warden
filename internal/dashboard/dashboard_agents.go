@@ -112,6 +112,10 @@ type AgentInput struct {
 	// revoked thumbprint stays revoked unless CertThumbprints lists it again.
 	CertThumbprints        *[]string `json:"certThumbprints"`
 	RevokedCertThumbprints *[]string `json:"revokedCertThumbprints"`
+	// ForgetRevokedCertThumbprints drops those thumbprints from the revoked list
+	// (the list is capped, and a revocation is otherwise permanent). It un-revokes
+	// them, so it is held for approval when approvals are on and audited.
+	ForgetRevokedCertThumbprints *[]string `json:"forgetRevokedCertThumbprints"`
 }
 
 // AgentRegistry is the control plane's agent registry as the dashboard sees
@@ -336,7 +340,7 @@ func decodeAgentInput(w http.ResponseWriter, r *http.Request) (AgentInput, bool)
 		return AgentInput{}, false
 	}
 	writeJSONStatus(w, http.StatusBadRequest, map[string]string{
-		"error": "invalid_json", "message": "body must be one JSON object with id, displayName, keys, allowedGroups, allowedScopes and optionally certThumbprints and revokedCertThumbprints",
+		"error": "invalid_json", "message": "body must be one JSON object with id, displayName, keys, allowedGroups, allowedScopes and optionally certThumbprints, revokedCertThumbprints and forgetRevokedCertThumbprints",
 	})
 	return AgentInput{}, false
 }
@@ -403,6 +407,8 @@ func agentAPIField(f string) string {
 		return "certThumbprints" + f[end:]
 	case "revoked_cert_thumbprints":
 		return "revokedCertThumbprints" + f[end:]
+	case "forget_revoked_cert_thumbprints":
+		return "forgetRevokedCertThumbprints" + f[end:]
 	}
 	return f
 }

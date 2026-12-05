@@ -62,7 +62,8 @@ CREATE INDEX idx_agent_certs_agent ON agent_certs (agent_id);
 // base. cpstate treats IDs as opaque and applies the ones a file lacks in the
 // order given, so a gap (0001 then 0003) is fine here. When both land,
 // Migrations() must list 0001, 0002, 0003 in that order, so a database that
-// applied either one still applies the other.
+// applied either one still applies the other. TestMigrationsDeclareTheRegistryTables
+// (store_test.go) pins len(Migrations()) == 2; update it when #793 lands.
 
 // Migrations returns the cpstate migrations the registry needs. The control
 // plane registers them in StateMigrations so every opener of warden-cp.db

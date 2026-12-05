@@ -2297,7 +2297,10 @@ list as it is**, so a client that predates them (or an edit of the display name)
 certificate; an empty array clears a trusted list. A revoked thumbprint is sticky: a body that omits
 it keeps it revoked, a thumbprint sent under `revokedCertThumbprints` leaves the trusted list, and
 only listing it under `certThumbprints` while no longer revoking it is an explicit re-trust. A
-certificate belongs to one agent registry-wide, trusted or revoked (`409 cert_in_use`). With
+certificate belongs to one agent registry-wide, trusted or revoked (`409 cert_in_use`).
+`forgetRevokedCertThumbprints` drops revoked thumbprints from the revoked list (capped at 256
+per agent, a revocation is otherwise permanent); it un-revokes them, so it is held for approval
+as `agent.cert_unrevoked` and audited. With
 approvals on, trusting a certificate (a new one, or a re-trust) widens access and is held as a draft
 (`agent.cert_added`); removing or revoking one applies at once. Both lists ride the served policy
 wire (and so the signed bundle) in `registeredAgents[].certs` and `.revokedCerts`.
@@ -2340,7 +2343,7 @@ write is `403 role_required`. With admin audit on, each successful write is one 
 `agent:<id>`). A refused or failed write is a row too (`denied`, `rejected` or `error`). The row
 details name what changed, never key material, and use these keys only: `op` (`create`,
 `update`, `disable` or `enable`), `changed` (an update's edited fields: `displayName`, `keys`,
-`allowedGroups`, `allowedScopes`, `machineCerts`, `status`), `certsAdded`, `certsRemoved` and `certsRevoked` (machine certificate thumbprints trusted, dropped and revoked, each the first 12 hex digits only, never the whole value; omitted when empty, `truncated` when cut), `kidsAdded` and `kidsRemoved` (key ids), `jktsAdded`
+`allowedGroups`, `allowedScopes`, `machineCerts`, `status`), `certsAdded`, `certsRemoved` and `certsRevoked` and `certsForgotten` (machine certificate thumbprints trusted, dropped, revoked and forgotten, each the first 12 hex digits only, never the whole value; omitted when empty, `truncated` when cut), `kidsAdded` and `kidsRemoved` (key ids), `jktsAdded`
 and `jktsRemoved` (full RFC 7638 thumbprints, so swapping key material under one kid is visible),
 `groupsAdded` and `groupsRemoved`, `statusFrom` (only when there was a previous row) and `statusTo`.
 A list holds its elements sorted by raw value, each percent-encoded (every byte outside

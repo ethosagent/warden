@@ -18,17 +18,17 @@ func certRegistryServed(w policyWire) bool {
 	return false
 }
 
-// FlagNoClientCertRegistry sets NoClientCertRegistry on every online view that
-// can serve client certificates (it advertises identity/client-certs-v1: only
-// such a worker can have proxy.clientCerts on) but not apply the registry's
-// thumbprints and revocations (identity/client-cert-registry-v1), while the
-// registry holds any. Such a worker ignores a registry revocation. A worker
-// without client-certs-v1 cannot run the listener at all, so it is not flagged.
+// FlagNoClientCertRegistry sets NoClientCertRegistry on every online view whose
+// caps lack identity/client-cert-registry-v1 while the registry holds any machine
+// certificate. Such a worker ignores a registry revocation, and treats a token
+// bound to a certificate (cnf x5t#S256) as an ordinary bearer token, which makes
+// the binding void. A worker that never advertised the capability is flagged
+// whether or not it runs client certificates, because bound tokens can reach any
+// worker.
 func FlagNoClientCertRegistry(views []dashboard.WorkerView, served bool) {
 	for i := range views {
 		v := &views[i]
-		v.NoClientCertRegistry = served && v.Online &&
-			slices.Contains(v.Caps, config.CapClientCertsV1) && !slices.Contains(v.Caps, config.CapClientCertRegistryV1)
+		v.NoClientCertRegistry = served && v.Online && !slices.Contains(v.Caps, config.CapClientCertRegistryV1)
 	}
 }
 
