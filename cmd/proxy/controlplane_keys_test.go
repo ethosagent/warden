@@ -349,11 +349,13 @@ func TestKeysRotateEmergencyStood(t *testing.T) {
 	}
 }
 
-// TestKeysRotateScheduledInsertFails: a manual rotation whose fresh next key
-// cannot be inserted (every new signing_keys row fails) rolls back whole: the
-// promotion and the next row are one transaction, so the old key keeps signing
-// and the command exits 1, not exitKeysRotationStood.
-func TestKeysRotateScheduledInsertFails(t *testing.T) {
+// TestKeysRotateStoodScheduled: a manual rotation whose fresh next key cannot
+// be inserted (every new signing_keys row fails) no longer stands. The
+// promotion and the next row are one transaction, so it rolls back whole: the
+// old key keeps signing, the command exits 1 (not exitKeysRotationStood) and
+// appends no audit row, like any refusal that changed nothing. (The name is
+// kept from when this case stood.)
+func TestKeysRotateStoodScheduled(t *testing.T) {
 	stateDir := filepath.Join(t.TempDir(), "state")
 	_, stop := startKeysCP(t, stateDir)
 	before := keyStates(t, stateDir, "token")
@@ -370,8 +372,13 @@ func TestKeysRotateScheduledInsertFails(t *testing.T) {
 
 	stdout, stderr, code := runWarden(t, "control-plane", "keys", "rotate", "--purpose", "token",
 		"--state-dir", stateDir, "--config", writeTempConfig(t, keysCLIConfig))
-	if code == 0 || code == exitKeysRotationStood {
-		t.Fatalf("exit = %d, want a plain failure (stderr %q)", code, stderr)
+	if code != 1 {
+		t.Fatalf("exit = %d, want 1 (stderr %q)", code, stderr)
+	}
+	for _, outcome := range []string{adminaudit.OutcomeError, adminaudit.OutcomeOK} {
+		if n := auditOutcomeCount(t, stateDir, "keys.rotate_requested", outcome); n != 0 {
+			t.Errorf("a rolled-back rotation appended %d %s audit rows, want none", n, outcome)
+		}
 	}
 	after := keyStates(t, stateDir, "token")
 	if stateKid(after, "active") != oldActive || stateKid(after, "next") != oldNext || stateKid(after, "retired") != "" {

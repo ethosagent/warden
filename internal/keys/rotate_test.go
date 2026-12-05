@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"sort"
 	"strings"
@@ -1498,10 +1499,14 @@ func TestScheduledRotationPublishFailure(t *testing.T) {
 	before := e.rows()
 	a0 := kidInState(t, before, keys.PurposeToken, keys.StateActive)
 	n0 := kidInState(t, before, keys.PurposeToken, keys.StateNext)
+	material, err := e.store.List(ctx, keys.PurposeToken)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	e.clk.Advance(2 * time.Hour)
 	meta.failNextInsert = true
-	err := m.Rotate(ctx, keys.PurposeToken, keys.RotateOpts{Actor: cli})
+	err = m.Rotate(ctx, keys.PurposeToken, keys.RotateOpts{Actor: cli})
 	if err == nil {
 		t.Fatal("the rotation reported success although its transaction failed")
 	}
@@ -1517,6 +1522,13 @@ func TestScheduledRotationPublishFailure(t *testing.T) {
 	}
 	if len(after) != len(before) {
 		t.Errorf("rows = %d, want %d: the failed rotation left a row behind", len(after), len(before))
+	}
+	if got := alertsByRule(e.alerts.alerts(), keys.AlertKeyRotationFailed); got != 1 {
+		t.Errorf("key_rotation_failed alerts = %d, want 1", got)
+	}
+	// The generated key's material was discarded with the abandoned row.
+	if got, err := e.store.List(ctx, keys.PurposeToken); err != nil || !reflect.DeepEqual(got, material) {
+		t.Errorf("private key material after the failure = %v (%v), want unchanged %v", got, err, material)
 	}
 
 	meta.failNextInsert = false
@@ -1563,7 +1575,10 @@ func (i *interleaveMeta) Insert(context.Context, keys.Record) error {
 // TestPromoteWithNextNoHealWindow: two managers share one store. A rotates
 // while B's scheduler runs right before and right after A's promotion, and a
 // poller reads the table throughout. No read ever sees an active key without
-// a next key, and B never heals a second next key.
+// a next key, and B never heals a second next key. The regression guard is
+// interleaveMeta's tripwire, which fails the test if the rotation goes back to
+// a split Promote and Insert; the poller is a best-effort observation (it can
+// only catch the window by luck of timing), not proof on its own.
 func TestPromoteWithNextNoHealWindow(t *testing.T) {
 	e := newEnv(t)
 	e.timings = fastTimings()

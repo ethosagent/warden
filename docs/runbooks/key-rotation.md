@@ -58,7 +58,7 @@ Exit codes, so a drill script can tell the outcomes apart:
 | 0 | Applied. |
 | 1 | Nothing changed — a refusal (a scheduled rotation whose key store or database write fails is one too: the next key's row commits in the same transaction as the promotion, so it rolls back whole and the old key keeps signing): no or too-young `next` key, a bundle rotation without `--stage` or `--activate`, an `--activate` the pin gate refused, or `reset` while the control plane holds the state-dir lock. A reset that partially applied also exits 1: its rows are gone and its audit row has outcome `error` with the removed count. |
 | 2 | Usage error: a bad flag, a missing or unopenable state dir or audit key, a missing `--yes` or a declined confirmation, or `rotate --purpose ca`. |
-| 3 | A stood rotation (only an `--emergency` one can stand): the promotion committed, so the old key is out of the signing slot — revoked under `--emergency`, retired otherwise — and only the fresh `next` key is missing. |
+| 3 | A stood `--emergency` rotation: the promotion committed, so the compromised key is revoked and out of the signing slot, and only the fresh `next` key is missing. A scheduled or manual rotation never stands: its fresh `next` row commits in the promotion's transaction, so it either completes or changes nothing (exit 1). |
 
 When the state dir has an admin audit chain, each `rotate` and `reset` appends
 one row (`keys.rotate_requested`, `keys.reset`; `auth_method` `cli`, actor
