@@ -210,6 +210,15 @@ func (p *Proxy) handleConn(conn net.Conn) {
 		return
 	}
 
+	// Client-certificate identity (#378): when on, the listener speaks TLS and
+	// the machine's certificate is verified and mapped here, before a byte of
+	// the CONNECT is read. conn becomes the TLS connection; the deferred Close
+	// above follows it.
+	conn, zci, ok = p.admitClientCert(conn, zci, 0)
+	if !ok {
+		return
+	}
+
 	br := bufio.NewReader(conn)
 
 	// Slowloris floor: the whole preamble (line + headers) must arrive within
@@ -317,6 +326,14 @@ func (p *Proxy) handleConn(conn net.Conn) {
 	// here; one with a token is bounded by identityVerifyTimeout.
 	ci := p.resolveConnIdentity(proxyAuthLines, proxyAuth)
 	ci.zone = zci.zone
+	ci.cert = zci.cert
+
+	// A verified token and a verified client certificate must name the same
+	// agent (#378): a mismatch is refused before challenge, require, the block
+	// list, the policy and any dial.
+	if p.certConnectConflict(conn, ci, domain, port) {
+		return
+	}
 
 	// Challenge mode: no valid identity gets a 407 with a sign-in URL (or, when
 	// the client asked and the worker terminates TLS, a tunnel that answers 403

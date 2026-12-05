@@ -33,6 +33,9 @@ const DefaultProxyMode = ProxyModeForward
 type ProxyConfig struct {
 	Mode        ProxyMode         `json:"-"`
 	Transparent TransparentConfig `json:"-"`
+	// ClientCerts is the per-machine client-certificate identity of the CONNECT
+	// listener (#378, clientcerts.go). Local-only: it names key files.
+	ClientCerts ClientCertConfig `json:"-"`
 }
 
 // TransparentConfig holds the transparent interception listeners. Plain HTTP is
@@ -47,6 +50,7 @@ type TransparentConfig struct {
 type rawProxy struct {
 	Mode        string          `yaml:"mode"`
 	Transparent *rawTransparent `yaml:"transparent"`
+	ClientCerts *rawClientCerts `yaml:"clientCerts"`
 }
 
 type rawTransparent struct {
@@ -63,7 +67,8 @@ func parseProxy(raw *rawProxy) ProxyConfig {
 		return ProxyConfig{}
 	}
 	pc := ProxyConfig{
-		Mode: ProxyMode(strings.ToLower(strings.TrimSpace(raw.Mode))),
+		Mode:        ProxyMode(strings.ToLower(strings.TrimSpace(raw.Mode))),
+		ClientCerts: parseClientCerts(raw.ClientCerts),
 	}
 	if raw.Transparent != nil {
 		pc.Transparent = TransparentConfig{

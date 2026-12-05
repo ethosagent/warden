@@ -79,6 +79,13 @@ func (p *Proxy) connectAgentDisabled(w io.Writer, ci connIdentity, domain string
 // request.
 func (p *Proxy) agentStage(s *requestScope) (endSession bool) {
 	if !p.agentDisabled.Load() && !p.zoneOfConnDisabled(s.ci) {
+		// A certificate revoked, or whose agent was disabled, since the
+		// connection was accepted refuses its next request (#378).
+		if r := p.certRefused(s.ci); r != "" {
+			p.emitDeny(s, r, denyExtra{LatencyMs: s.latencyMs()})
+			s.out.errorJSON(http.StatusForbidden, certRefusalBody(r))
+			return true
+		}
 		return false
 	}
 	p.emitDeny(s, denyreason.AgentDisabled, denyExtra{LatencyMs: s.latencyMs()})
@@ -126,5 +133,5 @@ func (p *Proxy) refusedAtCreate(sess *session, ci connIdentity, domain string, p
 // zoneOfConnDisabled reports whether the connection's source zone maps to an
 // agent the registry has disabled (#379).
 func (p *Proxy) zoneOfConnDisabled(ci connIdentity) bool {
-	return ci.zone != nil && ci.zone.agent != "" && p.zoneAgentDisabled(ci.zone.agent)
+	return ci.zone != nil && ci.zone.agent != "" && p.registryAgentDisabled(ci.zone.agent)
 }

@@ -206,6 +206,20 @@ const (
 	// (#379).
 	SourceUnmapped Reason = "source_unmapped"
 
+	// CertRequired: proxy.clientCerts.mode is require and the connection
+	// presented no TLS client certificate. The connection is closed before any
+	// policy decision or dial (#378).
+	CertRequired Reason = "cert_required"
+
+	// CertUntrusted: proxy.clientCerts.mode is require and the presented client
+	// certificate does not verify (unknown CA, expired, not valid for client
+	// auth) or its fingerprint is on the revoked list (#378).
+	CertUntrusted Reason = "cert_untrusted"
+
+	// AgentUnregistered: the client certificate verified but maps to no agent in
+	// proxy.clientCerts.mappings (#378).
+	AgentUnregistered Reason = "agent_unregistered"
+
 	// Unspecified: the never-in-practice fallback the proxy's emitDeny
 	// substitutes when a deny reaches it without a reason. The deny path is one
 	// chokepoint (internal/proxy emitDeny/emitDenyEvent), so this label on a
@@ -235,7 +249,7 @@ var declared = []Reason{
 	MCPWS, MCPWSUnscannable, MCPSSEEventTooLarge, MCPGatewayDeny,
 	HTTPResponseLeak, HTTPResponseInjection,
 	UserBlocked, AgentDisabled, UserRateLimited, UserCostLimited, UserCostUnmeasurable,
-	SourceUnmapped, Unspecified,
+	SourceUnmapped, CertRequired, CertUntrusted, AgentUnregistered, Unspecified,
 }
 
 // Declared returns every reason in the set, for tests and tooling. The order

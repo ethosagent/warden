@@ -98,7 +98,7 @@ const CapIdentityChallengeV1 = "identity/challenge-v1"
 // WorkerCaps returns the sorted capabilities this binary implements. Later
 // features append their own constant here.
 func WorkerCaps() []string {
-	caps := []string{CapAgentRegV1, CapBlocklistV1, CapGroupPolicyV1, CapIdentityChallengeV1, CapIdentityRequireV1, CapSourceZonesV1, CapUserCostV1, CapUserLimitsV1}
+	caps := []string{CapAgentRegV1, CapBlocklistV1, CapClientCertsV1, CapGroupPolicyV1, CapIdentityChallengeV1, CapIdentityRequireV1, CapSourceZonesV1, CapUserCostV1, CapUserLimitsV1}
 	sort.Strings(caps)
 	return caps
 }
@@ -132,6 +132,13 @@ const CapUserLimitsV1 = "userlimits/v1"
 // not know and keeps its previous config, so the control plane uses the cap to
 // tell which workers enforce require.
 const CapIdentityRequireV1 = "identity/require-v1"
+
+// CapClientCertsV1 is the capability a worker advertises when it can serve its
+// CONNECT listener over TLS and identify machines by client certificate
+// (proxy.clientCerts, #378). The block is local-only, so nothing is served to
+// a worker for it: the capability lets an operator see in the fleet view which
+// workers can take that config (an old worker rejects the unknown key at boot).
+const CapClientCertsV1 = "identity/client-certs-v1"
 
 // CapSourceZonesV1 is the capability a worker advertises when it enforces
 // identity.sourceMappings and identity.unmappedSource (#379). An old worker

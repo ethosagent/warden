@@ -8,6 +8,7 @@ package proxy
 import (
 	"crypto"
 	"crypto/rsa"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
@@ -166,6 +167,11 @@ type Config struct {
 	// fills it from local config only — it never arrives on the CP-served wire —
 	// and validation (range + prefix-length floors) already ran at load.
 	UpstreamAllowPrivateCIDRs []string
+
+	// ClientCerts is proxy.clientCerts (#378): when its mode is attribute or
+	// require, the CONNECT listener speaks TLS and identifies machines by their
+	// client certificate. The zero value is off.
+	ClientCerts config.ClientCertConfig
 
 	// Dialer, when set, replaces the SSRF-safe upstream dialer ENTIRELY —
 	// blocklist included — for every egress dial the proxy makes. Assembly-only
@@ -512,6 +518,10 @@ type Proxy struct {
 	// zoneDisabledP holds the mapped agents the registry has disabled.
 	zonesP        atomic.Pointer[zoneTable]
 	zoneDisabledP atomic.Pointer[map[string]struct{}]
+	// certsP is the live client-certificate verifier of the CONNECT listener
+	// (clientcert.go), nil when off; certRevokedP the revoked fingerprints.
+	certsP       atomic.Pointer[ClientCerts]
+	certRevokedP atomic.Pointer[map[[sha256.Size]byte]struct{}]
 	// mcpModeUnknownOnce guards a single WARN when a scanning gateway does not
 	// report its mode and Warden holds its traffic (fail safe).
 	mcpModeUnknownOnce sync.Once
@@ -684,6 +694,13 @@ func New(cfg Config) (*Proxy, error) {
 	// a managed worker's apply loop replaces them on cache.ttl / compliance changes.
 	p.secretsP.Store(&secretsHolder{s: cfg.Secrets})
 	p.identityP.Store(newIdentityHolder(cfg.Identity.Verifier, cfg.Identity.Mode, cfg.Identity.SignIn))
+	if cfg.ClientCerts.Enabled() {
+		cc, err := NewClientCerts(cfg.ClientCerts)
+		if err != nil {
+			return nil, err
+		}
+		p.SetClientCerts(cc)
+	}
 	p.analyticsP.Store(&analyticsHolder{a: cfg.Analytics})
 	// Seed the swappable DLP scanner from cfg.DLP (may be nil = disabled). A nil
 	// *DLPScanner stores and loads back as nil, so dlp() reads exactly what a
