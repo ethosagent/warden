@@ -177,6 +177,10 @@ type H struct {
 	// identityMode (WithIdentity) is the default identity mode distributed to
 	// the workers; "" means no identity block at all.
 	identityMode string
+	// zoneMappings, zoneUnmapped (WithSourceZones) are the identity.sourceMappings
+	// and identity.unmappedSource distributed to the workers.
+	zoneMappings []config.SourceMapping
+	zoneUnmapped string
 	// signIn (WithSignIn) is the identity.signIn block distributed with the
 	// identity block; nil means the defaults.
 	signIn *config.SignInSettings
@@ -1019,8 +1023,10 @@ func (h *H) workerParams(i int) worker.Params {
 			Interval:  100 * time.Millisecond,
 		}
 	}
-	if h.identityMode != "" {
+	if h.identityMode != "" || len(h.zoneMappings) > 0 {
 		policy.Identity = h.identitySettings()
+	}
+	if h.identityMode != "" {
 		policy.Audit.SignedReceipts = config.SignedReceiptsConfig{Enabled: true, Log: h.receiptLogPath(i)}
 	}
 	if h.mcpEnabled {

@@ -44,6 +44,7 @@
 //	                              no user, agent or sub label (provider is a registered id or "other")
 //	RecordCPUserTokenWritebackFailure: warden.cp.user_token.writeback_failures.total, no labels
 //	RecordBlocklist*:             unlabelled (an entry count and a closed-session count)
+//	RecordIdentitySource(result): warden.identity.source.total{result}: mapped, anonymous, denied;
 //	RecordUserLimitDenied(kind):  warden.user_limit.denied.total{kind}: rate, cost, unmeasurable;
 //	                              any other value is recorded as "other". Never a user, email,
 //	                              group or rule label.
@@ -118,6 +119,7 @@ type Metrics struct {
 	judge              metric.Int64Counter
 	scoped             metric.Int64Counter
 	userLimitDeny      metric.Int64Counter
+	identitySource     metric.Int64Counter
 	identityVerify     metric.Int64Counter
 	signInStarted      metric.Int64Counter
 	cpUserTokenRefresh metric.Int64Counter
@@ -288,6 +290,12 @@ func newMetrics(provider *sdkmetric.MeterProvider, serviceVersion string) (*Metr
 		metric.WithDescription("Requests refused by a per-user limit, by kind (rate, cost, unmeasurable)."),
 	); err != nil {
 		return nil, fmt.Errorf("observability: user limit denied counter: %w", err)
+	}
+	if m.identitySource, err = meter.Int64Counter(
+		"warden.identity.source.total",
+		metric.WithDescription("Connections by source-IP zone result at accept (mapped, anonymous, denied)."),
+	); err != nil {
+		return nil, fmt.Errorf("observability: identity source counter: %w", err)
 	}
 	if m.auditLines, err = meter.Int64Counter(
 		"warden.auditlog.lines.total",
@@ -535,6 +543,22 @@ func (m *Metrics) RecordUserLimitDenied(kind string) {
 	}
 	m.userLimitDeny.Add(context.Background(), 1, metric.WithAttributes(
 		attribute.String("kind", boundedLabel(userLimitKinds, kind)),
+	))
+}
+
+// identitySourceResults is the allowlist of warden.identity.source.total results.
+var identitySourceResults = setOf("mapped", "anonymous", "denied")
+
+// RecordIdentitySource increments warden.identity.source.total{result}: the
+// source-IP zone outcome of one accepted connection. result is bounded
+// (mapped|anonymous|denied, anything else is "other"); there is deliberately
+// no agent, zone or address label.
+func (m *Metrics) RecordIdentitySource(result string) {
+	if m == nil {
+		return
+	}
+	m.identitySource.Add(context.Background(), 1, metric.WithAttributes(
+		attribute.String("result", boundedLabel(identitySourceResults, result)),
 	))
 }
 

@@ -818,6 +818,9 @@ func validate(p Policy) error {
 	if err := validateIdentity(p.Identity, p.Agents); err != nil {
 		return err
 	}
+	if err := validateSourceMappingAgents(p); err != nil {
+		return err
+	}
 	if err := validateJudge(p.Judge, p.Agents); err != nil {
 		return err
 	}

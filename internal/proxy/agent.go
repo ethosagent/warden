@@ -78,7 +78,7 @@ func (p *Proxy) connectAgentDisabled(w io.Writer, domain string, port int) bool 
 // read live, so an open keep-alive or h2 connection is refused on its next
 // request.
 func (p *Proxy) agentStage(s *requestScope) (endSession bool) {
-	if !p.agentDisabled.Load() {
+	if !p.agentDisabled.Load() && !(s.ci.zone != nil && s.ci.zone.agent != "" && p.zoneAgentDisabled(s.ci.zone.agent)) {
 		return false
 	}
 	p.emitDeny(s, denyreason.AgentDisabled, denyExtra{LatencyMs: s.latencyMs()})

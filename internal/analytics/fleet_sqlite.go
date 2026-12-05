@@ -165,6 +165,10 @@ var fleetColumnMigrations = []struct{ name, ddl string }{
 	// whether the request was replayed once after a 401. Provider id only.
 	{"user_token_provider", `ALTER TABLE events ADD COLUMN user_token_provider TEXT NOT NULL DEFAULT ''`},
 	{"user_token_retried", `ALTER TABLE events ADD COLUMN user_token_retried INTEGER NOT NULL DEFAULT 0`},
+	// #379: where the event's agent came from (token|zone|anonymous) and the
+	// agent a source-IP zone mapped to. Agent id and bounded enum only, never an IP.
+	{"identity_source", `ALTER TABLE events ADD COLUMN identity_source TEXT NOT NULL DEFAULT ''`},
+	{"source_zone", `ALTER TABLE events ADD COLUMN source_zone TEXT NOT NULL DEFAULT ''`},
 	// W-P3-PUL-07: the per-user limit rule that applied (worker Event.LimitRule).
 	// agent_id was in the original schema; ingest now fills it.
 	{"limit_rule", `ALTER TABLE events ADD COLUMN limit_rule TEXT NOT NULL DEFAULT ''`},
@@ -234,8 +238,8 @@ func (s *FleetSQLiteStore) StoreAggregatedEvent(e AggregatedEvent) error {
 	e.AgentID, e.Event.AgentID = agent, agent
 	const ins = `INSERT INTO events
         (event_uid, proxy_id, agent_id, ts, domain, port, protocol, method, url, decision, response_status, secret_ref, judge_reason, tool, reason, cost_usd, provider, compliance,
-         user_sub, user_email, user_groups, user_groups_truncated, user_sid, identity_status, identity_reason, user_act, identity_token_type, limit_rule, user_token_provider, user_token_retried)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         user_sub, user_email, user_groups, user_groups_truncated, user_sid, identity_status, identity_reason, user_act, identity_token_type, limit_rule, user_token_provider, user_token_retried, identity_source, source_zone)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(event_uid) WHERE event_uid IS NOT NULL AND event_uid != '' DO NOTHING`
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -249,7 +253,7 @@ func (s *FleetSQLiteStore) StoreAggregatedEvent(e AggregatedEvent) error {
 		encodeCompliance(e.Compliance),
 		e.UserSub, e.UserEmail, EncodeGroups(e.UserGroups), boolToInt(e.UserGroupsTruncated),
 		e.UserSID, e.IdentityStatus, e.IdentityReason, e.UserAct, e.IdentityTokenType, e.LimitRule,
-		e.UserTokenProvider, boolToInt(e.UserTokenRetried))
+		e.UserTokenProvider, boolToInt(e.UserTokenRetried), e.IdentitySource, e.SourceZone)
 	if err != nil {
 		return fmt.Errorf("analytics: fleet insert event: %w", err)
 	}
@@ -334,7 +338,7 @@ func (s *FleetSQLiteStore) PruneExpired() error { return s.prune() }
 func (s *FleetSQLiteStore) GetEvents(filter EventFilter) ([]Event, error) {
 	q := `SELECT proxy_id, ts, domain, port, protocol, method, url, decision, response_status, secret_ref, judge_reason, tool, reason, cost_usd, provider, compliance,
                  user_sub, user_email, user_groups, user_groups_truncated, user_sid, identity_status, identity_reason, user_act, identity_token_type,
-                 agent_id, limit_rule, user_token_provider, user_token_retried
+                 agent_id, limit_rule, user_token_provider, user_token_retried, identity_source, source_zone
           FROM events WHERE 1=1`
 	var args []any
 	if filter.Domain != "" {
@@ -395,7 +399,7 @@ func (s *FleetSQLiteStore) GetEvents(filter EventFilter) ([]Event, error) {
 			&e.URL, &e.Decision, &e.ResponseStatus, &e.SecretRef, &e.JudgeReason, &e.Tool, &e.Reason,
 			&e.CostUSD, &e.Provider, &compliance,
 			&e.UserSub, &e.UserEmail, &userGroups, &groupsTrunc, &e.UserSID, &e.IdentityStatus, &e.IdentityReason, &e.UserAct, &e.IdentityTokenType,
-			&e.AgentID, &e.LimitRule, &e.UserTokenProvider, &retried); err != nil {
+			&e.AgentID, &e.LimitRule, &e.UserTokenProvider, &retried, &e.IdentitySource, &e.SourceZone); err != nil {
 			return nil, fmt.Errorf("analytics: fleet scan: %w", err)
 		}
 		e.Compliance = decodeCompliance(compliance)
@@ -416,7 +420,7 @@ func (s *FleetSQLiteStore) GetEvents(filter EventFilter) ([]Event, error) {
 func (s *FleetSQLiteStore) GetAggregatedEvents(filter AggregatedFilter) ([]AggregatedEvent, error) {
 	q := `SELECT proxy_id, agent_id, ts, domain, port, protocol, method, url, decision, response_status, secret_ref, judge_reason, tool, reason, cost_usd, provider, compliance,
                  user_sub, user_email, user_groups, user_groups_truncated, user_sid, identity_status, identity_reason, user_act, identity_token_type,
-                 agent_id, limit_rule, user_token_provider, user_token_retried
+                 agent_id, limit_rule, user_token_provider, user_token_retried, identity_source, source_zone
           FROM events WHERE 1=1`
 	var args []any
 	if filter.Domain != "" {
@@ -486,7 +490,7 @@ func (s *FleetSQLiteStore) GetAggregatedEvents(filter AggregatedFilter) ([]Aggre
 			&a.URL, &a.Decision, &a.ResponseStatus, &a.SecretRef, &a.JudgeReason, &a.Tool, &a.Reason,
 			&a.CostUSD, &a.Provider, &compliance,
 			&a.UserSub, &a.UserEmail, &userGroups, &groupsTrunc, &a.UserSID, &a.IdentityStatus, &a.IdentityReason, &a.UserAct, &a.IdentityTokenType,
-			&a.Event.AgentID, &a.LimitRule, &a.UserTokenProvider, &retried); err != nil {
+			&a.Event.AgentID, &a.LimitRule, &a.UserTokenProvider, &retried, &a.IdentitySource, &a.SourceZone); err != nil {
 			return nil, fmt.Errorf("analytics: fleet agg scan: %w", err)
 		}
 		a.Compliance = decodeCompliance(compliance)

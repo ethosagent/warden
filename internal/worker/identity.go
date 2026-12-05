@@ -48,6 +48,8 @@ type identityWiring struct {
 	// loggedMode and loggedSource are the resolved mode and its source last
 	// logged, so a change (not every apply) is logged once.
 	loggedMode, loggedSource string
+	// loggedZones is the source-zone summary last logged (applyZones).
+	loggedZones string
 
 	// now is the worker's clock (Run sets clk.Now); nil means time.Now.
 	now func() time.Time
@@ -160,6 +162,7 @@ func signInKey(s config.IdentitySettings) string {
 // keeps the previous config and logs one warning with no token data.
 func (w *identityWiring) apply(s config.IdentitySettings, agents []config.AgentPolicy) {
 	w.issuer = s.Issuer
+	w.applyZones(s)
 	w.warnConfig(s, agents)
 	mode, source := config.EffectiveIdentityMode(w.agentID, agents, s)
 	if mode != w.loggedMode || source != w.loggedSource {
@@ -195,6 +198,41 @@ func (w *identityWiring) apply(s config.IdentitySettings, agents []config.AgentP
 	default:
 		w.logger.Warn("identity settings ignored; keeping previous identity config",
 			"reason", "unknown identity mode", "mode", mode)
+	}
+}
+
+// applyZones moves the proxy to the source-IP zone map of s (#379). It is
+// independent of the identity mode: zones attribute connections with identity
+// off too. A block that fails validation (a newer control plane, a bad edit)
+// keeps the previous map and logs one warning; the proxy never runs a
+// half-applied map. It logs counts and the unmapped policy, never an address.
+func (w *identityWiring) applyZones(s config.IdentitySettings) {
+	if err := config.ValidateSourceMappings(s); err != nil {
+		w.logger.Warn("identity source mappings rejected; keeping previous zone map", "error", err)
+		return
+	}
+	zones, err := config.ParseSourceZones(s.SourceMappings)
+	if err != nil { // unreachable after ValidateSourceMappings; fail closed anyway
+		w.logger.Warn("identity source mappings rejected; keeping previous zone map", "error", err)
+		return
+	}
+	unmapped := s.UnmappedSource
+	if unmapped == "" {
+		unmapped = config.UnmappedSourceTagAnonymous
+	}
+	w.p.SetSourceZones(zones, unmapped, s.LogSourceIP)
+	sum := fmt.Sprintf("%d|%s|%t", len(zones), unmapped, s.LogSourceIP)
+	if len(zones) == 0 {
+		sum = ""
+	}
+	if sum != w.loggedZones {
+		if w.loggedZones != "" && sum == "" {
+			w.logger.Info("source-IP zones disabled by settings")
+		} else if sum != "" {
+			w.logger.Info("source-IP zones applied; this is network trust, not authentication",
+				"mappings", len(zones), "unmappedSource", unmapped, "logSourceIp", s.LogSourceIP)
+		}
+		w.loggedZones = sum
 	}
 }
 

@@ -24,6 +24,10 @@ Related: the reference identity provider is Dex
 operator guide [`docs/identity-dex.md`](identity-dex.md)), and the recipes index
 [`docs/recipes/README.md`](recipes/README.md#per-user-identity).
 
+A connection can also be attributed by the network it comes from, with no token: see
+[source-IP zones](source-ip-zones.md). That is network trust, not authentication, and it
+never satisfies `require` mode.
+
 ## Token
 
 The token is an **OIDC ID token** for the end user, issued by the issuer the
