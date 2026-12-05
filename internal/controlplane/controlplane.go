@@ -365,6 +365,8 @@ type Server struct {
 	gp groupPolicyFlags
 	// cf is the fail-open guard state of identity challenge mode (challengeflags.go).
 	cf challengeFlags
+	// unsignedAsk bounds the unsigned-bundle Findings (bundle_unsigned_ask.go).
+	unsignedAsk unsignedBundleLimiter
 	// pipeline is the embeddable alert-delivery assembly (manager + engine + tick +
 	// bridge). Nil when no alert DB path is configured (or when its store/manager
 	// failed to build — fail-open: a broken alert config never stops policy

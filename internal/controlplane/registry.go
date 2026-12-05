@@ -82,12 +82,13 @@ func (r *WorkerRegistry) SeenPolicyPull(proxyID string) {
 	w.lastPolicyPull = now
 }
 
-// NoteSignedBundleAsk records that the worker asked for a signed bundle from a
-// control plane that serves none. It returns true when the caller should raise
-// the unsigned-bundle Finding: the first ask, and again after
-// unsignedBundleRefinding while the worker keeps asking. A blank proxyID is
-// ignored.
-func (r *WorkerRegistry) NoteSignedBundleAsk(proxyID string) bool {
+// NoteSignedBundleAsk records whether the worker's latest pull to a control
+// plane that serves no bundles asked for a signed one: a worker that dropped its
+// pins is cleared by its next plain pull. With asked true it returns true when
+// the caller should raise the unsigned-bundle Finding: the first ask, and again
+// after unsignedBundleRefinding while the worker keeps asking. A blank proxyID
+// is ignored.
+func (r *WorkerRegistry) NoteSignedBundleAsk(proxyID string, asked bool) bool {
 	if proxyID == "" {
 		return false
 	}
@@ -95,7 +96,10 @@ func (r *WorkerRegistry) NoteSignedBundleAsk(proxyID string) bool {
 	defer r.mu.Unlock()
 	now := r.now()
 	w := r.touch(proxyID, now)
-	w.askedSignedBundle = true
+	w.askedSignedBundle = asked
+	if !asked {
+		return false
+	}
 	if !w.findingAt.IsZero() && now.Sub(w.findingAt) < unsignedBundleRefinding {
 		return false
 	}

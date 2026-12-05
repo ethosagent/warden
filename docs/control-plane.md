@@ -209,10 +209,16 @@ plane says so in two places:
   the worker id and `bundles_mode=off`, nothing else. It is raised on the worker's
   first pull after the control plane booted and again at most once a day while the
   worker keeps asking (the stored alert auto-resolves after 15 minutes, like other
-  one-shot Findings). The state lives in memory: restart the control plane with
-  signed bundles and no further Finding is raised.
+  one-shot Findings). The proxy id is an unchecked header on an open or
+  shared-token control plane, so the Finding is per worker only for an
+  authenticated worker with a well-formed id, and at most 50 per day; open mode,
+  malformed ids and anything past the cap share one `bundle_unsigned_requested:fleet`
+  Finding per day (the fleet view says which workers). The state lives in memory:
+  restart the control plane with signed bundles and no further Finding is raised.
 - The fleet view flags the worker "signed bundle requested, control plane unsigned"
-  (`noSignedBundles`). The flag clears once the control plane serves bundles.
+  (`noSignedBundles`). The flag clears on the worker's next pull without the
+  signed-bundle `Accept` header (it dropped its pins), and when the control plane
+  serves bundles.
 
 Fix: give the control plane its prerequisites (`--state-dir`,
 `--policy-store=versioned`, `keys.enabled: true`) and drop `--bundles=off`, or
