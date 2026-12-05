@@ -49,6 +49,7 @@ func TestWorkerCertExpiringFinding(t *testing.T) {
 	}
 
 	c.clk.Advance(2 * time.Minute)
+	touch(w)
 	if n := c.srv.sweepWorkerCertExpiry(); n != 1 {
 		t.Fatalf("at 75%% of life: swept %d, want 1", n)
 	}
@@ -63,6 +64,7 @@ func TestWorkerCertExpiringFinding(t *testing.T) {
 
 	// Once per worker per cert: later sweeps stay quiet while renewal still fails.
 	c.clk.Advance(time.Hour)
+	touch(w)
 	if n := c.srv.sweepWorkerCertExpiry(); n != 0 || len(pub.byRule(findingWorkerCertExpiring)) != 1 {
 		t.Fatalf("second sweep: swept %d, findings %d, want a single Finding", n, len(pub.byRule(findingWorkerCertExpiring)))
 	}
@@ -143,10 +145,12 @@ func TestWorkerCertExpiryLoop(t *testing.T) {
 	}
 	life := w.cert.NotAfter.Sub(w.cert.NotBefore)
 	until := w.cert.NotBefore.Add(life * 3 / 4).Add(time.Second)
+	// Jump past 75% of the cert's life while the worker is silent (nothing is
+	// reported), then keep it connected: a sweep finds it recently seen.
+	c.clk.Advance(until.Sub(c.clk.Now()))
 	waitFor("the Finding at 75% of life", func() bool {
-		if c.clk.Now().Before(until) {
-			c.clk.Advance(30 * time.Minute)
-		}
+		c.do(http.MethodGet, "/policy", w.cert, "", "")
+		c.clk.Advance(30 * time.Second)
 		time.Sleep(5 * time.Millisecond)
 		return len(pub.byRule(findingWorkerCertExpiring)) == 1
 	})
@@ -155,5 +159,31 @@ func TestWorkerCertExpiryLoop(t *testing.T) {
 	case <-done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("the loop did not stop on cancel")
+	}
+}
+
+// TestWorkerCertExpiringSkipsSilentWorker: a worker that went silent before 75%
+// of its cert's life (stopped or scaled down) raises nothing; when it comes back
+// presenting the old cert past 75%, the next sweep raises the Finding.
+func TestWorkerCertExpiringSkipsSilentWorker(t *testing.T) {
+	c := newCertEnv(t)
+	pub := &recFindings{}
+	c.srv.findings = pub
+	w := c.issue(t, "worker-1")
+	touch := func() {
+		t.Helper()
+		if rec := c.do(http.MethodGet, "/policy", w.cert, "", ""); rec.Code != http.StatusOK {
+			t.Fatalf("/policy = %d %s", rec.Code, rec.Body.String())
+		}
+	}
+	touch()
+	life := w.cert.NotAfter.Sub(w.cert.NotBefore)
+	c.clk.Advance(w.cert.NotBefore.Add(life * 3 / 4).Add(time.Minute).Sub(c.clk.Now()))
+	if n := c.srv.sweepWorkerCertExpiry(); n != 0 || len(pub.byRule(findingWorkerCertExpiring)) != 0 {
+		t.Fatalf("silent worker: swept %d, findings %v", n, pub.byRule(findingWorkerCertExpiring))
+	}
+	touch()
+	if n := c.srv.sweepWorkerCertExpiry(); n != 1 || len(pub.byRule(findingWorkerCertExpiring)) != 1 {
+		t.Fatalf("reconnected worker: swept %d, findings %d, want 1", n, len(pub.byRule(findingWorkerCertExpiring)))
 	}
 }

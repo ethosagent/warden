@@ -53,6 +53,8 @@ type workerState struct {
 	// expiringSerial is the certificate serial a worker_cert_expiring Finding was
 	// published for (WorkerRegistry.expiringCerts), so one cert raises it once.
 	// A renewal changes certSerial, which re-arms the Finding for the next cert.
+	// It is in memory: a control plane restart can re-raise the Finding once for
+	// each worker whose certificate is already expiring.
 	expiringSerial string
 	// seenSerials are the last few certificate serials the worker authenticated
 	// with, oldest first. Renewal's lineage rule asks whether a successor was
@@ -288,14 +290,18 @@ type expiringCert struct {
 }
 
 // expiringCerts returns the cert-authenticated workers whose latest certificate
-// is expiring at now and was not reported yet. keep may drop a worker (a
+// is expiring at now and was not reported yet. A worker not seen within
+// staleAfter is skipped: the registry never prunes, so a stopped or scaled-down
+// worker would otherwise raise a false "renewals are failing" Finding. One that
+// comes back still presenting the old certificate is caught on the next sweep.
+// keep may drop a worker (a
 // revoked certificate needs no warning); it is called without the lock.
 func (r *WorkerRegistry) expiringCerts(now time.Time, keep func(serial string) bool) []expiringCert {
 	r.mu.Lock()
 	var out []expiringCert
 	for id, w := range r.workers {
 		if w.authKind != KindCert || w.certSerial == "" || w.expiringSerial == w.certSerial ||
-			!certExpiring(w.certNotBefore, w.certNotAfter, now) {
+			now.Sub(w.lastSeen) >= staleAfter || !certExpiring(w.certNotBefore, w.certNotAfter, now) {
 			continue
 		}
 		out = append(out, expiringCert{proxyID: id, serial: w.certSerial, notBefore: w.certNotBefore, notAfter: w.certNotAfter})
