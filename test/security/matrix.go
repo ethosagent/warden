@@ -1,10 +1,13 @@
 package security
 
 import (
+	"maps"
 	"net/http"
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/ethosagent/warden/internal/tokensvc"
 )
 
 // Path is the part of the system a case attacks.
@@ -150,6 +153,25 @@ func Run(t *testing.T, s *Stack, category string, cases []Case) {
 	}
 }
 
+// counterReason is the warden_cp_tokens_denied_total label of a refusal whose
+// log or row reason is reason. The label set is the closed tokensvc enum: the
+// handler's own request-shape words (query_parameters_not_allowed,
+// unsupported_grant_type, ...) all count as malformed, an oversized body counts
+// as too_large, and service_unavailable (the handler's word for a service that
+// cannot verify) counts as verifier_misconfigured.
+func counterReason(reason string) string {
+	switch {
+	case tokensvc.KnownReason(tokensvc.Reason(reason)):
+		return reason
+	case reason == "body_too_large":
+		return string(tokensvc.ReasonTooLarge)
+	case reason == "service_unavailable":
+		return string(tokensvc.ReasonVerifierMisconfigured)
+	default:
+		return string(tokensvc.ReasonMalformed)
+	}
+}
+
 // RunCase runs one case against s on t and asserts everything Run does, without
 // the subtest: the harness's own tests use it with a recording TB to prove a
 // wrong expectation or a leak fails.
@@ -227,6 +249,31 @@ func (s *Stack) runCase(t testing.TB, c Case) {
 			} else if len(rows) != 1 || rows[0].Outcome != c.WantResult || rows[0].Reason != c.WantReason {
 				t.Errorf("new token_events rows = %+v, want exactly one with outcome %q reason %q", rows, c.WantResult, c.WantReason)
 			}
+			// warden_cp_tokens_denied_total: a refusal (a denied row, or an
+			// unverified one with no row) raises its reason by exactly one and
+			// nothing else; an issued case raises nothing.
+			wantDenied := map[string]int64{}
+			if c.Unverified || c.WantResult == "denied" {
+				wantDenied[counterReason(c.WantReason)] = 1
+			}
+			gotDenied := map[string]int64{}
+			for r, n := range after.tokenDenied {
+				if d := n - before.tokenDenied[r]; d != 0 {
+					gotDenied[r] = d
+				}
+			}
+			if !maps.Equal(gotDenied, wantDenied) {
+				t.Errorf("warden_cp_tokens_denied_total rose by %v, want %v", gotDenied, wantDenied)
+			}
+			// warden_cp_tokens_issued_total: one issued case raises it by one
+			// (summed over agents), every other case by none.
+			wantIssued := int64(0)
+			if c.WantResult == "issued" {
+				wantIssued = 1
+			}
+			if d := after.tokenIssued - before.tokenIssued; d != wantIssued {
+				t.Errorf("warden_cp_tokens_issued_total rose by %d, want %d", d, wantIssued)
+			}
 		}
 	}
 	if c.WantDeny != "" {
@@ -268,13 +315,18 @@ type snap struct {
 	bundleRejected  float64
 	tokenEvents     []TokenEvent
 	tokenEventCount int
-	deny            []denyEvent
-	denyCount       int
-	audit           []AuditRow
-	auditCount      int
-	logs            string
-	logLen          int
-	blocked         float64
+	// tokenDenied is the CP's warden_cp_tokens_denied_total by reason, read
+	// from the in-process counters (Server.TokenMetrics).
+	tokenDenied map[string]int64
+	// tokenIssued is warden_cp_tokens_issued_total summed over agents.
+	tokenIssued int64
+	deny        []denyEvent
+	denyCount   int
+	audit       []AuditRow
+	auditCount  int
+	logs        string
+	logLen      int
+	blocked     float64
 }
 
 type denyEvent struct{ Reason string }
@@ -305,6 +357,13 @@ func (s *Stack) snapshot(t testing.TB, w *Worker, c Case) snap {
 	if c.Path == PathToken && (c.WantResult != "" || c.WantReason != "" || c.Unverified) {
 		sn.tokenEvents = s.TokenEvents(t)
 		sn.tokenEventCount = len(sn.tokenEvents)
+		sn.tokenDenied = map[string]int64{}
+		for r, n := range s.Server().TokenMetrics().DeniedSnapshot() {
+			sn.tokenDenied[string(r)] = n
+		}
+		for _, n := range s.Server().TokenMetrics().IssuedSnapshot() {
+			sn.tokenIssued += n
+		}
 	}
 	if c.WantDeny != "" && c.Path == PathWorker {
 		sn.blocked = s.Metric(t, w, "warden_blocked_total", map[string]string{"reason": c.WantDeny})

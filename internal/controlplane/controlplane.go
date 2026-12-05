@@ -324,6 +324,9 @@ type Server struct {
 	// tokenEdge is the token endpoint's runtime state (in-flight slots, trusted
 	// proxies, the unauthenticated-failure log limiter); set by Handler.
 	tokenEdge *tokenEdgeState
+	// tokenMetricsSince is when EnableTokens installed the counters the
+	// token-service summary reports.
+	tokenMetricsSince time.Time
 	// workerCA is the live worker CA; nil while disabled or degraded.
 	workerCA atomic.Pointer[workerca.CA]
 	central  analytics.FleetStore
