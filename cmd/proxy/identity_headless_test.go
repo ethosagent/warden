@@ -51,3 +51,31 @@ func TestIdentityHeadlessRefusals(t *testing.T) {
 		t.Error("a refused headless exchange succeeded")
 	}
 }
+
+func TestIdentityForwardHeadlessNeedsClientCredential(t *testing.T) {
+	a := newAgentCmdRig(t)
+	if _, _, err := a.enroll(t); err != nil {
+		t.Fatal(err)
+	}
+	for name, listen := range map[string]string{"loopback": "127.0.0.1:0", "non-loopback": "0.0.0.0:0"} {
+		_, _, err := a.run("identity", "forward", "--headless", "--agent-key-file", a.keyFile,
+			"--listen", listen, "--worker", "127.0.0.1:1")
+		if err == nil || !strings.Contains(err.Error(), "--client-credential-env") {
+			t.Errorf("%s: forward --headless without a client credential = %v, want a refusal naming --client-credential-env", name, err)
+		}
+	}
+	// The environment switch is refused the same way.
+	a.env["WARDEN_IDENTITY_HEADLESS"] = "1"
+	if _, _, err := a.run("identity", "forward", "--agent-key-file", a.keyFile, "--listen", "127.0.0.1:0", "--worker", "127.0.0.1:1"); err == nil {
+		t.Error("WARDEN_IDENTITY_HEADLESS=1 forward started without a client credential")
+	}
+	delete(a.env, "WARDEN_IDENTITY_HEADLESS")
+
+	// With the credential it starts, and a client without it gets 407.
+	a.env["FWD_CRED"] = "per-run-secret-value"
+	f := startForwardOn(t, a.rig, "--headless", "--agent-key-file", a.keyFile, "--client-credential-env", "FWD_CRED")
+	f.waitHealth("valid")
+	if _, head := f.connect(""); !strings.HasPrefix(head, "HTTP/1.1 407") {
+		t.Fatalf("no credential: head %q, want 407", head)
+	}
+}

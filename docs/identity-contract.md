@@ -845,7 +845,8 @@ agent's Warden token with the `client_credentials` grant: the agent key alone, n
 has the service owner as `sub`; see [Headless issuance](token-service.md#headless-issuance-unattended-machines).
 The client renews at about 50% of the token's lifetime with a jittered backoff, serves the held token
 until `exp` and then fails closed (a `503` with the reason, never a request without a token).
-Everything else (the forwarder, tunnels, child environment, `--run-as`, exit codes 3 and 4) is as
+`forward --headless` refuses to start without `--client-credential-env`, on any `--listen` address: it holds a
+service principal's token and no user stands behind it. Everything else (the forwarder, tunnels, child environment, `--run-as`, exit codes 3 and 4) is as
 above.
 
 ### warden identity forward
