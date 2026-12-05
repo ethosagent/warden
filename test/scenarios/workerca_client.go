@@ -64,11 +64,18 @@ func workerCAClient(t *testing.T, h *harness.H) {
 	// Renewal: the harness clock reaches half of the 24h lifetime and the real
 	// Renewer swaps in a certificate for the same worker.
 	cc.StartRenewer()
+	// The advance stops at 14h of fake time (half of 24h plus the 10% jitter):
+	// under load the poll loop outruns the renewer, and an unbounded advance
+	// would trigger a second renewal before the scenario looks.
+	advanced := 0
 	h.Eventually("the renewer to swap in a new certificate at half of the lifetime", func() bool {
 		if cc.Source.Current().Serial() != first.Serial() {
 			return true
 		}
-		h.Clock().Advance(time.Hour)
+		if advanced < 14 {
+			advanced++
+			h.Clock().Advance(time.Hour)
+		}
 		return false
 	})
 	renewed := cc.Source.Current()
