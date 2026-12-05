@@ -402,6 +402,28 @@ func (s *Stack) EventuallyAdvance(desc string, step time.Duration, cond func() b
 	s.tb.Fatalf("security: timed out waiting for %s\nlast log lines:\n%s", desc, tail(s.logs.String(), 2500))
 }
 
+// EventuallyAdvanceUntil is EventuallyAdvance that stops advancing the shared
+// clock once it reaches until, then keeps polling cond (without advancing) to
+// the usual deadline. Use it when over-advancing is itself a failure: the
+// clock steps once per poll, so under CPU load the fake clock outruns a worker
+// whose loops take real time to react, and its certificate expires or renews
+// again before the test looks. The bound is on fake time, so it holds however
+// slow the machine is.
+func (s *Stack) EventuallyAdvanceUntil(desc string, step time.Duration, until time.Time, cond func() bool) {
+	s.tb.Helper()
+	deadline := time.Now().Add(readyDeadline)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		if s.Clock.Now().Before(until) {
+			s.Clock.Advance(step)
+		}
+		<-time.After(5 * time.Millisecond)
+	}
+	s.tb.Fatalf("security: timed out waiting for %s (clock advanced to %s of at most %s)\nlast log lines:\n%s", desc, s.Clock.Now().Format(time.RFC3339), until.Format(time.RFC3339), tail(s.logs.String(), 2500))
+}
+
 // startCP renders the CP config, boots controlplane.Run and waits for OnReady.
 func (s *Stack) startCP() { s.bootCP("") }
 

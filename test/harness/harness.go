@@ -709,7 +709,7 @@ func placeholderOf(name string) string {
 }
 
 // New boots a harness for t: control plane first, then the workers, blocking
-// until every component reports OnReady (a 10s budget each — never a sleep).
+// until every component reports OnReady (readyDeadline each — never a sleep).
 // It fails t on any boot error and registers a cleanup that stops everything,
 // waits for each Run to return, and runs the goroutine-leak check.
 //
@@ -1173,8 +1173,8 @@ func (h *H) ControlPlaneAddr() string { return h.target.ControlPlaneAddr() }
 // scenario body.
 func (h *H) Target() Target { return h.target }
 
-// Eventually polls cond every few milliseconds until it holds or the 10s
-// deadline passes, then fails with desc. Every harness wait goes through here
+// Eventually polls cond every few milliseconds until it holds or readyDeadline
+// passes, then fails with desc. Every harness wait goes through here
 // (or EventuallyWithin) — the package contains no fixed sleeps.
 func (h *H) Eventually(desc string, cond func() bool) {
 	h.EventuallyWithin(readyDeadline, desc, cond)

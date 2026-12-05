@@ -746,9 +746,13 @@ func testMTLS(t *testing.T) {
 		if got := renewed(); got != 0 {
 			t.Fatalf("warden_worker_cert_renewals_total{outcome=ok} = %v before the forced renewal, want 0", got)
 		}
-		// Renewal is due before the certificate's hour is up: advance the shared
-		// clock a minute at a time until the worker has renewed.
-		s.EventuallyAdvance("the worker to renew its certificate", time.Minute, func() bool { return renewed() >= 1 })
+		// Renewal is due at about half of the certificate's hour (30 min, 10%
+		// jitter): advance the shared clock a minute at a time until the worker
+		// has renewed. The advance is capped in fake time: the clock steps once
+		// per poll, so under CPU load an unbounded advance outruns the worker,
+		// which then renews again (the "renewed" certificate is replaced before
+		// the test looks) or sees its old certificate expire (a real 401).
+		s.EventuallyAdvanceUntil("the worker to renew its certificate", time.Minute, s.Clock.Now().Add(40*time.Minute), func() bool { return renewed() >= 1 })
 		after := fingerprint()
 		if after == before {
 			t.Fatal("the worker renewed but its certificate on disk did not change")
@@ -756,7 +760,10 @@ func testMTLS(t *testing.T) {
 
 		// The worker's next requests present the new certificate, never the
 		// old one again, with still no Authorization header.
-		s.EventuallyAdvance("the worker to present the renewed certificate", time.Second, func() bool {
+		// Everything after the renewal shares one fake-time budget well inside the
+		// renewed certificate's half-life, so no second renewal can start.
+		until := s.Clock.Now().Add(15 * time.Minute)
+		s.EventuallyAdvanceUntil("the worker to present the renewed certificate", time.Second, until, func() bool {
 			return slices.ContainsFunc(seen("/control/heartbeat", from), func(r security.ProxiedRequest) bool { return r.ClientCert == after })
 		})
 		switched := false
@@ -778,15 +785,18 @@ func testMTLS(t *testing.T) {
 				t.Errorf("%s %s = %d across the renewal, want the control plane to accept it", r.Method, r.Path, r.Status)
 			}
 		}
+		// /central/ingest only carries events the worker has stored, and its
+		// ticker is real time: nothing is left to ship after the earlier
+		// subtests, so the test generates one request on the renewed identity.
+		fresh := s.MintWardenToken(t, a, "user-2", "eng")
+		s.Eventually("the renewed worker to accept a fresh token", func() bool { return connect(t, s, w, fresh).Status == http.StatusOK })
 		for _, path := range workerRoutes {
-			s.EventuallyAdvance("an accepted "+path+" request with the renewed certificate", time.Second, func() bool {
+			s.EventuallyAdvanceUntil("an accepted "+path+" request with the renewed certificate", time.Second, until, func() bool {
 				return slices.ContainsFunc(seen(path, from), func(r security.ProxiedRequest) bool { return r.ClientCert == after && accepted(r) })
 			})
 		}
 		// The worker still enforces on the renewed identity: a freshly minted
 		// token is accepted, a forged one is not.
-		fresh := s.MintWardenToken(t, a, "user-2", "eng")
-		s.Eventually("the renewed worker to accept a fresh token", func() bool { return connect(t, s, w, fresh).Status == http.StatusOK })
 		if r := connect(t, s, w, s.ForgeWarden(t, a, "user-2", security.FlippedSignature())); r.Status != http.StatusProxyAuthRequired {
 			t.Errorf("a forged token after the renewal = %d, want 407", r.Status)
 		}
