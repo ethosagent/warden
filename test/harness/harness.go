@@ -196,6 +196,9 @@ type H struct {
 	// stay.
 	wantOAuthFake bool
 	oauthFake     *fakes.OAuthProvider
+	// offboardingMode (WithOffboarding) is consent.offboarding.mode ("" omits
+	// the block: mode off).
+	offboardingMode string
 	// userStoreAWS is the AWS account behind consent.store (WithConsent): the
 	// CP-only user credential store the IdP link writes to.
 	userStoreAWS *fakes.FakeAWSSecretsClient

@@ -56,6 +56,9 @@ type ConsentConfig struct {
 	Providers []OAuthProviderConfig
 	// Connect is `consent.connect`: callback URL and pending TTL.
 	Connect ConsentConnect
+	// Offboarding is the IdP refresh job (`consent.offboarding`,
+	// W-P3-OFFB-02); mode off (the default) builds nothing.
+	Offboarding ConsentOffboarding
 }
 
 // ConsentOIDC is the portal's OIDC client registration. Scopes are not
@@ -115,18 +118,20 @@ type rawConsent struct {
 		RefreshLifetime string `yaml:"refreshLifetime"`
 	} `yaml:"idpLink"`
 	// A pointer tells an absent store (no CP-only store) from a configured one.
-	Store     *rawConsentStore   `yaml:"store"`
-	Providers []rawOAuthProvider `yaml:"providers"`
-	Connect   rawConsentConnect  `yaml:"connect"`
+	Store       *rawConsentStore       `yaml:"store"`
+	Providers   []rawOAuthProvider     `yaml:"providers"`
+	Connect     rawConsentConnect      `yaml:"connect"`
+	Offboarding *rawConsentOffboarding `yaml:"offboarding"`
 }
 
 // defaultConsent is the block with every default applied (disabled).
 func defaultConsent() ConsentConfig {
 	return ConsentConfig{
-		OIDC:    ConsentOIDC{ClientID: DefaultConsentClientID},
-		Session: ConsentSession{Idle: DefaultConsentIdle, Absolute: DefaultConsentAbsolute},
-		IdPLink: ConsentIdPLink{Enabled: true, RefreshLifetime: DefaultConsentRefreshLifetime},
-		Connect: ConsentConnect{PendingTTL: DefaultConnectPendingTTL},
+		OIDC:        ConsentOIDC{ClientID: DefaultConsentClientID},
+		Session:     ConsentSession{Idle: DefaultConsentIdle, Absolute: DefaultConsentAbsolute},
+		IdPLink:     ConsentIdPLink{Enabled: true, RefreshLifetime: DefaultConsentRefreshLifetime},
+		Connect:     ConsentConnect{PendingTTL: DefaultConnectPendingTTL},
+		Offboarding: defaultConsentOffboarding(),
 	}
 }
 
@@ -178,6 +183,11 @@ func parseConsent(r *rawConsent) (ConsentConfig, error) {
 		return ConsentConfig{}, err
 	}
 	c.Connect = conn
+	off, err := parseConsentOffboarding(r.Offboarding)
+	if err != nil {
+		return ConsentConfig{}, err
+	}
+	c.Offboarding = off
 	return c, nil
 }
 
@@ -223,6 +233,9 @@ func validateConsent(c ConsentConfig, consoleRedirect string) error {
 	}
 	if c.IdPLink.RefreshLifetime <= 0 {
 		return fmt.Errorf("config: consent.idpLink.refreshLifetime (%s) must be > 0", c.IdPLink.RefreshLifetime)
+	}
+	if err := validateConsentOffboarding(c); err != nil {
+		return err
 	}
 	if err := validateConsentStore(c.Store); err != nil {
 		return err
