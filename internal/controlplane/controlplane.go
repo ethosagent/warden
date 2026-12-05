@@ -907,11 +907,26 @@ func (s *Server) Handler() http.Handler {
 	// worker whose policy version differs from what the CP currently serves,
 	// and (versioned mode) the version its heartbeat ETag maps to.
 	var tracker WorkerTracker = s.registry
+	// The usage view reads the served limit rules and cost block list, and the
+	// cost block computation state (W-P3-PUL-05).
+	dash.SetUsagePolicy(func() config.Policy {
+		w, _, _, _ := s.policy.snapshot()
+		p := policyOfWire(w)
+		p.CostBlockedUsers = w.CostBlockedUsers
+		return p
+	})
+	dash.SetCostBlockStatus(func() dashboard.CostBlockStatus {
+		if s.userCost == nil {
+			return dashboard.CostBlockStatus{}
+		}
+		return dashboard.CostBlockStatus{Enabled: true, Truncated: s.userCost.Truncated(), RecomputeErrors: s.userCost.RecomputeErrors()}
+	})
 	dash.SetBundlesServed(func() bool { return s.policy.bundleHeadSeq() > 0 })
 	dash.SetWorkers(func() []dashboard.WorkerView {
 		cur := s.policy.currentETag()
 		views := tracker.Views()
 		FlagNoGroupPolicy(views, s.scopedEntries())
+		FlagNoUserLimits(views, s.userLimitsServed())
 		FlagNoIdentityChallenge(views, s.challengeServed())
 		FlagNoIdentityRequire(views, s.servedSettings())
 		for i := range views {
@@ -1198,23 +1213,15 @@ func (s *Server) WritePolicy(ctx context.Context, p config.Policy, meta dashboar
 	}
 
 	prev := policyYAMLFromRoot(root)
-	// The per-user rate-limit rollout guard: an edit that carries limit keys
-	// replaces the file's (one without them keeps the file's, so it changes
-	// nothing).
-	if py := policyYAMLOfPolicy(p); py.hasUserLimits() {
-		cur := policyYAMLFromRoot(root)
-		live := policyWire{UserLimits: cur.UserLimits, DefaultUserLimit: cur.DefaultUserLimit, AnonymousLimit: cur.AnonymousLimit}
-		if err := s.userLimitsGuard(ctx, live, policyWireOfPolicy(p)); err != nil {
-			return err
-		}
-	}
 	if err := renderPolicyEdit(root, p); err != nil {
 		return err
 	}
 	next := policyYAMLFromRoot(root)
-	if err := s.costCapGuard(ctx,
-		userLimitCaps(prev.UserLimits, prev.DefaultUserLimit, prev.AnonymousLimit),
-		userLimitCaps(next.UserLimits, next.DefaultUserLimit, next.AnonymousLimit)); err != nil {
+	// An edit without limit keys keeps the file's, so renderPolicyEdit makes
+	// prev and next equal and no guard fires.
+	if err := s.rolloutGuards(ctx,
+		policyWire{UserLimits: prev.UserLimits, DefaultUserLimit: prev.DefaultUserLimit, AnonymousLimit: prev.AnonymousLimit},
+		policyWire{UserLimits: next.UserLimits, DefaultUserLimit: next.DefaultUserLimit, AnonymousLimit: next.AnonymousLimit}); err != nil {
 		return err
 	}
 
@@ -2156,6 +2163,13 @@ func policyOfWire(w policyWire) config.Policy {
 		Allowlist: w.Allowlist, Denylist: w.Denylist,
 		UserLimits: w.UserLimits, DefaultUserLimit: w.DefaultUserLimit, AnonymousLimit: w.AnonymousLimit,
 	}
+}
+
+// userLimitsServed reports whether the served policy carries any per-user
+// limit rule.
+func (s *Server) userLimitsServed() bool {
+	w, _, ok, _ := s.policy.snapshot()
+	return ok && (len(w.UserLimits) > 0 || w.DefaultUserLimit != nil || w.AnonymousLimit != nil)
 }
 
 // hasUserLimits reports whether py carries any of the three per-user limit keys.

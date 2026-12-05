@@ -164,18 +164,6 @@ func (a policyApplier) publishDraft(ctx context.Context, d approvals.Draft, clr 
 		}
 		// The draft doc is the whole canonical doc; the block list is a serve-time
 		// overlay and stays as the head has it.
-		// Workers may have changed since the draft was held: a draft that newly
-		// sets require mode meets the same capability guard as a direct save
-		// (the approver's force=true overrides it).
-		if doc.Settings != nil {
-			if err := a.s.requireGuard(ctx, w.Settings, *doc.Settings); err != nil {
-				return err
-			}
-		}
-		// Likewise a draft that introduces a per-user rate limit.
-		if err := a.s.userLimitsGuard(ctx, *w, docWire(doc)); err != nil {
-			return err
-		}
 		// The same identity.issuer guards as a direct save: a draft held before
 		// consent was enabled, or one that drops the identity block, must not
 		// publish a head the CP would refuse to start on.

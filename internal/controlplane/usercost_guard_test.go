@@ -48,6 +48,7 @@ func wantCostLack(t *testing.T, err error, workers ...string) {
 // rollback over HTTP, the dashboard policy write (versioned and file mode) and
 // the publish funnel an approvals apply goes through.
 func TestCostCapCapabilityGate(t *testing.T) {
+
 	t.Run("rollback", func(t *testing.T) {
 		e := newHistoryEnv(t, historyEnvOpts{oidc: true, audit: true})
 		admin, editor := sessionAs(t, e, "ad1", groupAdmin), sessionAs(t, e, "ed1", groupEditor)
@@ -146,15 +147,15 @@ func TestCostCapCapabilityGate(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		addCap := func(w *policyWire) error { w.UserLimits = []config.UserLimit{engLLM(5)}; return nil }
-		// The clearance covers userLimits (W-P3-PUL-09), so it is for the
-		// doc with the cap added.
-		capped := hd
-		_ = addCap(&capped)
-		clr, err := s.gate.Clear(context.Background(), approvals.Change{Target: approvals.TargetPolicy, Base: 1, BaseDoc: draftDoc(hd), Draft: draftDoc(capped)})
+		// The clearance covers the doc with the rule added: since #293 the
+		// draft doc carries the limit keys, so a clearance for head would not.
+		withCap := hd
+		withCap.UserLimits = []config.UserLimit{engLLM(5)}
+		clr, err := s.gate.Clear(context.Background(), approvals.Change{Target: approvals.TargetPolicy, Base: 1, BaseDoc: draftDoc(hd), Draft: draftDoc(withCap)})
 		if err != nil {
 			t.Fatal(err)
 		}
+		addCap := func(w *policyWire) error { w.UserLimits = []config.UserLimit{engLLM(5)}; return nil }
 		_, _, err = s.publish(context.Background(), clr, testAuthor, addCap, dashboard.WriteMeta{}, SourceApproval)
 		wantCostLack(t, err, "old")
 		if head := mustHead(t, s.versions); head != 1 {
@@ -258,6 +259,48 @@ func TestCostCapCapabilityGate_OfflineImport(t *testing.T) {
 	}
 }
 
+// A forced write that trips both the userlimits/v1 and the usercost/v1 guard
+// names the first in a fixed order (userlimits/v1) on the 409, and its audit row
+// records both capabilities and both lacking lists instead of the last one.
+func TestRolloutGuards_BothForced(t *testing.T) {
+	e := newHistoryEnv(t, historyEnvOpts{oidc: true, audit: true})
+	admin := sessionAs(t, e, "ad1", groupAdmin)
+	createRules(t, e.srv, engLLM(5))                     // v2: a rate limit and a cost cap
+	createRules(t, e.srv)                                // v3: no rules
+	beat(e.srv, "w1", "agent-a", config.CapUserCostV1)   // lacks userlimits/v1
+	beat(e.srv, "w2", "agent-b", config.CapUserLimitsV1) // lacks usercost/v1
+
+	rec := e.send(admin, http.MethodPost, rollbackPath(2), "", ifMatch(3))
+	var body struct {
+		Capability string   `json:"capability"`
+		Workers    []string `json:"workers"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &body)
+	if rec.Code != http.StatusConflict || body.Capability != config.CapUserLimitsV1 || !slices.Equal(body.Workers, []string{"w1"}) {
+		t.Fatalf("unforced = %d %s, want 409 naming userlimits/v1 [w1] first", rec.Code, rec.Body.String())
+	}
+	before := len(e.rec.inputs())
+	if rec := e.send(admin, http.MethodPost, rollbackPath(2)+"?force=true", "", ifMatch(3)); rec.Code != http.StatusOK {
+		t.Fatalf("forced = %d %s, want 200", rec.Code, rec.Body.String())
+	}
+	var forced *adminaudit.Input
+	for _, in := range e.rec.inputs()[before:] {
+		if in.Details[adminaudit.DetailForce] == "true" {
+			in := in
+			forced = &in
+		}
+	}
+	if forced == nil {
+		t.Fatal("no forced audit row")
+	}
+	d := forced.Details
+	if d[adminaudit.DetailCapability] != config.CapUserLimitsV1+","+config.CapUserCostV1 ||
+		d[adminaudit.DetailWorkersLacking] != "w1;w2" ||
+		d[adminaudit.DetailWorkersLacking+adminaudit.DetailCountSuffix] != "1;1" {
+		t.Fatalf("forced audit details = %v, want both capabilities and both lacking lists", d)
+	}
+}
+
 // The per-user cost-cap rollout guard (W-P3-PUL-04): a worker without
 // usercost/v1 fails open on dailyCostUSD, so a write that adds a cost cap is
 // refused while a connected worker lacks the cap, unless an admin forces it.
@@ -335,7 +378,7 @@ func TestUserCostGuard_FileModeForce(t *testing.T) {
 	if !strings.Contains(readFile(t, path), "dailyCostUSD") {
 		t.Fatal("the forced save did not reach the config file")
 	}
-	if !strings.Contains(logs.String(), "user_cost_forced") {
-		t.Errorf("no user_cost_forced log:\n%s", logs.String())
+	if !strings.Contains(logs.String(), "cost_cap_forced") {
+		t.Errorf("no cost_cap_forced log:\n%s", logs.String())
 	}
 }
