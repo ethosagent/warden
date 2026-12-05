@@ -12,6 +12,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/ethosagent/warden/internal/config"
+	"github.com/ethosagent/warden/internal/dashboard"
 )
 
 func testIdentity() *config.IdentitySettings {
@@ -191,5 +192,80 @@ func TestWriteSettingsIdentityAcceptsRequire(t *testing.T) {
 	settings := string(raw["settings"])
 	if !strings.Contains(settings, `"defaultMode":"require"`) || !strings.Contains(settings, `"identity":"require"`) {
 		t.Fatalf("served settings lack require: %s", settings)
+	}
+}
+
+// TestWriteSettingsKeepsSourceZones: a settings write rewrites the identity
+// block from the wire; the source-IP zone keys must survive it, or a strict
+// fence would vanish from the fleet on the next dashboard save (#379).
+func TestWriteSettingsKeepsSourceZones(t *testing.T) {
+	path := writePolicyFile(t, "api.openai.com")
+	srv := New(Config{PolicyPath: path})
+	id := testIdentity()
+	id.SourceMappings = []config.SourceMapping{
+		{CIDR: "10.0.4.0/24", Agent: "ci-runners"},
+		{CIDR: "fd00:4::/32", Agent: "ci-runners"},
+	}
+	id.UnmappedSource = config.UnmappedSourceDeny
+	id.LogSourceIP = true
+	in := config.SettingsWire{Identity: id, Agents: []config.AgentSettings{{ID: "ci-runners"}}}
+	if err := srv.writeSettings(in); err != nil {
+		t.Fatalf("WriteSettings: %v", err)
+	}
+	prov, err := config.NewLocalYAMLProvider(path)
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	p, err := prov.GetPolicy()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(p.Identity, *id) {
+		t.Fatalf("identity not round-tripped:\n got %+v\nwant %+v", p.Identity, *id)
+	}
+	if p.Identity.UnmappedSource != config.UnmappedSourceDeny {
+		t.Error("the deny fence did not survive the write")
+	}
+}
+
+func TestZoneFenceServed(t *testing.T) {
+	if zoneFenceServed(nil) || zoneFenceServed(&config.SettingsWire{Identity: &config.IdentitySettings{UnmappedSource: "deny"}}) {
+		t.Error("a fence with no mappings counts as served")
+	}
+	if !zoneFenceServed(&config.SettingsWire{Identity: &config.IdentitySettings{
+		UnmappedSource: "deny", SourceMappings: []config.SourceMapping{{CIDR: "10.0.0.0/8", Agent: "a"}}}}) {
+		t.Error("a served fence was not detected")
+	}
+}
+
+// TestFleetFlagsWorkersWithoutSourceZones: while a strict fence is served, an
+// online worker lacking identity/source-zones-v1 is flagged; one that has it,
+// an offline one, or any worker with no fence served is not.
+func TestFleetFlagsWorkersWithoutSourceZones(t *testing.T) {
+	served := &config.SettingsWire{Identity: &config.IdentitySettings{
+		UnmappedSource: config.UnmappedSourceDeny,
+		SourceMappings: []config.SourceMapping{{CIDR: "10.0.0.0/8", Agent: "a"}},
+	}}
+	views := []dashboard.WorkerView{
+		{ProxyID: "old", Online: true},
+		{ProxyID: "new", Online: true, Caps: []string{config.CapSourceZonesV1}},
+		{ProxyID: "stale"},
+	}
+	FlagNoSourceZones(views, served)
+	got := map[string]bool{}
+	for _, v := range views {
+		got[v.ProxyID] = v.NoSourceZones
+	}
+	if !got["old"] || got["new"] || got["stale"] {
+		t.Errorf("flags = %v, want only old", got)
+	}
+	for _, none := range []*config.SettingsWire{nil, {}, {Identity: &config.IdentitySettings{
+		SourceMappings: []config.SourceMapping{{CIDR: "10.0.0.0/8", Agent: "a"}}}}} {
+		FlagNoSourceZones(views, none)
+		for _, v := range views {
+			if v.NoSourceZones {
+				t.Errorf("%s flagged with no strict fence served", v.ProxyID)
+			}
+		}
 	}
 }

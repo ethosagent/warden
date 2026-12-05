@@ -56,11 +56,11 @@ func (p *Proxy) trackSession(ci connIdentity) bool {
 // the policy check, any dial and the 200. One atomic load when the agent is
 // enabled. It records the deny through the shared chokepoint and answers a JSON
 // 403.
-func (p *Proxy) connectAgentDisabled(w io.Writer, domain string, port int) bool {
+func (p *Proxy) connectAgentDisabled(w io.Writer, ci connIdentity, domain string, port int) bool {
 	if !p.agentDisabled.Load() {
 		return false
 	}
-	p.emitDenyEvent(connIdentity{}, analytics.Event{
+	p.emitDenyEvent(ci, analytics.Event{
 		Timestamp: time.Now(),
 		Domain:    domain,
 		Port:      port,
@@ -78,7 +78,7 @@ func (p *Proxy) connectAgentDisabled(w io.Writer, domain string, port int) bool 
 // read live, so an open keep-alive or h2 connection is refused on its next
 // request.
 func (p *Proxy) agentStage(s *requestScope) (endSession bool) {
-	if !p.agentDisabled.Load() {
+	if !p.agentDisabled.Load() && !p.zoneOfConnDisabled(s.ci) {
 		return false
 	}
 	p.emitDeny(s, denyreason.AgentDisabled, denyExtra{LatencyMs: s.latencyMs()})
@@ -121,4 +121,10 @@ func (p *Proxy) refusedAtCreate(sess *session, ci connIdentity, domain string, p
 		Reason:    string(denyreason.AgentDisabled),
 	})
 	return true
+}
+
+// zoneOfConnDisabled reports whether the connection's source zone maps to an
+// agent the registry has disabled (#379).
+func (p *Proxy) zoneOfConnDisabled(ci connIdentity) bool {
+	return ci.zone != nil && ci.zone.agent != "" && p.zoneAgentDisabled(ci.zone.agent)
 }

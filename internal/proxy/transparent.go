@@ -43,6 +43,11 @@ const (
 func (p *Proxy) handleTransparentTLS(conn net.Conn) {
 	p.reach(PathTransparentTLS)
 	defer func() { _ = conn.Close() }()
+	// Source-IP zone (#379), resolved at accept like the CONNECT listener.
+	zci, admitted := p.admitSource(conn, "tcp", transparentHTTPSPort)
+	if !admitted {
+		return
+	}
 	br := bufio.NewReader(conn)
 
 	// Slowloris floor, mirroring the CONNECT preamble: the whole ClientHello
@@ -55,16 +60,16 @@ func (p *Proxy) handleTransparentTLS(conn net.Conn) {
 	if err != nil {
 		switch {
 		case errors.Is(err, errH2PriorKnowledge):
-			p.storeDeny(connIdentity{}, "", transparentHTTPSPort, "tcp", denyreason.TransparentH2PriorKnowledge, "")
+			p.storeDeny(zci, "", transparentHTTPSPort, "tcp", denyreason.TransparentH2PriorKnowledge, "")
 		case errors.Is(err, errHelloTruncated):
 			// Client gone / stalled mid-hello: nothing was gated, drop silently
 			// (CONNECT-floor parity).
 		case errors.Is(err, errNotTLSRecord):
-			p.storeDeny(connIdentity{}, "", transparentHTTPSPort, "tcp", denyreason.TransparentBadClientHello, "not_tls")
+			p.storeDeny(zci, "", transparentHTTPSPort, "tcp", denyreason.TransparentBadClientHello, "not_tls")
 		case errors.Is(err, errHelloTooLarge):
-			p.storeDeny(connIdentity{}, "", transparentHTTPSPort, "tcp", denyreason.TransparentBadClientHello, "hello_too_large")
+			p.storeDeny(zci, "", transparentHTTPSPort, "tcp", denyreason.TransparentBadClientHello, "hello_too_large")
 		default:
-			p.storeDeny(connIdentity{}, "", transparentHTTPSPort, "tcp", denyreason.TransparentBadClientHello, "malformed")
+			p.storeDeny(zci, "", transparentHTTPSPort, "tcp", denyreason.TransparentBadClientHello, "malformed")
 		}
 		return
 	}
@@ -74,7 +79,7 @@ func (p *Proxy) handleTransparentTLS(conn net.Conn) {
 	if domain == "" {
 		// A readable hello that names no server — the ECH case included: the
 		// real SNI is encrypted, so the destination is unknown. Refuse.
-		p.storeDeny(connIdentity{}, "", transparentHTTPSPort, "tcp", denyreason.TransparentNoSNI, "")
+		p.storeDeny(zci, "", transparentHTTPSPort, "tcp", denyreason.TransparentNoSNI, "")
 		return
 	}
 
@@ -85,7 +90,7 @@ func (p *Proxy) handleTransparentTLS(conn net.Conn) {
 	// bytes the client picked.
 	domain, ok := validateSNI(sni)
 	if !ok {
-		p.storeDeny(connIdentity{}, safeSNI(sni), transparentHTTPSPort, "tcp", denyreason.TransparentBadClientHello, "bad_sni")
+		p.storeDeny(zci, safeSNI(sni), transparentHTTPSPort, "tcp", denyreason.TransparentBadClientHello, "bad_sni")
 		return
 	}
 
@@ -97,7 +102,7 @@ func (p *Proxy) handleTransparentTLS(conn net.Conn) {
 	if p.agentDisabled.Load() {
 		// A disabled agent refuses the connection before any handshake; there is
 		// no CONNECT to answer, so the audited close is the whole refusal.
-		p.emitDenyEvent(connIdentity{}, analytics.Event{
+		p.emitDenyEvent(zci, analytics.Event{
 			Timestamp: time.Now(),
 			Domain:    domain,
 			Port:      transparentHTTPSPort,
@@ -108,7 +113,7 @@ func (p *Proxy) handleTransparentTLS(conn net.Conn) {
 	}
 	g := p.admit(policy.RequestContext{Domain: domain, Port: transparentHTTPSPort, Scheme: policy.SchemeHTTPS})
 	if g.deny {
-		p.emitDenyEvent(connIdentity{}, analytics.Event{
+		p.emitDenyEvent(zci, analytics.Event{
 			Timestamp: time.Now(),
 			Domain:    domain,
 			Port:      transparentHTTPSPort,
@@ -123,7 +128,7 @@ func (p *Proxy) handleTransparentTLS(conn net.Conn) {
 	// in br, then the conn itself — into the same post-ClientHello path forward
 	// mode uses.
 	replay := io.MultiReader(bytes.NewReader(helloWire), br, conn)
-	p.terminateAndDispatch(conn, replay, domain, transparentHTTPSPort, g.defers, connIdentity{})
+	p.terminateAndDispatch(conn, replay, domain, transparentHTTPSPort, g.defers, zci)
 }
 
 // handleTransparentHTTP serves one connection on the transparent :80 listener:
@@ -134,6 +139,10 @@ func (p *Proxy) handleTransparentTLS(conn net.Conn) {
 // later stage (swap, scan, MCP, judge, analytics) is the ONE pipeline.
 func (p *Proxy) handleTransparentHTTP(conn net.Conn) {
 	defer func() { _ = conn.Close() }()
+	zci, ok := p.admitSource(conn, "http", transparentHTTPPort)
+	if !ok {
+		return
+	}
 
 	if !p.setPreambleDeadline(conn) {
 		return
@@ -147,7 +156,7 @@ func (p *Proxy) handleTransparentHTTP(conn net.Conn) {
 	req, err := http.ReadRequest(br)
 	if err != nil {
 		if bc.exceeded {
-			p.rejectPlainHTTP(conn, br, connectHeadersTooLargeResponse, "header_block_too_large")
+			p.rejectPlainHTTP(conn, br, zci, connectHeadersTooLargeResponse, "header_block_too_large")
 			return
 		}
 		if isConnDrop(err) {
@@ -155,7 +164,7 @@ func (p *Proxy) handleTransparentHTTP(conn net.Conn) {
 			// gated, drop silently (CONNECT-floor parity).
 			return
 		}
-		p.rejectPlainHTTP(conn, br, plainHTTPBadRequestResponse, "unparseable")
+		p.rejectPlainHTTP(conn, br, zci, plainHTTPBadRequestResponse, "unparseable")
 		return
 	}
 	// The request parsed — lift the deadline so it cannot cut off the upstream
@@ -176,13 +185,13 @@ func (p *Proxy) handleTransparentHTTP(conn net.Conn) {
 		// request cannot be gated. (A full URL-form target sets req.URL.Host,
 		// which net/http mirrors into req.Host; an empty one is absolute-form
 		// garbage or a bare HTTP/1.0 request.)
-		p.rejectPlainHTTP(conn, br, plainHTTPBadRequestResponse, "no_host")
+		p.rejectPlainHTTP(conn, br, zci, plainHTTPBadRequestResponse, "no_host")
 		return
 	}
 
 	g := p.admit(policy.RequestContext{Domain: host, Port: transparentHTTPPort, Scheme: policy.SchemeHTTP})
 	if g.deny {
-		p.emitDenyEvent(connIdentity{}, analytics.Event{
+		p.emitDenyEvent(zci, analytics.Event{
 			Timestamp: time.Now(),
 			Domain:    host,
 			Port:      transparentHTTPPort,
@@ -194,15 +203,15 @@ func (p *Proxy) handleTransparentHTTP(conn net.Conn) {
 	}
 
 	// Admitted: the SAME h1 pipeline a CONNECT tunnel runs, over http.
-	p.handleHTTP(conn, br, host, transparentHTTPPort, g.defers, policy.SchemeHTTP, req, connIdentity{})
+	p.handleHTTP(conn, br, host, transparentHTTPPort, g.defers, policy.SchemeHTTP, req, zci)
 }
 
 // rejectPlainHTTP is the plain-HTTP floor's bounded rejection: ONE deny with a
 // declared reason, the error response, then the lingering close (drain + drop)
 // the CONNECT floor uses — the client is often still mid-send when the limit
 // trips, and closing unread would reset before it can read the response.
-func (p *Proxy) rejectPlainHTTP(conn net.Conn, br *bufio.Reader, resp, detail string) {
-	p.storeDeny(connIdentity{}, "", transparentHTTPPort, "http", denyreason.MalformedRequest, detail)
+func (p *Proxy) rejectPlainHTTP(conn net.Conn, br *bufio.Reader, zci connIdentity, resp, detail string) {
+	p.storeDeny(zci, "", transparentHTTPPort, "http", denyreason.MalformedRequest, detail)
 	_, _ = fmt.Fprint(conn, resp)
 	_, _ = io.Copy(io.Discard, br)
 }

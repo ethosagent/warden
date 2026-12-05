@@ -32,6 +32,13 @@ var All = slices.Concat(
 		{Name: "fleet_agent_id", Opts: []harness.Option{harness.Fleet(1)}, Run: fleetAgentID},
 		{Name: "user_usage_api", Opts: []harness.Option{harness.Fleet(1)}, Run: userUsageAPI},
 
+		// Source-IP zones (#379): attribution by the socket's peer address
+		// (longest prefix, forged forwarding headers ignored) and the strict
+		// fence that refuses unmapped sources at accept. In-process only: a
+		// second loopback source address is a property of the harness's dialer.
+		{Name: "source_zone_attribution", Opts: sourceZoneAttributionOpts(), Run: sourceZoneAttribution},
+		{Name: "source_zone_strict_deny", Opts: sourceZoneStrictOpts(), Run: sourceZoneStrictDeny},
+
 		// Fail closed: the control plane is down when the worker boots.
 		{Name: "fail_closed_at_boot", Opts: []harness.Option{harness.Fleet(1), harness.ControlPlaneDownAtBoot()}, Run: failClosedAtBoot},
 
