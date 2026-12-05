@@ -74,6 +74,7 @@
           "request_trailers_unsupported",
           "secret_echo",
           "secret_echo_unscannable",
+          "source_unmapped",
           "ssrf_blocked",
           "ssrf_denied_hostname",
           "time_window",
@@ -85,7 +86,6 @@
           "unspecified",
           "unsupported_protocol",
           "user_blocked",
-          "source_unmapped",
           "user_cost_limited",
           "user_cost_unmeasurable",
           "user_rate_limited"

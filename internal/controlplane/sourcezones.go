@@ -4,6 +4,7 @@ import (
 	"slices"
 
 	"github.com/ethosagent/warden/internal/config"
+	"github.com/ethosagent/warden/internal/dashboard"
 )
 
 // zoneFenceServed reports whether the served settings carry a strict
@@ -35,4 +36,15 @@ func (s *Server) noteSourceZones(proxyID string, caps []string) {
 		return
 	}
 	s.cfg.Logger.Warn("worker_lacks_source_zones", "proxy_id", proxyID)
+}
+
+// FlagNoSourceZones sets NoSourceZones on every online view whose caps lack
+// identity/source-zones-v1 while a strict source-IP fence is served. Such a
+// worker ignores the fence and admits unmapped sources.
+func FlagNoSourceZones(views []dashboard.WorkerView, served *config.SettingsWire) {
+	fence := zoneFenceServed(served)
+	for i := range views {
+		v := &views[i]
+		v.NoSourceZones = fence && v.Online && !slices.Contains(v.Caps, config.CapSourceZonesV1)
+	}
 }
