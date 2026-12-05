@@ -619,6 +619,8 @@ Event fields (on `/dashboard/api/traffic` and in the fleet view):
 | `identity_token_type` | Status `valid` and the verifier says which kind: `warden` or `idp` |
 | `agent_id` | Every event when the worker has a resolved agent id: the agent that made the request (the token's `act.sub` for a valid Warden token, else the worker's agent) |
 | `limit_rule` | The per-user limit rule that applied; empty until per-user limits are enabled |
+| `user_token_provider` | The per-user OAuth provider involved in the request (swapped, or required by a JIT deny): the registered provider id, never a token or scope (not the LLM cost `provider`) |
+| `user_token_retried` | The request was replayed once after an upstream 401 with a refreshed per-user token |
 
 The unverified `sub` or `email` of an expired or invalid token is never stored.
 
