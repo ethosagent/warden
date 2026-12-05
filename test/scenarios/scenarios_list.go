@@ -118,6 +118,10 @@ var All = slices.Concat(
 		// not matching the signed-in user's email is refused, revoked at the
 		// provider and stored nowhere, without touching a working grant.
 		{Name: "connect_account", Opts: connectAccountOpts(), Run: connectAccount},
+		// Blocked-user refusals (W-P3-OFFB-06): a blocked sub's portal session,
+		// connect callback and fresh portal login are all refused, write
+		// nothing, and the login leaves its audit row.
+		{Name: "blocked_user_refusals", Opts: blockedUserRefusalsOpts(), Run: blockedUserRefusals},
 
 		// Break-glass login (W-P1-OPS1-08): a real argon2id login opens a Secure
 		// admin session with a signed row, an ERROR line and a Finding per
