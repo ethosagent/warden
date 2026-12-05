@@ -154,7 +154,8 @@ func (t agentTarget) Classify(ctx context.Context, ref string, raw json.RawMessa
 	// Headless issuance lets the machine mint tokens with no human present, and
 	// a new service owner moves its accountability: both widen.
 	if doc.HeadlessEnabled && (!cur.HeadlessEnabled || doc.ServiceOwner != cur.ServiceOwner) {
-		reasons = append(reasons, approvals.Reason{Code: approvals.CodeAgentHeadlessEnabled, Path: path("headless"), Detail: "headless issuance enabled or its service owner changed"})
+		reasons = append(reasons, approvals.Reason{Code: approvals.CodeAgentHeadlessEnabled, Path: path("headless"),
+			Detail: fmt.Sprintf("headless issuance enabled or its service owner changed; the machine carries all %d allowed group(s)", len(doc.AllowedGroups))})
 	}
 	return approvals.TargetClassification(reasons), nil
 }

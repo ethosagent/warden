@@ -154,3 +154,17 @@ func TestHeadlessKillSwitchesAreIndependent(t *testing.T) {
 		t.Fatalf("unblocking the owner did not restore issuance: %v", err)
 	}
 }
+
+// A human subject that starts with svc: is refused on the exchange path, so
+// it can never share a service principal's block entry.
+func TestExchangeRefusesServiceNamespaceSubject(t *testing.T) {
+	e := newSvcEnv(t)
+	c := e.claims()
+	c.Sub = svcOwner
+	e.verifier.Set(subjectToken, c, identity.StatusValid, "")
+	got, err := e.svc.Exchange(context.Background(), e.req())
+	wantErr(t, err, tokensvc.CodeInvalidGrant, tokensvc.ReasonSubjectInvalid)
+	if got != nil {
+		t.Fatal("token released for a svc: subject")
+	}
+}

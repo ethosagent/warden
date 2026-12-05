@@ -361,3 +361,19 @@ func TestAgents_Held(t *testing.T) {
 		t.Errorf("gate refusal = %d %s", rec.Code, rec.Body)
 	}
 }
+
+// TestAgents_UIShapedPutKeepsHeadless: the console form sends headlessEnabled
+// and serviceOwner with every save (an edit replaces them), and the handler
+// hands them to the registry untouched, so a display-name edit keeps an
+// unattended agent headless.
+func TestAgents_UIShapedPutKeepsHeadless(t *testing.T) {
+	f := &fakeAgents{}
+	h := agentsHandler(f, "oidc")
+	body := `{"id":"batch-1","displayName":"Renamed","keys":[{"kty":"OKP"}],"allowedGroups":["batch"],"allowedScopes":[],"headlessEnabled":true,"serviceOwner":"svc:team-a"}`
+	if rec := agentsDo(h, http.MethodPut, "/dashboard/api/agents/batch-1", body, "If-Match", `"r3"`); rec.Code != http.StatusOK {
+		t.Fatalf("PUT = %d %s", rec.Code, rec.Body)
+	}
+	if len(f.updated) != 1 || !f.updated[0].HeadlessEnabled || f.updated[0].ServiceOwner != "svc:team-a" {
+		t.Fatalf("registry got %+v, want headless on with owner svc:team-a", f.updated)
+	}
+}

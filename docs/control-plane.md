@@ -2271,7 +2271,7 @@ Admins manage the registry under `/dashboard/api/agents`; viewers and editors ma
 | `GET /dashboard/api/agents` | viewer | 200 `{"agents":[...]}`, every agent (disabled included) ordered by id. |
 | `POST /dashboard/api/agents` | admin | 201 with `Location` and `ETag: "r1"`; the body is the agent. |
 | `GET /dashboard/api/agents/{id}` | viewer | 200 with `ETag: "r<revision>"`, or 404. |
-| `PUT /dashboard/api/agents/{id}` | admin | 200 with the new `ETag`. Replaces `displayName`, `keys`, `allowedGroups`, `allowedScopes`; the status and the owner are kept. |
+| `PUT /dashboard/api/agents/{id}` | admin | 200 with the new `ETag`. Replaces `displayName`, `keys`, `allowedGroups`, `allowedScopes`, `headlessEnabled` and `serviceOwner` (an edit that omits the last two switches headless issuance off); the status and the owner are kept. |
 | `POST /dashboard/api/agents/{id}/disable` and `/enable` | admin | 200 with the new `ETag`. Enabling an agent with no allowed groups is 400. |
 
 A create or edit body is one JSON object (unknown fields, including `ownerSub` and `status`, are
@@ -2282,6 +2282,12 @@ A create or edit body is one JSON object (unknown fields, including `ownerSub` a
  "keys":[{"kty":"OKP","crv":"Ed25519","x":"<32-byte base64url>"}],
  "allowedGroups":["warden-agents"],"allowedScopes":["read"]}
 ```
+
+For an unattended machine add `"headlessEnabled":true,"serviceOwner":"svc:team-payments"`
+(see [headless issuance](token-service.md#headless-issuance-unattended-machines)). The service
+owner must match `^svc:[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$` and is required when headless is on;
+the machine receives **all** of the agent's `allowedGroups`. Both fields are replaced by every
+`PUT`, so a client that edits an agent must send them back; the console form does.
 
 `keys` holds 1 or 2 public JWKs (two during a rotation): `OKP`/`Ed25519` or `EC`/`P-256`; a private
 member (`d`, `p`, ...) or a member that makes a verifier fetch something (`jku`, `x5u`, `x5c`) is
@@ -2296,7 +2302,7 @@ The agent view, the same in every response:
 {"id":"claude-code","displayName":"Claude Code","ownerIss":"https://idp.example","ownerSub":"u1",
  "ownerEmail":"ada@example.com",
  "keys":[{"kid":"<jkt>","alg":"EdDSA","jkt":"<jkt>","jwk":{"kty":"OKP","crv":"Ed25519","x":"...","kid":"<jkt>","alg":"EdDSA","use":"sig"}}],
- "allowedGroups":["warden-agents"],"allowedScopes":[],"status":"active","revision":1,
+ "allowedGroups":["warden-agents"],"allowedScopes":[],"headlessEnabled":false,"status":"active","revision":1,
  "createdAt":"2026-01-01T00:00:00Z","createdBy":"oidc:u1","updatedAt":"2026-01-01T00:00:00Z","updatedBy":"oidc:u1"}
 ```
 
@@ -2327,7 +2333,7 @@ write is `403 role_required`. With admin audit on, each successful write is one 
 `agent:<id>`). A refused or failed write is a row too (`denied`, `rejected` or `error`). The row
 details name what changed, never key material, and use these keys only: `op` (`create`,
 `update`, `disable` or `enable`), `changed` (an update's edited fields: `displayName`, `keys`,
-`allowedGroups`, `allowedScopes`, `status`), `kidsAdded` and `kidsRemoved` (key ids), `jktsAdded`
+`allowedGroups`, `allowedScopes`, `status`, `headlessEnabled`, `serviceOwner`), `headless` (`enabled` or `disabled`, when a write switched headless issuance), `kidsAdded` and `kidsRemoved` (key ids), `jktsAdded`
 and `jktsRemoved` (full RFC 7638 thumbprints, so swapping key material under one kid is visible),
 `groupsAdded` and `groupsRemoved`, `statusFrom` (only when there was a previous row) and `statusTo`.
 A list holds its elements sorted by raw value, each percent-encoded (every byte outside
@@ -3701,7 +3707,10 @@ route-level reference.
   bearer. The revokes are audited (`token_sessions.revoke` with target_ref `sid:<sid>`,
   `token_sessions.revoke_all` with target_ref `filter:agent=<id>` (or `filter` without an agent) and
   details `has_sub` and `has_iss`; like the block list, a subject or issuer is never recorded,
-  not even hashed).
+  not even hashed). Revoking a headless session (`idp_iss` `urn:warden:service-principal` or a
+  `sub` starting `svc:`) works on the session id only: a headless machine has no upstream proof,
+  so its next issuance starts a new session at once. The revoke-all answer then carries a `hint`;
+  to cut a machine block the service owner on the block list or disable the agent.
   A revoke sets `revoked_at` and keeps the row. The service reads the session table on every
   exchange, so the **next exchange takes effect at once**: one whose subject token was issued at
   or before `revoked_at` gets 400 `invalid_grant`/`session_revoked`, and the user must sign in
