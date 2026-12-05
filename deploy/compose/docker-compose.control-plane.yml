@@ -27,6 +27,17 @@
 # state volume before the control plane and the workers start. Dashboard writes use
 # the control plane's own admin token (WARDEN_CP_ADMIN_TOKEN).
 #
+# Signed policy bundles (docs/control-plane.md "Signed policy bundles"): this recipe
+# is signed by default. The control plane runs --policy-store=versioned with
+# keys.enabled (configs/config.control-plane.yaml) and no --bundles flag, so it
+# resolves to `require`: it signs what it serves on GET /policy and answers a
+# request without the bundle Accept header 406. The one-shot cp-pins service waits
+# for the control plane's first start (which creates the keys), exports the PUBLIC
+# bundle JWKS (never private material) into the cp-pins volume, and each worker
+# starts only after it, pinning that file (controlPlane.bundleKeysFile in
+# configs/config.worker.yaml), so it applies only bundles that verify. Rotating the
+# bundle key later is the staged flow of docs/runbooks/key-rotation.md.
+#
 # DEVELOPMENT ONLY: the worker CA's intermediate key is a plain file in cp-ca
 # (workerCA.keySource: file) and the root key is deleted after `ca init`. In
 # production keep the intermediate in the key manager (keySource: keys) and the
@@ -130,6 +141,9 @@ services:
       - "--ca-cert=/etc/warden/certs/proxy-ca.crt"   # mint the CP server cert from the proxy CA
       - "--ca-key=/etc/warden/certs/proxy-ca.key"
       - "--tls-host=control-plane,localhost,127.0.0.1"
+      # Versioned store + keys.enabled (config above) = signed bundles; --bundles is
+      # left unset on purpose so it resolves to `require` (and logs `bundles mode=require`).
+      - "--policy-store=versioned"
       # Scheduled backups: uncomment to enable (needs --state-dir; see the volume above).
       # - "--backup-dir=/backups"
       # - "--backup-interval=24h"      # default 24h, minimum 1h
@@ -143,6 +157,43 @@ services:
       retries: 12
       start_period: 10s
 
+  # One-shot, as the image's warden user: waits for the control plane's first start
+  # (which creates the bundle signing key), then exports the PUBLIC bundle JWKS
+  # (active + next, never private material) into the cp-pins volume, which every
+  # worker mounts read-only and pins. The volume is mounted at /data, which the
+  # image owns as warden, so a fresh volume inherits that ownership. No network.
+  cp-pins:
+    build: *warden-build
+    image: ${WARDEN_IMAGE:-warden-control-plane:local}
+    restart: "no"
+    network_mode: none
+    depends_on:
+      control-plane:
+        condition: service_started
+    volumes:
+      - ../../configs/config.control-plane.yaml:/etc/warden/config.yaml:ro
+      - cp-data:/state          # the control plane's state dir; the export only reads public metadata
+      - cp-pins:/data           # warden-owned in the image, so the fresh volume is writable
+    entrypoint:
+      - sh
+      - -c
+      - |
+        set -e
+        err=
+        for i in $$(seq 1 60); do
+          if err=$$(warden control-plane keys export --purpose bundle --state-dir /state \
+               --config /etc/warden/config.yaml 2>&1 >/data/bundle-keys.json.tmp); then
+            chmod 0644 /data/bundle-keys.json.tmp
+            mv /data/bundle-keys.json.tmp /data/bundle-keys.json
+            echo "pinned bundle keys:"
+            cat /data/bundle-keys.json
+            exit 0
+          fi
+          sleep 1
+        done
+        echo "the control plane never created its bundle keys; last error: $$err" >&2
+        exit 1
+
   worker-1:
     build: *warden-build
     image: ${WARDEN_IMAGE:-warden-control-plane:local}
@@ -150,6 +201,8 @@ services:
       control-plane:
         condition: service_healthy
       cp-bootstrap:
+        condition: service_completed_successfully
+      cp-pins:
         condition: service_completed_successfully
     # Identity verification (docs/control-plane.md): a worker with an identity: block
     # must reach the OIDC issuer, over `egress` (public issuer) or `cp-net`
@@ -171,6 +224,8 @@ services:
       - ../../configs/config.worker.yaml:/etc/warden/config.yaml:ro
       - ./certs:/etc/warden/certs:ro
       - worker1-data:/data
+      # The control plane's public bundle keys, exported by cp-pins (controlPlane.bundleKeysFile).
+      - cp-pins:/etc/warden/pins:ro
     command:
       - run
       - "--config=/etc/warden/config.yaml"
@@ -188,6 +243,8 @@ services:
       control-plane:
         condition: service_healthy
       cp-bootstrap:
+        condition: service_completed_successfully
+      cp-pins:
         condition: service_completed_successfully
     # Identity verification (docs/control-plane.md): a worker with an identity: block
     # must reach the OIDC issuer, over `egress` (public issuer) or `cp-net`
@@ -207,6 +264,8 @@ services:
       - ../../configs/config.worker.yaml:/etc/warden/config.yaml:ro
       - ./certs:/etc/warden/certs:ro
       - worker2-data:/data
+      # The control plane's public bundle keys, exported by cp-pins (controlPlane.bundleKeysFile).
+      - cp-pins:/etc/warden/pins:ro
     command:
       - run
       - "--config=/etc/warden/config.yaml"
@@ -257,6 +316,7 @@ networks:
 
 volumes:
   cp-data:
+  cp-pins:
   cp-ca:
   cp-backups:
   worker1-data:

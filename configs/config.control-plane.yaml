@@ -16,6 +16,16 @@ logging:
   level: info
   format: json
 
+# Signed policy bundles: keys.enabled creates the bundle signing key on first start;
+# the compose recipe's cp-pins service exports its PUBLIC half and every worker pins
+# it (controlPlane.bundleKeysFile in config.worker.yaml). The bundle key never rotates
+# on a schedule: workers pin it, so a rotation is the staged rollout in
+# docs/runbooks/key-rotation.md. Needs --policy-store=versioned and --state-dir.
+keys:
+  enabled: true
+  bundle:
+    rotationInterval: 0     # must be 0: bundle keys rotate only by hand
+
 # Identity verification (OFF when this block is absent: no token is read or
 # verified and behavior is byte-identical to before). Attribute mode verifies a
 # user token and records who made the request; it never blocks. The block holds
