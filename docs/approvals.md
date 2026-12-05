@@ -178,7 +178,7 @@ results carry no `version`.
 
 - **Reason codes.** `blocklist.removed` (that user is unblocked); `agent.created`,
   `agent.enabled`, `agent.key_added` (a key the agent did not have, added or replaced),
-  `agent.group_added` and `agent.scope_added`. Policy drafts use `allow.added`,
+  `agent.group_added`, `agent.scope_added` and `agent.headless_enabled` (headless issuance switched on, or its service owner changed; the machine carries all of the agent's allowed groups). Policy drafts use `allow.added`,
   `allow.scope_widened`, `allow.rate_relaxed`, `allow.time_relaxed`,
   `allow.constraint_widened`, `allow.removed_to_judge`, `deny.removed`,
   `user_limits.changed` and `settings.changed`.

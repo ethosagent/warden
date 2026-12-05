@@ -39,9 +39,19 @@ CREATE TABLE agent_keys (
 CREATE UNIQUE INDEX idx_agent_keys_kid ON agent_keys (agent_id, kid);
 `
 
+// MigrationID0002 adds the headless issuance columns.
+const MigrationID0002 = "agents/0002"
+
+// migration0002 adds headless issuance (#377): the per-agent switch (default
+// 0, so every existing agent stays off) and the service owner principal.
+const migration0002 = `
+ALTER TABLE agents ADD COLUMN headless_enabled INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE agents ADD COLUMN service_owner TEXT NOT NULL DEFAULT '';
+`
+
 // Migrations returns the cpstate migrations the registry needs. The control
 // plane registers them in StateMigrations so every opener of warden-cp.db
 // (the server, the harness, the offline CLIs) passes the downgrade guard.
 func Migrations() []cpstate.Migration {
-	return []cpstate.Migration{{ID: MigrationID, SQL: migration0001}}
+	return []cpstate.Migration{{ID: MigrationID, SQL: migration0001}, {ID: MigrationID0002, SQL: migration0002}}
 }

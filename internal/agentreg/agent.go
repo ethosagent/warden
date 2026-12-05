@@ -39,6 +39,12 @@ const (
 // Valid reports whether s is one of the two statuses.
 func (s Status) Valid() bool { return s == StatusActive || s == StatusDisabled }
 
+// ServiceSubPrefix starts every service principal subject. IdP subjects
+// cannot be told to start with it by an admin, and validation refuses any
+// ServiceOwner without it, so a headless token's sub never collides with a
+// human's.
+const ServiceSubPrefix = "svc:"
+
 // Key is one public key an agent authenticates with.
 type Key struct {
 	// KID is the key id the agent puts in its JWT header; unique within the
@@ -85,7 +91,17 @@ type Agent struct {
 	AllowedGroups []string `json:"allowed_groups,omitempty"`
 	// AllowedScopes are the scopes a delegation to this agent may carry.
 	AllowedScopes []string `json:"allowed_scopes,omitempty"`
-	Status        Status   `json:"status"`
+	// HeadlessEnabled lets the agent obtain Warden tokens with no human login
+	// (client_credentials with its registered key). Default off; the token
+	// service refuses headless issuance unless an admin set it, and refuses it
+	// too when ServiceOwner is empty.
+	HeadlessEnabled bool `json:"headless_enabled,omitempty"`
+	// ServiceOwner is the accountable service principal recorded as sub in
+	// headless tokens (for example svc:team-payments). It always starts with
+	// ServiceSubPrefix, so it can never equal an IdP subject. Blocking it on
+	// the user block list cuts every agent it owns.
+	ServiceOwner string `json:"service_owner,omitempty"`
+	Status       Status `json:"status"`
 	// Revision starts at 1 and increments on every Update and SetStatus. It
 	// is the compare-and-swap token: callers pass the revision they read.
 	Revision  int64     `json:"revision"`

@@ -61,6 +61,9 @@ func Validate(a Agent) (Agent, error) {
 			return Agent{}, err
 		}
 	}
+	if err := validateServiceOwner(a.ServiceOwner, a.HeadlessEnabled); err != nil {
+		return Agent{}, err
+	}
 	groups, err := normalizeGroups(a.AllowedGroups)
 	if err != nil {
 		return Agent{}, err
@@ -80,6 +83,23 @@ func Validate(a Agent) (Agent, error) {
 	}
 	out.Keys = ks
 	return out, nil
+}
+
+var serviceOwnerRE = regexp.MustCompile(`^svc:[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$`)
+
+// validateServiceOwner checks the service principal an agent's headless
+// tokens carry as sub. It must be svc:<name>; headless issuance needs one.
+func validateServiceOwner(owner string, headless bool) error {
+	if owner == "" {
+		if headless {
+			return Invalid("service_owner", "headless issuance needs a service owner")
+		}
+		return nil
+	}
+	if !serviceOwnerRE.MatchString(owner) {
+		return Invalid("service_owner", "must match ^svc:[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$")
+	}
+	return nil
 }
 
 // normalizeGroups canonicalizes allowed_groups through the one rule policy

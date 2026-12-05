@@ -65,6 +65,15 @@ func AgentAuditDetails(before *agentreg.Agent, after agentreg.Agent) map[string]
 			d[adminaudit.DetailChanged] = strings.Join(c, ",")
 		}
 	}
+	// Turning headless issuance on or off is the one change that lets a
+	// machine mint tokens unattended, so it is named in the row, and a create
+	// that starts headless says so.
+	switch {
+	case after.HeadlessEnabled && !prev.HeadlessEnabled:
+		d[adminaudit.DetailHeadless] = "enabled"
+	case !after.HeadlessEnabled && prev.HeadlessEnabled:
+		d[adminaudit.DetailHeadless] = "disabled"
+	}
 	if d[adminaudit.DetailOp] == "disable" || d[adminaudit.DetailOp] == "enable" {
 		return d
 	}
@@ -174,6 +183,12 @@ func changedFields(before, after agentreg.Agent) []string {
 	}
 	if before.Status != after.Status {
 		out = append(out, "status")
+	}
+	if before.HeadlessEnabled != after.HeadlessEnabled {
+		out = append(out, "headlessEnabled")
+	}
+	if before.ServiceOwner != after.ServiceOwner {
+		out = append(out, "serviceOwner")
 	}
 	return out
 }

@@ -46,6 +46,10 @@ type agentDraftDoc struct {
 	AllowedGroups []string        `json:"allowed_groups"`
 	AllowedScopes []string        `json:"allowed_scopes"`
 	Status        string          `json:"status"`
+	// HeadlessEnabled and ServiceOwner are the headless issuance switch and
+	// its service principal (omitted when off, so older drafts still decode).
+	HeadlessEnabled bool   `json:"headless_enabled,omitempty"`
+	ServiceOwner    string `json:"service_owner,omitempty"`
 }
 
 func agentDraftOf(a agentreg.Agent) agentDraftDoc {
@@ -53,6 +57,7 @@ func agentDraftOf(a agentreg.Agent) agentDraftDoc {
 		ID: a.ID, DisplayName: a.DisplayName, Status: string(a.Status),
 		Keys:          make([]agentDraftKey, 0, len(a.Keys)),
 		AllowedGroups: nonNilStrings(a.AllowedGroups), AllowedScopes: nonNilStrings(a.AllowedScopes),
+		HeadlessEnabled: a.HeadlessEnabled, ServiceOwner: a.ServiceOwner,
 	}
 	for _, k := range a.Keys {
 		d.Keys = append(d.Keys, agentDraftKey{KID: k.KID, JKT: k.JKT, Alg: k.Alg, JWK: k.JWK})
@@ -78,7 +83,8 @@ func decodeAgentDraft(raw json.RawMessage) (agentDraftDoc, error) {
 func (d agentDraftDoc) agent() agentreg.Agent {
 	a := agentreg.Agent{
 		ID: d.ID, DisplayName: d.DisplayName, AllowedGroups: d.AllowedGroups, AllowedScopes: d.AllowedScopes,
-		Status: agentreg.Status(d.Status),
+		Status:          agentreg.Status(d.Status),
+		HeadlessEnabled: d.HeadlessEnabled, ServiceOwner: d.ServiceOwner,
 	}
 	for _, k := range d.Keys {
 		a.Keys = append(a.Keys, agentreg.Key{KID: k.KID, JKT: k.JKT, Alg: k.Alg, JWK: k.JWK})
@@ -144,6 +150,12 @@ func (t agentTarget) Classify(ctx context.Context, ref string, raw json.RawMessa
 	}
 	if added, _ := setDiff(cur.AllowedScopes, doc.AllowedScopes); len(added) > 0 {
 		reasons = append(reasons, approvals.Reason{Code: approvals.CodeAgentScopeAdded, Path: path("allowed_scopes"), Detail: fmt.Sprintf("%d scope(s) added", len(added))})
+	}
+	// Headless issuance lets the machine mint tokens with no human present, and
+	// a new service owner moves its accountability: both widen.
+	if doc.HeadlessEnabled && (!cur.HeadlessEnabled || doc.ServiceOwner != cur.ServiceOwner) {
+		reasons = append(reasons, approvals.Reason{Code: approvals.CodeAgentHeadlessEnabled, Path: path("headless"),
+			Detail: fmt.Sprintf("headless issuance enabled or its service owner changed; the machine carries all %d allowed group(s)", len(doc.AllowedGroups))})
 	}
 	return approvals.TargetClassification(reasons), nil
 }
@@ -247,6 +259,9 @@ func agentFieldsDiffer(a, b agentreg.Agent) bool {
 		return true
 	}
 	if !slices.Equal(nonNilStrings(a.AllowedGroups), nonNilStrings(b.AllowedGroups)) || !slices.Equal(nonNilStrings(a.AllowedScopes), nonNilStrings(b.AllowedScopes)) {
+		return true
+	}
+	if a.HeadlessEnabled != b.HeadlessEnabled || a.ServiceOwner != b.ServiceOwner {
 		return true
 	}
 	return !slices.Equal(agentreg.Thumbprints(a), agentreg.Thumbprints(b)) || !slices.Equal(agentKIDs(a), agentKIDs(b))

@@ -236,7 +236,7 @@ var requestRefusals = func() []Case {
 			}),
 		refusal("a different grant type", "unsupported_grant_type", http.StatusBadRequest, "unsupported_grant_type",
 			func(t testing.TB, s *Stack) Observed {
-				return post(http.Header{}, "", valid(s, url.Values{"grant_type": {"client_credentials"}}))(t, s)
+				return post(http.Header{}, "", valid(s, url.Values{"grant_type": {"password"}}))(t, s)
 			}),
 		refusal("an actor token", "unsupported_parameter", http.StatusBadRequest, "invalid_request",
 			func(t testing.TB, s *Stack) Observed {
