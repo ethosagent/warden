@@ -97,6 +97,12 @@ func TestTokenSummaryMatchesTokenEvents(t *testing.T) {
 			t.Errorf("denied %s = %d, token_events has %d", reason, g, n)
 		}
 	}
+	if g := got.denied("unknown_kid"); g != 1 {
+		t.Errorf("denied unknown_kid = %d, want 1", g)
+	}
+	if g := got.denied("replay"); g != 1 {
+		t.Errorf("denied replay = %d, want 1", g)
+	}
 	if rowDenials != 4 {
 		t.Errorf("token_events denied rows = %d (%v), want 4", rowDenials, deniedRows)
 	}
@@ -146,6 +152,13 @@ func TestTokenSummaryRoute(t *testing.T) {
 	}
 	if rec := e.send("", dashTestToken, http.MethodGet, tokenSummaryPath, ""); rec.Code != http.StatusUnauthorized {
 		t.Errorf("a worker bearer = %d, want 401", rec.Code)
+	}
+	// ScopeNone: a valid API key, whatever its scopes, is refused.
+	k := newKeyEnv(t, keyEnvOpts{})
+	k.srv.cfg.TokenEdge.Metrics = tokensvc.NewMetrics()
+	tok, _ := k.mint("key-owner", groupAdmin, k.allScopes()...)
+	if rec := k.do(tok, http.MethodGet, tokenSummaryPath, ""); rec.Code != http.StatusUnauthorized && rec.Code != http.StatusForbidden {
+		t.Errorf("an API key = %d, want 401 or 403", rec.Code)
 	}
 	for _, m := range []string{http.MethodPost, http.MethodPut, http.MethodDelete} {
 		if rec := e.send(admin, "", m, tokenSummaryPath, ""); rec.Code != http.StatusMethodNotAllowed {

@@ -156,14 +156,17 @@ func Run(t *testing.T, s *Stack, category string, cases []Case) {
 // counterReason is the warden_cp_tokens_denied_total label of a refusal whose
 // log or row reason is reason. The label set is the closed tokensvc enum: the
 // handler's own request-shape words (query_parameters_not_allowed,
-// unsupported_grant_type, ...) all count as malformed, and only an oversized
-// body counts as too_large.
+// unsupported_grant_type, ...) all count as malformed, an oversized body counts
+// as too_large, and service_unavailable (the handler's word for a service that
+// cannot verify) counts as verifier_misconfigured.
 func counterReason(reason string) string {
 	switch {
 	case tokensvc.KnownReason(tokensvc.Reason(reason)):
 		return reason
 	case reason == "body_too_large":
 		return string(tokensvc.ReasonTooLarge)
+	case reason == "service_unavailable":
+		return string(tokensvc.ReasonVerifierMisconfigured)
 	default:
 		return string(tokensvc.ReasonMalformed)
 	}
@@ -262,6 +265,15 @@ func (s *Stack) runCase(t testing.TB, c Case) {
 			if !maps.Equal(gotDenied, wantDenied) {
 				t.Errorf("warden_cp_tokens_denied_total rose by %v, want %v", gotDenied, wantDenied)
 			}
+			// warden_cp_tokens_issued_total: one issued case raises it by one
+			// (summed over agents), every other case by none.
+			wantIssued := int64(0)
+			if c.WantResult == "issued" {
+				wantIssued = 1
+			}
+			if d := after.tokenIssued - before.tokenIssued; d != wantIssued {
+				t.Errorf("warden_cp_tokens_issued_total rose by %d, want %d", d, wantIssued)
+			}
 		}
 	}
 	if c.WantDeny != "" {
@@ -306,6 +318,8 @@ type snap struct {
 	// tokenDenied is the CP's warden_cp_tokens_denied_total by reason, read
 	// from the in-process counters (Server.TokenMetrics).
 	tokenDenied map[string]int64
+	// tokenIssued is warden_cp_tokens_issued_total summed over agents.
+	tokenIssued int64
 	deny        []denyEvent
 	denyCount   int
 	audit       []AuditRow
@@ -346,6 +360,9 @@ func (s *Stack) snapshot(t testing.TB, w *Worker, c Case) snap {
 		sn.tokenDenied = map[string]int64{}
 		for r, n := range s.Server().TokenMetrics().DeniedSnapshot() {
 			sn.tokenDenied[string(r)] = n
+		}
+		for _, n := range s.Server().TokenMetrics().IssuedSnapshot() {
+			sn.tokenIssued += n
 		}
 	}
 	if c.WantDeny != "" && c.Path == PathWorker {
