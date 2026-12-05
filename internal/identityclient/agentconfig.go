@@ -17,12 +17,17 @@ const (
 	EnvCPCA          = "WARDEN_IDENTITY_CP_CA"
 	EnvAgentID       = "WARDEN_IDENTITY_AGENT_ID"
 	EnvAgentKeyFile  = "WARDEN_IDENTITY_AGENT_KEY_FILE"
+	// EnvHeadless set to 1 or true selects headless issuance.
+	EnvHeadless = "WARDEN_IDENTITY_HEADLESS"
 )
 
 // AgentFlags are the command-line values of the agent mode; empty means not
 // set. Flags win over the environment.
 type AgentFlags struct {
 	AgentID, KeyFile, TokenEndpoint, CPCA, SubjectTokenFile, Scope string
+	// Headless obtains the token with the client_credentials grant, with no
+	// user and no subject token.
+	Headless bool
 }
 
 // AgentConfig is the resolved agent-mode configuration.
@@ -37,6 +42,8 @@ type AgentConfig struct {
 	// re-read before each exchange) instead of the login cache.
 	SubjectTokenFile string
 	Scope            string
+	// Headless: client_credentials grant, renewed at 1/2 of the lifetime.
+	Headless bool
 }
 
 // AgentMode reports whether an agent id is configured, which is what switches
@@ -58,6 +65,7 @@ func LoadAgentConfig(f AgentFlags, getenv func(string) string) (AgentConfig, err
 		CPCA:             first(f.CPCA, getenv(EnvCPCA)),
 		SubjectTokenFile: f.SubjectTokenFile,
 		Scope:            strings.Join(strings.Fields(f.Scope), " "),
+		Headless:         f.Headless || EnvTrue(getenv(EnvHeadless)),
 	}
 	if cfg.AgentID == "" {
 		return AgentConfig{}, errors.New("identityclient: no agent id (--agent-id or " + EnvAgentID + ")")
@@ -68,6 +76,9 @@ func LoadAgentConfig(f AgentFlags, getenv func(string) string) (AgentConfig, err
 	if err := ValidateTokenEndpoint(cfg.TokenEndpoint); err != nil {
 		return AgentConfig{}, err
 	}
+	if cfg.Headless && cfg.SubjectTokenFile != "" {
+		return AgentConfig{}, errors.New("identityclient: --headless has no user: it cannot be combined with --subject-token-file")
+	}
 	if cfg.KeyFile == "" {
 		p, err := DefaultAgentKeyPath(cfg.AgentID)
 		if err != nil {
@@ -76,6 +87,12 @@ func LoadAgentConfig(f AgentFlags, getenv func(string) string) (AgentConfig, err
 		cfg.KeyFile = p
 	}
 	return cfg, nil
+}
+
+// EnvTrue reports whether an environment flag value is 1 or true.
+func EnvTrue(v string) bool {
+	v = strings.ToLower(strings.TrimSpace(v))
+	return v == "1" || v == "true"
 }
 
 // AgentDeps are the injectable parts of NewTokenSource; the zero value selects
@@ -103,7 +120,7 @@ func (c AgentConfig) NewExchanger(d AgentDeps) (*Exchanger, error) {
 	}
 	return &Exchanger{
 		Endpoint: c.TokenEndpoint, Audience: d.Audience, AgentID: c.AgentID, Key: key,
-		Scope: c.Scope, HTTP: cl, Now: d.Now, Log: d.Log,
+		Scope: c.Scope, Headless: c.Headless, HTTP: cl, Now: d.Now, Log: d.Log,
 	}, nil
 }
 
@@ -112,6 +129,9 @@ func (c AgentConfig) NewExchanger(d AgentDeps) (*Exchanger, error) {
 // FileSubject{Path: c.SubjectTokenFile}. It is the one call the forwarder and
 // `identity exec` make.
 func (c AgentConfig) NewTokenSource(subject SubjectSource, d AgentDeps) (*WardenTokenSource, error) {
+	if c.Headless {
+		subject = NoSubject{}
+	}
 	if subject == nil {
 		return nil, errors.New("identityclient: no subject token source")
 	}
@@ -121,12 +141,20 @@ func (c AgentConfig) NewTokenSource(subject SubjectSource, d AgentDeps) (*Warden
 	}
 	s := NewWardenTokenSource(ex, subject)
 	s.Now, s.Log, s.AgentID = d.Now, d.Log, c.AgentID
+	if c.Headless {
+		// Renew at 50% of the lifetime: an unattended machine has no one to
+		// recover a token that lapses, so it leaves more room to retry.
+		s.RefreshNum, s.RefreshDen = 1, 2
+	}
 	return s, nil
 }
 
 // SubjectFor picks the subject source of the configuration: the subject token
 // file when set, else the P1 client (which reads the shared login cache).
 func (c AgentConfig) SubjectFor(cl *Client) SubjectSource {
+	if c.Headless {
+		return NoSubject{}
+	}
 	if c.SubjectTokenFile != "" {
 		return FileSubject{Path: c.SubjectTokenFile}
 	}
