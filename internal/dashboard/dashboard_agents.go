@@ -81,12 +81,16 @@ type AgentView struct {
 	Keys          []AgentKeyView `json:"keys"`
 	AllowedGroups []string       `json:"allowedGroups"`
 	AllowedScopes []string       `json:"allowedScopes"`
-	Status        string         `json:"status"`
-	Revision      int64          `json:"revision"`
-	CreatedAt     string         `json:"createdAt"`
-	CreatedBy     string         `json:"createdBy"`
-	UpdatedAt     string         `json:"updatedAt"`
-	UpdatedBy     string         `json:"updatedBy"`
+	// HeadlessEnabled lets the agent get Warden tokens with no human login;
+	// ServiceOwner is the svc:<name> principal those tokens carry as sub.
+	HeadlessEnabled bool   `json:"headlessEnabled"`
+	ServiceOwner    string `json:"serviceOwner,omitempty"`
+	Status          string `json:"status"`
+	Revision        int64  `json:"revision"`
+	CreatedAt       string `json:"createdAt"`
+	CreatedBy       string `json:"createdBy"`
+	UpdatedAt       string `json:"updatedAt"`
+	UpdatedBy       string `json:"updatedBy"`
 }
 
 // AgentInput is a create or edit body. Keys are the raw public JWK documents
@@ -98,6 +102,10 @@ type AgentInput struct {
 	Keys          []json.RawMessage `json:"keys"`
 	AllowedGroups []string          `json:"allowedGroups"`
 	AllowedScopes []string          `json:"allowedScopes"`
+	// HeadlessEnabled and ServiceOwner are replaced by every edit; leaving
+	// them out switches headless issuance off (fail closed).
+	HeadlessEnabled bool   `json:"headlessEnabled"`
+	ServiceOwner    string `json:"serviceOwner"`
 }
 
 // AgentRegistry is the control plane's agent registry as the dashboard sees
@@ -383,6 +391,8 @@ func agentAPIField(f string) string {
 		return "allowedGroups" + f[end:]
 	case "allowed_scopes":
 		return "allowedScopes" + f[end:]
+	case "service_owner":
+		return "serviceOwner" + f[end:]
 	}
 	return f
 }

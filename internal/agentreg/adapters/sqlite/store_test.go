@@ -384,8 +384,55 @@ func TestNoDeleteOfAgents(t *testing.T) {
 
 func TestMigrationsDeclareTheRegistryTables(t *testing.T) {
 	migs := sqlite.Migrations()
-	if len(migs) != 1 || migs[0].ID != "agents/0001" || migs[0].Optional {
+	if len(migs) != 2 || migs[0].ID != "agents/0001" || migs[1].ID != "agents/0002" || migs[0].Optional || migs[1].Optional {
 		t.Fatalf("Migrations() = %+v", migs)
+	}
+}
+
+// Headless issuance is off for every agent until an admin sets it, and the
+// switch and the service owner survive a write, an update and a reopen.
+func TestStore_HeadlessFieldsRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "warden-cp.db")
+	db, err := cpstate.Open(ctx, path, sqlite.Migrations())
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := sqlite.New(db)
+	plain, err := st.Create(ctx, newAgent(t, "plain"), actor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plain.HeadlessEnabled || plain.ServiceOwner != "" {
+		t.Fatalf("a new agent has headless %v owner %q, want off", plain.HeadlessEnabled, plain.ServiceOwner)
+	}
+	a := newAgent(t, "worker-1")
+	a.HeadlessEnabled, a.ServiceOwner = true, "svc:team-a"
+	got, err := st.Create(ctx, a, actor)
+	if err != nil || !got.HeadlessEnabled || got.ServiceOwner != "svc:team-a" {
+		t.Fatalf("create = %+v, %v", got, err)
+	}
+	got.HeadlessEnabled = false
+	upd, err := st.Update(ctx, got, actor)
+	if err != nil || upd.HeadlessEnabled || upd.ServiceOwner != "svc:team-a" {
+		t.Fatalf("update = %+v, %v", upd, err)
+	}
+	upd.HeadlessEnabled, upd.ServiceOwner = true, "svc:team-b"
+	if _, err := st.Update(ctx, upd, actor); err != nil {
+		t.Fatal(err)
+	}
+	_ = db.Close()
+	db, err = cpstate.Open(ctx, path, sqlite.Migrations())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	re, err := sqlite.New(db).Get(ctx, "worker-1")
+	if err != nil || !re.HeadlessEnabled || re.ServiceOwner != "svc:team-b" {
+		t.Fatalf("after reopen = %+v, %v", re, err)
+	}
+	if p, err := sqlite.New(db).Get(ctx, "plain"); err != nil || p.HeadlessEnabled {
+		t.Fatalf("plain after reopen = %+v, %v", p, err)
 	}
 }
 

@@ -1,0 +1,107 @@
+package tokensvc
+
+import (
+	"context"
+	"errors"
+	"regexp"
+
+	"github.com/ethosagent/warden/internal/agentreg"
+	"github.com/ethosagent/warden/internal/identity"
+)
+
+// ServicePrincipalIdPIss is the idp_iss of a headless token. A service
+// principal has no IdP; the constant is not a URL, so it can never equal a
+// configured identity.issuer and a token of this kind cannot be mistaken for
+// one an IdP vouched for.
+const ServicePrincipalIdPIss = "urn:warden:service-principal"
+
+var serviceSubRE = regexp.MustCompile(`^svc:[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$`)
+
+// HeadlessRequest is one client_credentials request, already parsed from the
+// form. There is no subject token: the machine proves itself with its
+// registered key alone.
+type HeadlessRequest struct {
+	ClientAssertion string
+	// ClientID is the optional form client_id; when set it must equal the
+	// assertion's iss.
+	ClientID           string
+	Scope              string
+	Audience           string
+	RequestedTokenType string
+}
+
+// IssueHeadless runs one headless issuance (RFC 6749 client_credentials with
+// RFC 7523 private_key_jwt client authentication): an unattended agent gets a
+// Warden token whose sub is the agent's registered service owner and whose
+// act.sub is the agent id. Everything after the client authenticates is the
+// exchange's: the same ttl, cnf.jkt binding, scope rule, denial reasons,
+// token_events rows and metrics.
+//
+// The order is: request shape, agent assertion, agent re-read (status, key),
+// headless switch, block list of the service owner, scope, session, mint. A
+// store or key failure fails closed.
+func (s *Service) IssueHeadless(ctx context.Context, req HeadlessRequest) (*Issued, error) {
+	return s.observe(ctx, func(st *exchangeState) (*Issued, error) { return s.headless(ctx, req, st) })
+}
+
+func (s *Service) headless(ctx context.Context, req HeadlessRequest, st *exchangeState) (*Issued, error) {
+	if req.Audience != "" && req.Audience != identity.WardenAudience {
+		return nil, &Error{Code: CodeInvalidTarget, Reason: ReasonInvalidTarget}
+	}
+	switch req.RequestedTokenType {
+	case "", TokenTypeJWT, TokenTypeAccessToken:
+	default:
+		return nil, &Error{Code: CodeInvalidRequest, Reason: ReasonUnsupportedTokenType}
+	}
+	client, err := s.cfg.Clients.VerifyClientAssertionFor(ctx, req.ClientAssertion, req.ClientID)
+	if err != nil {
+		return nil, err
+	}
+	st.client, st.verified = client, true
+	deny := func(code OAuthCode, r Reason) (*Issued, error) {
+		return nil, &Error{Code: code, Reason: r, AgentID: client.AgentID}
+	}
+	// A per-agent budget exists only for a proven agent id, as in Exchange.
+	if e := s.allow(s.cfg.AgentLimiter, client.AgentID, client.AgentID); e != nil {
+		return nil, e
+	}
+
+	agent, err := s.cfg.Agents.Get(ctx, client.AgentID)
+	switch {
+	case errors.Is(err, agentreg.ErrNotFound):
+		return deny(CodeInvalidClient, ReasonAgentUnknown)
+	case err != nil:
+		return deny(CodeTemporarilyUnavailable, ReasonAgentStoreUnavailable)
+	case agent.Status != agentreg.StatusActive:
+		return deny(CodeInvalidClient, ReasonAgentDisabled)
+	case !hasKey(agent, client.JKT):
+		return deny(CodeInvalidClient, ReasonUnknownKID)
+	}
+	// Default off and fail closed: the admin's switch and a well-formed
+	// service principal are both required, whatever the store holds.
+	if !agent.HeadlessEnabled || !serviceSubRE.MatchString(agent.ServiceOwner) {
+		return deny(CodeUnauthorizedClient, ReasonHeadlessNotEnabled)
+	}
+	owner := agent.ServiceOwner
+	st.idpIss, st.sub = ServicePrincipalIdPIss, owner
+
+	// The service owner is blocked like a user: one entry cuts every machine
+	// it owns. No email: a service principal has none.
+	blocked, err := s.cfg.Blocks.IsBlocked(ctx, owner, "")
+	if err != nil {
+		return deny(CodeTemporarilyUnavailable, ReasonBlockStoreUnavailable)
+	}
+	if blocked {
+		return deny(CodeInvalidGrant, ReasonUserBlocked)
+	}
+
+	// The machine carries exactly the groups the admin registered it for.
+	subject := &identity.Subject{Sub: owner, Groups: append([]string(nil), agent.AllowedGroups...), AgentID: client.AgentID}
+	return s.mint(ctx, client, agent, principal{
+		subject: subject, idpIss: ServicePrincipalIdPIss, groups: subject.Groups,
+		// A service token has no upstream proof: it is issued now, so a past
+		// session revoke does not stop it. The kill switches are the block
+		// list and the registry status.
+		issuedAt: s.cfg.Now(),
+	}, req.Scope)
+}

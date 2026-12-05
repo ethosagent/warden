@@ -416,6 +416,10 @@ type blockingExchanger struct {
 	release chan struct{}
 }
 
+func (b *blockingExchanger) IssueHeadless(context.Context, tokensvc.HeadlessRequest) (*tokensvc.Issued, error) {
+	return okIssued(), nil
+}
+
 func (b *blockingExchanger) Exchange(context.Context, tokensvc.ExchangeRequest) (*tokensvc.Issued, error) {
 	b.in <- struct{}{}
 	<-b.release

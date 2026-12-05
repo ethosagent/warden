@@ -251,9 +251,15 @@ func (i Issued) LogValue() slog.Value {
 // block list, groups, scope, session, mint. Any store or key failure fails
 // closed; no token is produced on an error.
 func (s *Service) Exchange(ctx context.Context, req ExchangeRequest) (*Issued, error) {
+	return s.observe(ctx, func(st *exchangeState) (*Issued, error) { return s.exchange(ctx, req, st) })
+}
+
+// observe runs one issuance decision and adds what every grant shares: the
+// recorded token_events row, the denial warning, the counters and the timing.
+func (s *Service) observe(ctx context.Context, decide func(st *exchangeState) (*Issued, error)) (*Issued, error) {
 	start := s.cfg.Now()
 	var st exchangeState
-	issued, err := s.exchange(ctx, req, &st)
+	issued, err := decide(&st)
 	if err == nil {
 		err = s.record(ctx, &st, Event{
 			Outcome: OutcomeIssued, AgentID: issued.Agent, IdPIss: st.idpIss, Sub: issued.Sub,
@@ -431,7 +437,32 @@ func (s *Service) exchange(ctx context.Context, req ExchangeRequest, st *exchang
 		return deny(CodeUnauthorizedClient, ReasonGroupNotAllowed)
 	}
 
-	scope, ok := issuedScope(req.Scope, agent.AllowedScopes)
+	return s.mint(ctx, client, agent, principal{
+		subject: user, idpIss: subj.IdPIss, idpSID: subj.IdPSID,
+		issuedAt: subj.IssuedAt, expiry: subj.Expiry, groups: user.Groups, groupsTruncated: user.GroupsTruncated,
+	}, req.Scope)
+}
+
+// principal is who a minted token is about and what bounds its life.
+type principal struct {
+	subject         *identity.Subject
+	idpIss, idpSID  string
+	groups          []string
+	groupsTruncated bool
+	// issuedAt is the proof's issue time, for the session revocation check;
+	// expiry caps the token (the zero time is no cap beyond the ttl).
+	issuedAt, expiry time.Time
+}
+
+// mint authorizes the scope, creates or continues the session and signs the
+// token for p. It is the part both grants share, so a service principal token
+// is exactly as bound, as short-lived and as claim-shaped as a user one.
+func (s *Service) mint(ctx context.Context, client Client, agent agentreg.Agent, p principal, reqScope string) (*Issued, error) {
+	user := p.subject
+	deny := func(code OAuthCode, r Reason) (*Issued, error) {
+		return nil, &Error{Code: code, Reason: r, AgentID: client.AgentID}
+	}
+	scope, ok := issuedScope(reqScope, agent.AllowedScopes)
 	if !ok {
 		return deny(CodeInvalidScope, ReasonScopeNotAllowed)
 	}
@@ -439,8 +470,10 @@ func (s *Service) exchange(ctx context.Context, req ExchangeRequest, st *exchang
 	now := s.cfg.Now()
 	iat := now.Truncate(time.Second)
 	exp := iat.Add(s.cfg.TTL)
-	if subjExp := subj.Expiry.Truncate(time.Second); subjExp.Before(exp) {
-		exp = subjExp
+	if !p.expiry.IsZero() {
+		if subjExp := p.expiry.Truncate(time.Second); subjExp.Before(exp) {
+			exp = subjExp
+		}
 	}
 	if !exp.After(iat) {
 		return deny(CodeInvalidGrant, ReasonSubjectExpired)
@@ -461,10 +494,10 @@ func (s *Service) exchange(ctx context.Context, req ExchangeRequest, st *exchang
 	}
 	claims := identity.WardenClaims{
 		Ver: identity.WardenTokenVer, Iss: s.cfg.Issuer, Aud: identity.WardenAudience,
-		Sub: user.Sub, IdPIss: subj.IdPIss,
-		Groups: user.Groups, GroupsTruncated: user.GroupsTruncated,
+		Sub: user.Sub, IdPIss: p.idpIss,
+		Groups: p.groups, GroupsTruncated: p.groupsTruncated,
 		Act: identity.WardenActor{Sub: client.AgentID},
-		SID: newSID, IdPSID: subj.IdPSID, JTI: jti,
+		SID: newSID, IdPSID: p.idpSID, JTI: jti,
 		Iat: iat.Unix(), Nbf: iat.Unix(), Exp: exp.Unix(),
 		Scope: scope,
 		Cnf:   identity.WardenConfirmation{JKT: client.JKT},
@@ -481,8 +514,8 @@ func (s *Service) exchange(ctx context.Context, req ExchangeRequest, st *exchang
 	}
 
 	sid, err := s.cfg.Sessions.Touch(ctx,
-		SessionKey{IdPIss: subj.IdPIss, Sub: user.Sub, AgentID: client.AgentID},
-		subj.IssuedAt, now, SessionPolicy{Idle: s.cfg.SessionIdle, Absolute: s.cfg.SessionAbsolute}, newSID)
+		SessionKey{IdPIss: p.idpIss, Sub: user.Sub, AgentID: client.AgentID},
+		p.issuedAt, now, SessionPolicy{Idle: s.cfg.SessionIdle, Absolute: s.cfg.SessionAbsolute}, newSID)
 	switch {
 	case errors.Is(err, ErrSessionRevoked):
 		return deny(CodeInvalidGrant, ReasonSessionRevoked)

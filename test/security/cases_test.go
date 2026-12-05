@@ -13,7 +13,7 @@ func allCases() []Case {
 		blockedUserCases, disabledAgentCases, revokedKeyCases, issuanceCases, expiredTokenCases,
 		certCases(), {serverCertCase, revokedCase}, bundleCases(),
 		wardenForgeries, wardenTimeBounds, idpCases, idpVerifiedCases, requireInTunnel(), rawDexRefused,
-		exchangeCases, requestRefusals, {replayedJTI()}, forgedNonceCases, signerCases, rateCases,
+		exchangeCases, requestRefusals, headlessCases, {replayedJTI()}, forgedNonceCases, signerCases, rateCases,
 		enrollCases(nil), renewCases(nil), routeCases(&routeFixtures{}, "", "", true),
 		storeOutageCases(), {idpUnavailable, jwksUnavailable},
 	} {
