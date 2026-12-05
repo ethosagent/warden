@@ -170,7 +170,7 @@ as `unsigned`, and an unpinned worker does not start without the opt-out.
 3. **Upgrade the control plane**, keeping `--bundles=offer` until the fleet view
    shows no worker without `bundle/v1`. Then remove the flag: the control plane
    resolves to `require` and answers an unpinned request `406 signed_bundle_required`.
-   (The stock recipe `docker-compose.control-plane.yml` is already at the end of
+   (The stock recipes `docker-compose.control-plane.yml` and the quickstart `docker-compose.yml` are already at the end of
    this path: it exports the pins with its `cp-pins` service, starts each worker
    pinned and runs the control plane with the flag unset, so it resolves to `require`.)
 

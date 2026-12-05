@@ -96,6 +96,11 @@ curl --noproxy '*' --connect-timeout 5 https://openrouter.ai/api/v1/models
 
 Dashboard: **http://localhost:9090/dashboard/**.
 
+This stack is **signed by default**: the control plane signs the policy it serves and the
+proxy applies only bundles that verify against the control plane's public key (exported by the
+one-shot `cp-pins` service and pinned read-only). The first `up` builds Warden from this checkout.
+See [Signed policy bundles](docs/control-plane.md#signed-policy-bundles).
+
 ### Run Warden behind a real agent — out-of-the-box recipes
 
 Warden ships drop-in Docker Compose recipes that put a popular agent runtime behind it with **zero local build** — the Warden image is pulled straight from Docker Hub (`ethosagent/warden`). The agent runs on an internal-only network with **no route to the internet**; Warden is its sole way out. Each recipe boots **allow-all**, so you immediately *see* every call on the dashboard — then you tighten the policy.
