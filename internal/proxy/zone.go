@@ -152,7 +152,7 @@ func (p *Proxy) SetZoneAgentsDisabled(ids []string) {
 	p.zoneDisabledP.Store(&m)
 }
 
-func (p *Proxy) zoneAgentDisabled(agent string) bool {
+func (p *Proxy) registryAgentDisabled(agent string) bool {
 	m := p.zoneDisabledP.Load()
 	if m == nil {
 		return false
@@ -209,7 +209,7 @@ func (p *Proxy) admitSource(conn net.Conn, proto string, port int) (connIdentity
 			Reason: string(denyreason.SourceUnmapped),
 		})
 		return ci, false
-	case tag.agent != "" && p.zoneAgentDisabled(tag.agent):
+	case tag.agent != "" && p.registryAgentDisabled(tag.agent):
 		p.cfg.Metrics.RecordIdentitySource(sourceResultDenied)
 		p.emitDenyEvent(ci, analytics.Event{
 			Timestamp: time.Now(), Port: port, Protocol: proto,

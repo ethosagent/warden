@@ -494,6 +494,66 @@ func TestClientCert_PlaintextClientIsDropped(t *testing.T) {
 	if ce.dials.Load() != 0 {
 		t.Errorf("dials = %d, want 0", ce.dials.Load())
 	}
+	// In require mode the plaintext attempt is an audited cert_required deny.
+	ev := lastEvent(t, ce.store, 1)
+	if ev.Reason != string(denyreason.CertRequired) || ev.Decision != "deny" {
+		t.Errorf("event = %q/%q, want a cert_required deny", ev.Decision, ev.Reason)
+	}
+	if !logHas(ce.idEnv, "plaintext") {
+		t.Errorf("decision log lacks the plaintext detail:\n%s", ce.logs.String())
+	}
+}
+
+// In attribute mode a plaintext CONNECT is served as an anonymous connection.
+func TestClientCert_PlaintextClientIsAnonymousInAttributeMode(t *testing.T) {
+	ce := newCertEnv(t, config.ClientCertsAttribute, nil, nil)
+	conn, br, status, err := ce.dialConnect("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	if !strings.Contains(status, "200") {
+		t.Fatalf("plaintext CONNECT status = %q, want 200 in attribute mode", status)
+	}
+	h := &idH1{t: t, tc: ce.tlsOver(conn, br, "http/1.1")}
+	h.br = bufio.NewReader(h.tc)
+	if st := h.get(""); st != 200 {
+		t.Fatalf("GET status = %d", st)
+	}
+	ev := lastEvent(t, ce.store, 1)
+	if ev.AgentID != "agent" || ev.IdentitySource != "anonymous" {
+		t.Errorf("event agent/source = %q/%q, want agent/anonymous", ev.AgentID, ev.IdentitySource)
+	}
+	if n := ce.m.sourceCount("cert_anonymous"); n != 1 {
+		t.Errorf("identity.source{cert_anonymous} = %d, want 1", n)
+	}
+}
+
+// A Warden token for the worker's agent in X-Warden-Identity over a certificate
+// mapped to another agent is refused 403 identity_conflict in every identity
+// mode, attribute included.
+func TestClientCert_HeaderTokenConflictRefusedInAttributeMode(t *testing.T) {
+	bv := &bindVerifier{claims: wardenClaims("agent", "T1")}
+	var other tls.Certificate
+	ce := newCertEnv(t, config.ClientCertsAttribute, func(cfg *Config) {
+		cfg.Identity = IdentityConfig{Verifier: bv, Mode: IdentityModeAttribute}
+	}, func(ce *certEnv, cc *config.ClientCertConfig) {
+		var fo string
+		other, fo = ce.pki.issue(t, leafOpts{})
+		cc.Mappings = []config.ClientCertMapping{mapFP("machine-x", fo)}
+	})
+	bv.set(t, 1, map[string]identity.WardenAgent{"agent": {Active: true, JKT: jktSet("T1")}})
+	h := ce.session(t, &other)
+	if h == nil {
+		t.Fatal("CONNECT refused")
+	}
+	if st := h.get(IdentityHeader + ": Bearer tok\r\n"); st != http.StatusForbidden {
+		t.Fatalf("status = %d, want 403 identity_conflict", st)
+	}
+	ev := lastEvent(t, ce.store, 1)
+	if ev.Reason != string(denyreason.IdentityConflict) || ev.AgentID != "machine-x" {
+		t.Errorf("event = %q for %q, want identity_conflict for machine-x", ev.Reason, ev.AgentID)
+	}
 }
 
 // With the block off the listener is plain TCP and events carry no cert source.

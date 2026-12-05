@@ -55,9 +55,15 @@ Deny reasons in `require` mode:
 | `agent_unregistered` | it verified but matches no mapping (or two of its SANs map to different agents) |
 | `agent_disabled` | it maps to an agent disabled in the registry |
 
+Enabling the block makes the CONNECT listener TLS-first. The worker peeks the
+first byte: a TLS handshake goes to the certificate check; anything else is a
+plaintext client. In `attribute` mode a plaintext CONNECT is served as an anonymous
+connection (`identity_source: anonymous`); in `require` mode it is an audited
+`cert_required` deny (detail `plaintext`) and the connection is closed unread.
+
 A refused connection is closed after the TLS handshake with no HTTP response, so
-a refused client sees a closed connection. A client that cannot complete TLS at
-all (plaintext, a bad signature) is dropped silently, like a client that vanishes
+a refused client sees a closed connection. A client that starts TLS but cannot complete it
+(a bad signature, a stall) is dropped silently, like a client that vanishes
 before sending its request line.
 
 ## Mapping a certificate to an agent
@@ -76,7 +82,11 @@ chain is verified against `caBundle` with the client-auth key usage and the
 worker's clock; TLS session resumption is off, so every connection proves its key.
 
 External PKI works unchanged: point `caBundle` at your corporate CA, Vault PKI or
-SPIRE trust bundle; no Warden-issued credential is needed.
+SPIRE trust bundle; no Warden-issued credential is needed. Every certificate the
+bundle's CAs issue with client-auth usage chains, and corporate CAs often issue
+serverAuth and clientAuth broadly. When the CA is shared, use a **dedicated issuing
+CA** or the SPIRE trust bundle for `caBundle`, or map by `fingerprint` so only the
+certificates you list are accepted.
 
 ## Does a certificate satisfy `identity` require mode?
 
@@ -95,15 +105,22 @@ gives both the user and the machine.
   from the certificate's, the CONNECT is refused with `identity_conflict`
   (403) before challenge, the block list, policy and any dial; the event is
   attributed to the certificate's agent. If they agree, the token is the source.
+- **On a shared worker this means a Warden token is always a conflict over a
+  certificate of another agent.** Warden tokens (including headless tokens) bind
+  to the worker's own agent, so a token presented over a certificate mapped to any
+  agent other than the worker's is `identity_conflict` in every identity mode, on
+  the CONNECT and on a terminated request alike. Per-machine certificates therefore
+  pair with user (IdP) tokens or no token. Binding a token to the machine's key
+  with `cnf x5t#S256` is the planned follow-up.
 - The block list, the agent kill switch, the denylist and default-deny all still
   run after identification. A certificate never allows a destination.
 
 ## Revocation and the kill switch
 
 - A fingerprint in `revoked` is refused at the handshake of every new connection.
-  The set can also be replaced on a running worker through the proxy API
-  (`SetClientCertRevoked`), which also cuts connections already open on their next
-  request.
+  Internally the revoked set is swappable at runtime and applies to connections
+  already open on their next request; no production caller uses that yet (it is
+  the seam for registry-fed revocation, see "Not yet covered").
 - Disabling the mapped agent in the registry cuts only that machine: new
   connections get `agent_disabled`, and an open connection gets it on its next
   request. Other machines sharing the worker are unaffected.

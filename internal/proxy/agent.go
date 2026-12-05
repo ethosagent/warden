@@ -133,5 +133,5 @@ func (p *Proxy) refusedAtCreate(sess *session, ci connIdentity, domain string, p
 // zoneOfConnDisabled reports whether the connection's source zone maps to an
 // agent the registry has disabled (#379).
 func (p *Proxy) zoneOfConnDisabled(ci connIdentity) bool {
-	return ci.zone != nil && ci.zone.agent != "" && p.zoneAgentDisabled(ci.zone.agent)
+	return ci.zone != nil && ci.zone.agent != "" && p.registryAgentDisabled(ci.zone.agent)
 }

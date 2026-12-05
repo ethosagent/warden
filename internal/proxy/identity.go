@@ -3,11 +3,13 @@ package proxy
 import (
 	"context"
 	"encoding/base64"
+	"net/http"
 	"strings"
 	"time"
 
 	"github.com/ethosagent/warden/internal/analytics"
 	"github.com/ethosagent/warden/internal/config"
+	"github.com/ethosagent/warden/internal/denyreason"
 	"github.com/ethosagent/warden/internal/identity"
 )
 
@@ -483,11 +485,19 @@ func (p *Proxy) identityStage(s *requestScope) (endSession bool) {
 	// A verified Warden token and a verified client certificate that name
 	// different agents are a conflict (#378): the machine and the workload on
 	// it disagree about who is calling. An IdP token names no agent.
-	if certTokenConflict(ci.cert, r.claims, r.status) {
+	certConflict := certTokenConflict(ci.cert, r.claims, r.status)
+	if certConflict {
 		r = idResult{status: identity.StatusConflict}
 		p.recordIdentity(identity.StatusConflict, "", string(identity.TokenWarden))
 	}
 	s.idStatus, s.idReason, s.idClaims = r.status, r.reason, r.claims
+	if certConflict {
+		// Refused in every identity mode, not only challenge and require: the
+		// certificate is authentication, so a disagreeing token is never served.
+		p.emitDeny(s, denyreason.IdentityConflict, denyExtra{LatencyMs: s.latencyMs()})
+		s.out.errorJSON(http.StatusForbidden, identityConflictBody)
+		return true
+	}
 	if r.status == identity.StatusValid {
 		// Binding already ran: a Warden token reaching here has act.sub equal to
 		// this worker's agent, so this stamp changes nothing for it and only

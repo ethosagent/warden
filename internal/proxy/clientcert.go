@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"bufio"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
@@ -238,7 +239,7 @@ func (p *Proxy) classify(cc *ClientCerts, certs []*x509.Certificate) certDecisio
 		// than pick one.
 		return certDecision{tag: anonymousCert, reason: denyreason.AgentUnregistered, detail: "ambiguous"}
 	}
-	if p.zoneAgentDisabled(agent) {
+	if p.registryAgentDisabled(agent) {
 		return certDecision{tag: &certTag{agent: agent, fp: fp}, reason: denyreason.AgentDisabled}
 	}
 	return certDecision{tag: &certTag{agent: agent, fp: fp}}
@@ -310,11 +311,22 @@ func (p *Proxy) admitClientCert(conn net.Conn, zci connIdentity, port int) (net.
 	if err := conn.SetDeadline(time.Now().Add(timeout)); err != nil {
 		return conn, zci, false
 	}
-	tc := tls.Server(conn, cc.tlsCfg)
+	// Peek the first byte without consuming it: a TLS record starts with 0x16
+	// (handshake); a plaintext CONNECT starts with "C".
+	pc := &peekConn{Conn: conn, r: bufio.NewReader(conn)}
+	first, err := pc.r.Peek(1)
+	if err != nil {
+		// The client vanished or stalled before sending anything: nothing was
+		// gated, drop silently like the CONNECT floor.
+		return conn, zci, false
+	}
+	if first[0] != tlsRecordHandshake {
+		return p.admitPlaintext(pc, cc, zci, port)
+	}
+	tc := tls.Server(pc, cc.tlsCfg)
 	if err := tc.Handshake(); err != nil {
-		// A client that cannot complete TLS (plaintext, a bad certificate
-		// signature, a stall) gated nothing: drop it, like the CONNECT floor
-		// drops a client that vanishes before its request line.
+		// A client that cannot complete TLS (a bad certificate signature, a
+		// stall) gated nothing: drop it.
 		p.cfg.Metrics.RecordIdentitySource(certResultDenied)
 		return conn, zci, false
 	}
@@ -345,6 +357,48 @@ func (p *Proxy) admitClientCert(conn net.Conn, zci connIdentity, port int) (net.
 		p.cfg.Metrics.RecordIdentitySource(certResultMapped)
 	}
 	return tc, ci, true
+}
+
+// tlsRecordHandshake is the first byte of a TLS handshake record.
+const tlsRecordHandshake = 0x16
+
+// peekConn serves the bytes a bufio.Reader already buffered before reading the
+// connection, so the first byte can be inspected without consuming it.
+type peekConn struct {
+	net.Conn
+	r *bufio.Reader
+}
+
+func (c *peekConn) Read(b []byte) (int, error) { return c.r.Read(b) }
+
+// CloseWrite forwards a half-close to the wrapped connection when it has one.
+func (c *peekConn) CloseWrite() error {
+	if cw, ok := c.Conn.(interface{ CloseWrite() error }); ok {
+		return cw.CloseWrite()
+	}
+	return nil
+}
+
+// admitPlaintext handles a connection that did not start with a TLS handshake.
+// In attribute mode it continues as a plaintext CONNECT, anonymous on the
+// certificate rung (nothing was presented, nothing is refused). In require mode
+// it is an audited cert_required deny, detail "plaintext", and the connection
+// is closed unread.
+func (p *Proxy) admitPlaintext(pc *peekConn, cc *ClientCerts, zci connIdentity, port int) (net.Conn, connIdentity, bool) {
+	ci := zci
+	ci.cert = anonymousCert
+	if cc.require {
+		p.cfg.Metrics.RecordIdentitySource(certResultDenied)
+		p.emitDenyEventDetail(ci, analytics.Event{
+			Timestamp: time.Now(), Port: port, Protocol: "tcp", Reason: string(denyreason.CertRequired),
+		}, "plaintext")
+		return pc, ci, false
+	}
+	if err := pc.SetDeadline(time.Time{}); err != nil {
+		return pc, ci, false
+	}
+	p.cfg.Metrics.RecordIdentitySource(certResultAnonymous)
+	return pc, ci, true
 }
 
 // certConnectConflict refuses a CONNECT whose verified Warden token names a
@@ -380,7 +434,7 @@ func (p *Proxy) certRefused(ci connIdentity) denyreason.Reason {
 	if p.certRevoked(t.fp) {
 		return denyreason.CertUntrusted
 	}
-	if p.zoneAgentDisabled(t.agent) {
+	if p.registryAgentDisabled(t.agent) {
 		return denyreason.AgentDisabled
 	}
 	return ""
