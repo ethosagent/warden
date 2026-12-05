@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1465,26 +1466,27 @@ func TestOverdueFinding(t *testing.T) {
 	}
 }
 
-// failNextInsertMeta wraps a MetaStore and can fail the fresh next key's
-// Insert: the injection point of a rotation whose promotion commits but whose
-// trailing write does not. (failInsertMeta, the InsertIfEmpty one, is the
-// startup's.)
+// failNextInsertMeta wraps a MetaStore and can fail the promote-with-next
+// transaction, the one write that carries a scheduled rotation's fresh next
+// key: the injection point of a rotation whose fresh next row cannot be
+// written. (failInsertMeta, the InsertIfEmpty one, is the startup's.)
 type failNextInsertMeta struct {
 	keys.MetaStore
 	failNextInsert bool
 }
 
-func (f *failNextInsertMeta) Insert(ctx context.Context, rec keys.Record) error {
+func (f *failNextInsertMeta) PromoteWithNext(ctx context.Context, purpose, oldKID string, oldTo keys.State, nextKID string, fresh keys.Record, at time.Time) (bool, error) {
 	if f.failNextInsert {
-		return errors.New("injected: the fresh next key could not be inserted")
+		return false, errors.New("injected: the fresh next key could not be inserted")
 	}
-	return f.MetaStore.Insert(ctx, rec)
+	return f.MetaStore.PromoteWithNext(ctx, purpose, oldKID, oldTo, nextKID, fresh, at)
 }
 
-// TestScheduledRotationPublishFailure: a scheduled rotation whose promotion
-// commits but whose fresh next key cannot be inserted stands too — the old key
-// is retired (not revoked), the next key signs at once, the error carries the
-// stood sentinel, and the scheduler's heal pass refills the empty slot.
+// TestScheduledRotationPublishFailure: a scheduled rotation commits the
+// promotion and the fresh next key in one transaction, so when that write
+// fails nothing stands: the old key keeps signing, the next key is still
+// next, no fresh key is left behind, the error is a plain failure (not
+// ErrRotationStood) and a retry rotates cleanly.
 func TestScheduledRotationPublishFailure(t *testing.T) {
 	e := newEnv(t)
 	e.timings = fastTimings()
@@ -1493,48 +1495,131 @@ func TestScheduledRotationPublishFailure(t *testing.T) {
 	m := e.managerWith(meta, e.store)
 	m.Init(ctx)
 	cli := keys.Actor{Subject: "ops@example.com", AuthMethod: "cli"}
-	rows := e.rows()
-	a0 := kidInState(t, rows, keys.PurposeToken, keys.StateActive)
-	n0 := kidInState(t, rows, keys.PurposeToken, keys.StateNext)
+	before := e.rows()
+	a0 := kidInState(t, before, keys.PurposeToken, keys.StateActive)
+	n0 := kidInState(t, before, keys.PurposeToken, keys.StateNext)
 
-	// Past the prepublish window, with the trailing Insert failing.
 	e.clk.Advance(2 * time.Hour)
 	meta.failNextInsert = true
 	err := m.Rotate(ctx, keys.PurposeToken, keys.RotateOpts{Actor: cli})
 	if err == nil {
-		t.Fatal("the rotation reported success although its next key could not be inserted")
+		t.Fatal("the rotation reported success although its transaction failed")
 	}
-	if !errors.Is(err, keys.ErrRotationStood) {
-		t.Fatalf("the error does not carry the stood sentinel although the promotion committed: %v", err)
+	if errors.Is(err, keys.ErrRotationStood) {
+		t.Errorf("a rolled-back rotation claims to stand: %v", err)
 	}
-	for _, want := range []string{"retired " + a0, "activated " + n0} {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("the error does not state what the rotation did (missing %q): %v", want, err)
+	after := e.rows()
+	if got := kidInState(t, after, keys.PurposeToken, keys.StateActive); got != a0 {
+		t.Fatalf("active = %s, want the old key %s still signing", got, a0)
+	}
+	if got := kidInState(t, after, keys.PurposeToken, keys.StateNext); got != n0 {
+		t.Fatalf("next = %s, want the unpromoted %s", got, n0)
+	}
+	if len(after) != len(before) {
+		t.Errorf("rows = %d, want %d: the failed rotation left a row behind", len(after), len(before))
+	}
+
+	meta.failNextInsert = false
+	if err := m.Rotate(ctx, keys.PurposeToken, keys.RotateOpts{Actor: cli}); err != nil {
+		t.Fatalf("the retry: %v", err)
+	}
+	rows := e.rows()
+	if got := kidInState(t, rows, keys.PurposeToken, keys.StateActive); got != n0 {
+		t.Errorf("active after retry = %s, want %s", got, n0)
+	}
+	kidInState(t, rows, keys.PurposeToken, keys.StateNext)
+}
+
+// interleaveMeta lets a peer manager act at the two edges of A's scheduled
+// promotion, and fails the test if the rotation falls back to separate
+// Promote and Insert writes (the window that let a peer heal a second next
+// key into an active key's empty next slot).
+type interleaveMeta struct {
+	keys.MetaStore
+	t      *testing.T
+	before func()
+	after  func()
+	joint  int
+}
+
+func (i *interleaveMeta) PromoteWithNext(ctx context.Context, purpose, oldKID string, oldTo keys.State, nextKID string, fresh keys.Record, at time.Time) (bool, error) {
+	i.joint++
+	i.before()
+	ok, err := i.MetaStore.PromoteWithNext(ctx, purpose, oldKID, oldTo, nextKID, fresh, at)
+	i.after()
+	return ok, err
+}
+
+func (i *interleaveMeta) Promote(context.Context, string, string, keys.State, string, time.Time) (bool, error) {
+	i.t.Error("a scheduled rotation used the split Promote write")
+	return false, errors.New("split promote")
+}
+
+func (i *interleaveMeta) Insert(context.Context, keys.Record) error {
+	i.t.Error("a scheduled rotation inserted its next key in a separate write")
+	return errors.New("split insert")
+}
+
+// TestPromoteWithNextNoHealWindow: two managers share one store. A rotates
+// while B's scheduler runs right before and right after A's promotion, and a
+// poller reads the table throughout. No read ever sees an active key without
+// a next key, and B never heals a second next key.
+func TestPromoteWithNextNoHealWindow(t *testing.T) {
+	e := newEnv(t)
+	e.timings = fastTimings()
+	ctx := context.Background()
+	peer := e.managerWith(e.anotherMeta(), e.store)
+	var violations atomic.Int64
+	invariant := func(rows []keys.Record) {
+		a := len(kidsByState(rows, keys.PurposeToken, keys.StateActive))
+		n := len(kidsByState(rows, keys.PurposeToken, keys.StateNext))
+		if a != 1 || n != 1 {
+			violations.Add(1)
 		}
 	}
-	if strings.Contains(err.Error(), "revoked") {
-		t.Errorf("a scheduled rotation's error claims a revocation: %v", err)
-	}
+	im := &interleaveMeta{MetaStore: e.anotherMeta(), t: t}
+	im.before = func() { mustSchedule(t, peer); invariant(e.rows()) }
+	im.after = func() { mustSchedule(t, peer); invariant(e.rows()) }
+	a := e.managerWith(im, e.store)
+	a.Init(ctx)
+	peer.Init(ctx)
+	invariant(e.rows())
 
-	after := e.rows()
-	if r := rowFor(t, after, a0); r.State != keys.StateRetired {
-		t.Fatalf("the old key = %s, want retired although the insert failed", r.State)
-	}
-	if got := kidInState(t, after, keys.PurposeToken, keys.StateActive); got != n0 {
-		t.Fatalf("active = %s, want the promoted next %s", got, n0)
-	}
-	if kids := kidsByState(after, keys.PurposeToken, keys.StateNext); len(kids) != 0 {
-		t.Errorf("next rows = %v, want none until the heal pass", kids)
-	}
-	if got := alertsByRule(e.alerts.alerts(), keys.AlertKeyRotationFailed); got != 1 {
-		t.Fatalf("key_rotation_failed alerts = %d, want 1", got)
-	}
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		pm := e.anotherMeta()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			if rows, err := pm.List(ctx); err == nil {
+				invariant(rows)
+			}
+		}
+	}()
 
-	// The heal pass publishes the missing next key and the episode is over.
-	meta.failNextInsert = false
-	mustSchedule(t, m)
-	kidInState(t, e.rows(), keys.PurposeToken, keys.StateNext)
-	if got := alertsByRule(e.alerts.alerts(), keys.AlertKeyRotationFailed); got != 1 {
-		t.Errorf("the healed episode re-raised: %d alerts", got)
+	for range 3 {
+		e.clk.Advance(2 * time.Hour)
+		if err := a.Rotate(ctx, keys.PurposeToken, keys.RotateOpts{}); err != nil {
+			t.Fatalf("Rotate: %v", err)
+		}
+		rows := e.rows()
+		kidInState(t, rows, keys.PurposeToken, keys.StateActive)
+		kidInState(t, rows, keys.PurposeToken, keys.StateNext)
+	}
+	close(stop)
+	<-done
+	if im.joint != 3 {
+		t.Errorf("PromoteWithNext calls = %d, want 3", im.joint)
+	}
+	if n := violations.Load(); n != 0 {
+		t.Errorf("%d reads saw an active key without exactly one next key", n)
+	}
+	if got := alertsByRule(e.alerts.alerts(), keys.AlertKeyRotationFailed); got != 0 {
+		t.Errorf("key_rotation_failed alerts = %d, want 0", got)
 	}
 }

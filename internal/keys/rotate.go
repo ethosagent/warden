@@ -391,8 +391,10 @@ func (m *Manager) rotateLocked(ctx context.Context, purpose string, actor Actor,
 // us to (ErrConflict) leaves the work to the winner with nothing half-applied.
 //
 // A scheduled rotation writes the fresh next key's material before anything
-// changes, so a failing store leaves the current key signing and nothing
-// half-rotated. An emergency cannot afford that: the compromised key must stop
+// changes and commits its row in the same transaction as the promotion
+// (MetaStore.PromoteWithNext): a failing store leaves the current key signing
+// and nothing half-rotated, and no peer sees an active key with an empty next
+// slot. An emergency cannot afford that: the compromised key must stop
 // signing at the earliest instant, so the promotion transaction runs first and
 // the fresh next key is published only after it — a publishing failure there
 // leaves an active key and an empty next slot (the scheduler's heal pass
@@ -420,8 +422,16 @@ func (m *Manager) promoteLocked(ctx context.Context, purpose string, next, old R
 	}
 	// One transaction: old retires (is revoked) and next activates together,
 	// or not at all — a lost race wrote nothing, and an error rolled
-	// everything back.
-	changed, err := m.cfg.Meta.Promote(ctx, purpose, oldKID, retireTo, next.KID, now)
+	// everything back. A scheduled rotation's fresh next key is inserted in
+	// the same transaction, so no peer ever sees an active key with an empty
+	// next slot; an emergency publishes its next key afterwards.
+	var changed bool
+	var err error
+	if generated {
+		changed, err = m.cfg.Meta.PromoteWithNext(ctx, purpose, oldKID, retireTo, next.KID, rec, now)
+	} else {
+		changed, err = m.cfg.Meta.Promote(ctx, purpose, oldKID, retireTo, next.KID, now)
+	}
 	if err != nil {
 		return abandon(err)
 	}
@@ -445,16 +455,6 @@ func (m *Manager) promoteLocked(ctx context.Context, purpose string, next, old R
 			return rotationStoodErr(purpose, oldKID, next.KID, emergency, err)
 		}
 		return nil
-	}
-	if err := m.cfg.Meta.Insert(ctx, rec); err != nil {
-		// The promotion committed, so this rotation stands too — scheduled or
-		// not: the old key left the slot and the next key signs, and only the
-		// fresh next is missing until the scheduler heals it. The generated
-		// material goes (a key with no row must not linger) and the snapshot
-		// switches to the committed rows at once.
-		m.discard(ctx, purpose, rec.KID)
-		_ = m.adoptLocked(ctx, purpose)
-		return rotationStoodErr(purpose, oldKID, next.KID, emergency, err)
 	}
 	m.noteGenerated(ctx, rec, actor)
 	return nil

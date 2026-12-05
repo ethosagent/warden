@@ -81,6 +81,11 @@ func (c *countingKeyMeta) Promote(ctx context.Context, purpose, oldKID string, o
 	return c.MetaStore.Promote(ctx, purpose, oldKID, oldTo, nextKID, at)
 }
 
+func (c *countingKeyMeta) PromoteWithNext(ctx context.Context, purpose, oldKID string, oldTo keys.State, nextKID string, fresh keys.Record, at time.Time) (bool, error) {
+	c.n.Add(1)
+	return c.MetaStore.PromoteWithNext(ctx, purpose, oldKID, oldTo, nextKID, fresh, at)
+}
+
 func (c *countingKeyMeta) DataVersion(ctx context.Context) (int64, error) {
 	c.n.Add(1)
 	return c.MetaStore.DataVersion(ctx)
