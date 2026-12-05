@@ -1028,7 +1028,9 @@ creates the session, so offboarding can later refresh it to detect disabled user
 - Each stored link logs `idp_link_stored` with `user_key`, `ref` and
   `generation`; with admin audit on it records `user.idp_linked` (target
   `idp_link`, `target_ref` the user key). The token is never logged or recorded.
-  `GET /portal` shows the link status, generation and when to sign in again.
+  `GET /portal` shows the link status, generation and when to sign in again;
+  `GET /portal/api/me` reports `link.status` (`linked`, `missing`, `unknown` on a
+  read error, `disabled` with the IdP link off) and `link.relinkDueAt`.
 
 ### Portal session middleware
 
@@ -1100,6 +1102,13 @@ and no table, goroutine or wire field is added.
   `scopes_count`, `outcome`, `reason`); never a state, verifier, challenge or
   cookie value. The in-memory counter `warden_cp_oauth_connect_total{provider,
   stage, outcome}` is exposed by `Server.OAuthConnectCounts`.
+### End-to-end test
+
+`make e2e-identity-scenario NAME=TestPortalSignIn` runs the portal sign-in
+against the L2 identity stack (real Dex with the seeded LDAP users, the
+`warden-portal` client, `consent.store` on a fake AWS Secrets Manager); see
+[docker-end-to-end.md](docker-end-to-end.md) "The L2 identity stack", next to
+the console SSO tests (`make e2e-identity-scenario NAME=TestConsoleSSO`).
 
 ## API keys (`console.apiKeys`)
 
