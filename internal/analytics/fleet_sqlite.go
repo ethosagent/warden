@@ -165,13 +165,13 @@ var fleetColumnMigrations = []struct{ name, ddl string }{
 	// whether the request was replayed once after a 401. Provider id only.
 	{"user_token_provider", `ALTER TABLE events ADD COLUMN user_token_provider TEXT NOT NULL DEFAULT ''`},
 	{"user_token_retried", `ALTER TABLE events ADD COLUMN user_token_retried INTEGER NOT NULL DEFAULT 0`},
+	// W-P3-PUL-07: the per-user limit rule that applied (worker Event.LimitRule).
+	// agent_id was in the original schema; ingest now fills it.
+	{"limit_rule", `ALTER TABLE events ADD COLUMN limit_rule TEXT NOT NULL DEFAULT ''`},
 	// #379: where the event's agent came from (token|zone|anonymous) and the
 	// agent a source-IP zone mapped to. Agent id and bounded enum only, never an IP.
 	{"identity_source", `ALTER TABLE events ADD COLUMN identity_source TEXT NOT NULL DEFAULT ''`},
 	{"source_zone", `ALTER TABLE events ADD COLUMN source_zone TEXT NOT NULL DEFAULT ''`},
-	// W-P3-PUL-07: the per-user limit rule that applied (worker Event.LimitRule).
-	// agent_id was in the original schema; ingest now fills it.
-	{"limit_rule", `ALTER TABLE events ADD COLUMN limit_rule TEXT NOT NULL DEFAULT ''`},
 }
 
 // addColumnIfAbsent runs ddl (an ALTER TABLE ADD COLUMN) only when the events

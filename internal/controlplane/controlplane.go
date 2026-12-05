@@ -1071,6 +1071,7 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 	s.noteGroupPolicy(principal.ProxyID, caps)
 	s.noteIdentityChallenge(principal.ProxyID, caps)
 	s.noteIdentityRequire(principal.ProxyID, agentID, caps)
+	s.noteSourceZones(principal.ProxyID, caps)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -2014,6 +2015,17 @@ type identityYAML struct {
 	InternalIssuerURL  string      `yaml:"internalIssuerURL,omitempty"`
 	AcceptDexTokens    *bool       `yaml:"acceptDexTokens,omitempty"`
 	SignIn             *signInYAML `yaml:"signIn,omitempty"`
+	// Source-IP zones (#379). Dropping these here would silently remove a deny
+	// fence from the fleet on the next dashboard settings write.
+	SourceMappings []sourceMappingYAML `yaml:"sourceMappings,omitempty"`
+	UnmappedSource string              `yaml:"unmappedSource,omitempty"`
+	LogSourceIP    bool                `yaml:"logSourceIp,omitempty"`
+}
+
+// sourceMappingYAML mirrors config.SourceMapping.
+type sourceMappingYAML struct {
+	CIDR  string `yaml:"cidr"`
+	Agent string `yaml:"agent"`
 }
 
 // signInYAML mirrors config.SignInSettings (challenge-mode sign-in tuning).
@@ -2031,6 +2043,10 @@ func newIdentityYAML(in config.IdentitySettings) identityYAML {
 		AllowedAZP: in.AllowedAZP, JWKSURL: in.JWKSURL, GroupsClaim: in.GroupsClaim,
 		ClockSkewSeconds: in.ClockSkewSeconds, MaxTokenTTLSeconds: in.MaxTokenTTLSeconds,
 		InternalIssuerURL: in.InternalIssuerURL, AcceptDexTokens: in.AcceptDexTokens,
+		UnmappedSource: in.UnmappedSource, LogSourceIP: in.LogSourceIP,
+	}
+	for _, m := range in.SourceMappings {
+		out.SourceMappings = append(out.SourceMappings, sourceMappingYAML{CIDR: m.CIDR, Agent: m.Agent})
 	}
 	if si := in.SignIn; si != nil {
 		out.SignIn = &signInYAML{ClientID: si.ClientID, Scopes: si.Scopes, MaxPending: si.MaxPending, StartsPerMinute: si.StartsPerMinute}

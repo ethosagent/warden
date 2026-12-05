@@ -308,7 +308,7 @@ func (p *Proxy) handleConn(conn net.Conn) {
 
 	// A disabled agent refuses every CONNECT first, in every identity mode:
 	// before identity resolution, the block list, the policy and any dial.
-	if p.connectAgentDisabled(conn, domain, port) {
+	if p.connectAgentDisabled(conn, zci, domain, port) {
 		return
 	}
 

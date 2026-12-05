@@ -30,8 +30,9 @@ const (
 	// (W-P2-WBND-02); 5 adds limit_rule and lets agent_id come from the event
 	// (W-P3-PUL-02); 6 adds the user_rate_limited reason (W-P3-PUL-03); 7
 	// adds the user_cost_limited and user_cost_unmeasurable reasons
-	// (W-P3-PUL-04).
-	SchemaRev = 7
+	// (W-P3-PUL-04); 8 adds identity_source and source_zone and the
+	// source_unmapped reason (#379).
+	SchemaRev = 8
 )
 
 // QueryMode says what FromEvent may record of the request query.
@@ -121,8 +122,13 @@ type Record struct {
 	Compliance    []string `json:"compliance,omitempty"`
 	JudgeReason   string   `json:"judge_reason,omitempty"`
 	LimitRule     string   `json:"limit_rule,omitempty"`
-	User          *User    `json:"user,omitempty"`
-	Truncated     bool     `json:"truncated,omitempty"`
+	// IdentitySource and SourceZone are the source-IP zone attribution (#379),
+	// present only while a zone map is configured. SourceZone is an agent id,
+	// never an address.
+	IdentitySource string `json:"identity_source,omitempty"`
+	SourceZone     string `json:"source_zone,omitempty"`
+	User           *User  `json:"user,omitempty"`
+	Truncated      bool   `json:"truncated,omitempty"`
 }
 
 // excludedEventFields lists the analytics.Event fields deliberately NOT mapped
@@ -184,6 +190,9 @@ func FromEvent(ev analytics.Event, m Meta, q QueryMode) Record {
 		Compliance:    boundedList(ev.Compliance),
 		JudgeReason:   cut(stripControl(ev.JudgeReason), maxJudgeBytes),
 		LimitRule:     cut(ev.LimitRule, maxFieldBytes),
+
+		IdentitySource: cut(ev.IdentitySource, maxFieldBytes),
+		SourceZone:     cut(ev.SourceZone, maxFieldBytes),
 	}
 	// The event's agent (the request's verified agent) wins over the worker's.
 	if ev.AgentID != "" {

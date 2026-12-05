@@ -56,11 +56,11 @@ func (p *Proxy) trackSession(ci connIdentity) bool {
 // the policy check, any dial and the 200. One atomic load when the agent is
 // enabled. It records the deny through the shared chokepoint and answers a JSON
 // 403.
-func (p *Proxy) connectAgentDisabled(w io.Writer, domain string, port int) bool {
+func (p *Proxy) connectAgentDisabled(w io.Writer, ci connIdentity, domain string, port int) bool {
 	if !p.agentDisabled.Load() {
 		return false
 	}
-	p.emitDenyEvent(connIdentity{}, analytics.Event{
+	p.emitDenyEvent(ci, analytics.Event{
 		Timestamp: time.Now(),
 		Domain:    domain,
 		Port:      port,

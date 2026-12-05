@@ -66,7 +66,7 @@ looked up as the IPv4 address.
 | key | meaning |
 | --- | --- |
 | `sourceMappings[].cidr` | An IPv4 or IPv6 prefix, written without host bits (`10.0.4.0/24`, not `10.0.4.5/24`). |
-| `sourceMappings[].agent` | The agent id to attribute the connection to. It must be listed under `agents:` or registered (and not disabled) in the control plane. |
+| `sourceMappings[].agent` | The agent id to attribute the connection to. It must be listed under `agents:` (an entry with just an `id` is enough), and must not be disabled in the registry. A registry-only agent cannot be checked when the file loads, so list it here too. |
 | `unmappedSource` | `tag-anonymous` (default) or `deny`. |
 | `logSourceIp` | `true` adds the raw peer address to decision log lines. Default `false`. |
 
@@ -77,9 +77,11 @@ map):
 - **Longest prefix wins.** `10.0.0.0/8` and `10.0.4.0/24` may both be mapped;
   a source in `10.0.4.0/24` takes the narrower one.
 - Two mappings with the **same prefix** are an error: the tie is ambiguous.
-- `0.0.0.0/0` and `::/0` are refused: a mapping that matches every source is
-  not a zone. List the ranges you trust.
-- A mapped agent that is unknown, or disabled in the registry, is refused. An
+- Catch-all prefixes are refused: IPv4 prefixes shorter than `/8` and IPv6
+  prefixes shorter than `/16` (so `0.0.0.0/0`, `::/0` and halves such as
+  `0.0.0.0/1` plus `128.0.0.0/1` all fail). A mapping that matches every source
+  is not a zone. List the ranges you trust.
+- A mapped agent that is not listed under `agents:`, or is disabled in the registry, is refused at load. An
   agent disabled **later** refuses its own zone: new connections from it are
   closed at accept with the existing `agent_disabled` reason, and a request on an
   already open connection is refused on its next request. (An already open raw
@@ -88,7 +90,14 @@ map):
 
 The block is distributed to managed workers with the other `identity:` settings.
 A change applies to **new connections only**; a connection already accepted keeps
-the zone it was accepted with.
+the zone it was accepted with. That includes turning `logSourceIp` off: open
+connections keep logging the address until they close.
+
+**Mixed fleets.** A worker without the `identity/source-zones-v1` capability
+ignores these keys, so it admits unmapped sources even when `unmappedSource:
+deny` is served. The control plane logs `worker_lacks_source_zones` (proxy id
+only) once per worker per policy version while a strict fence is served. Upgrade
+every worker before relying on the fence.
 
 ## Attribution
 
@@ -100,6 +109,9 @@ carries:
 | `agent_id` | The mapped agent. For an unmapped source, the worker's own bound agent, as without zones. |
 | `identity_source` | Where `agent_id` came from: `zone`, `token` (a verified agent-bound token won) or `anonymous` (the source is in no zone). Present only while zones are configured. |
 | `source_zone` | The mapped agent id of the source's zone (the reference, never the address). Empty for an unmapped source. |
+
+Unmapped sources keep the worker's own `agent_id`, exactly as without zones, so
+to find them filter on `identity_source: anonymous`, not on `agent_id`.
 
 **Precedence.** A verified agent-bound token wins over the zone: the event's
 `agent_id` is the token's agent and `identity_source` is `token`. When the zone
@@ -115,6 +127,14 @@ or metrics. With `logSourceIp: true` it is added to decision **log** lines
 Metrics: `warden.identity.source.total{result}`, one count per accepted
 connection, `result` being `mapped`, `anonymous` or `denied`. There is no agent,
 zone or address label (Prometheus: `warden_identity_source_total`).
+
+## What a zone does not change
+
+Zone attribution is for records only. It does **not** select policy for the
+mapped agent: the judge's natural-language agent policy, per-user limits and the
+identity mode (`off`, `attribute`, `challenge`, `require`) all keep keying on the
+agent the **worker** is bound to, not on the zone's agent. To enforce a different
+policy for a machine class, run a worker for that class.
 
 ## Strict mode
 

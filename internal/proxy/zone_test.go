@@ -448,3 +448,22 @@ func TestZone_TransparentListeners(t *testing.T) {
 		t.Errorf("transparent allow event = %+v, want attributed to the zone", ev)
 	}
 }
+
+// A deny that happens after accept still carries the zone: the bound agent's
+// kill switch answers a CONNECT, and the event names the zone's agent.
+func TestZone_BoundAgentDisabledDenyKeepsAttribution(t *testing.T) {
+	e := zoneEnv(t, IdentityModeOff, false, "127.0.0.0/8", "ci-runners")
+	e.p.SetAgentDisabled(true)
+	conn, _, status, err := e.dialConnectTo(idHost, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	if !strings.Contains(status, "403") {
+		t.Fatalf("status = %q, want 403", status)
+	}
+	evs := waitAgentDisabledEvents(t, e.store, 1)
+	if len(evs) != 1 || evs[0].AgentID != "ci-runners" || evs[0].IdentitySource != "zone" {
+		t.Errorf("events = %+v, want the deny attributed to the zone", evs)
+	}
+}
