@@ -683,3 +683,21 @@ func TestClientCert_SourceOfPrecedence(t *testing.T) {
 		}
 	}
 }
+
+// The per-request cost of certificate identity is a pointer read and map
+// probes: no allocation, no lock.
+func TestClientCert_RequestPathDoesNotAllocate(t *testing.T) {
+	p := &Proxy{}
+	p.cfg.AgentID = "worker"
+	p.SetClientCertRevoked([]string{strings.Repeat("ab", 32)})
+	p.SetZoneAgentsDisabled([]string{"other"})
+	ci := connIdentity{cert: &certTag{agent: "machine-a"}, zone: &zoneTag{agent: "z"}}
+	if n := testing.AllocsPerRun(100, func() {
+		if p.certRefused(ci) != "" || p.agentIDFor(ci) != "machine-a" {
+			t.Fatal("unexpected refusal or attribution")
+		}
+		_, _ = ci.sourceOf()
+	}); n != 0 {
+		t.Errorf("allocs per request = %v, want 0", n)
+	}
+}
