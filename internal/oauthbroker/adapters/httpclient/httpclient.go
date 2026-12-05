@@ -6,20 +6,19 @@
 // credentials are never forwarded), is bound by the caller's context plus a
 // hard 10s cap, and caps response bodies at MaxBodyBytes+1.
 //
-// It is not a general provider client: the authorization-code exchange through
-// golang.org/x/oauth2 needs an *http.Client, and GitHub's revoke is a DELETE
-// with a JSON body, so those tickets build their own constructor over the same
-// SafeDialer policy.
+// It serves every provider call of the broker: the authorization-code exchange
+// (adapters/exchange builds on it), the refresh_token grant, GitHub's revoke (a
+// DELETE with a JSON body, through Do) and the account userinfo GET.
 package httpclient
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"errors"
 	"io"
 	"net"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/ethosagent/warden/internal/oauthbroker"
@@ -38,7 +37,10 @@ const MaxBodyBytes = oauthbroker.MaxProviderResponseBytes
 // Poster implements oauthbroker.FormPoster.
 type Poster struct{ rt http.RoundTripper }
 
-var _ oauthbroker.FormPoster = (*Poster)(nil)
+var (
+	_ oauthbroker.FormPoster = (*Poster)(nil)
+	_ oauthbroker.Requester  = (*Poster)(nil)
+)
 
 // New builds the Poster. allowPrivate lists CIDRs exempted from the SSRF
 // blocklist (an operator's GitHub Enterprise Server on a private network, or
@@ -66,16 +68,37 @@ func New(allowPrivate []string, resolver proxy.NameResolver) (*Poster, error) {
 
 // PostForm implements oauthbroker.FormPoster.
 func (p *Poster) PostForm(ctx context.Context, r oauthbroker.FormRequest) (int, []byte, error) {
+	return p.Do(ctx, oauthbroker.Request{
+		Method: http.MethodPost, URL: r.URL, Body: []byte(r.Form),
+		ContentType: "application/x-www-form-urlencoded",
+		BasicUser:   r.BasicUser, BasicPass: r.BasicPass,
+	})
+}
+
+// Do implements oauthbroker.Requester over the same hardened transport.
+func (p *Poster) Do(ctx context.Context, r oauthbroker.Request) (int, []byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, HardTimeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, r.URL, strings.NewReader(r.Form))
+	var body io.Reader
+	if len(r.Body) > 0 {
+		body = bytes.NewReader(r.Body)
+	}
+	req, err := http.NewRequestWithContext(ctx, r.Method, r.URL, body)
 	if err != nil {
 		return 0, nil, errBadRequest
 	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if len(r.Body) > 0 && r.ContentType != "" {
+		req.Header.Set("Content-Type", r.ContentType)
+	}
 	req.Header.Set("Accept", "application/json")
+	if r.Accept != "" {
+		req.Header.Set("Accept", r.Accept)
+	}
 	if r.BasicUser != "" {
 		req.SetBasicAuth(r.BasicUser, r.BasicPass)
+	}
+	if r.Bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+r.Bearer)
 	}
 	resp, err := p.rt.RoundTrip(req)
 	if err != nil {
@@ -86,7 +109,11 @@ func (p *Poster) PostForm(ctx context.Context, r oauthbroker.FormRequest) (int, 
 		return 0, nil, err
 	}
 	defer resp.Body.Close()
-	b, err := io.ReadAll(io.LimitReader(resp.Body, MaxBodyBytes+1))
+	limit := int64(MaxBodyBytes)
+	if r.MaxBytes > 0 && r.MaxBytes < MaxBodyBytes {
+		limit = int64(r.MaxBytes)
+	}
+	b, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
 		return 0, nil, err
 	}

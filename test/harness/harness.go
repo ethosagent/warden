@@ -199,6 +199,10 @@ type H struct {
 	// offboardingMode (WithOffboarding) is consent.offboarding.mode ("" omits
 	// the block: mode off).
 	offboardingMode string
+	// oauthDomains and oauthEmailMatch (WithOAuthAccountRules) are the google
+	// provider's allowedAccountDomains and requireEmailMatch.
+	oauthDomains    []string
+	oauthEmailMatch bool
 	// userStoreAWS is the AWS account behind consent.store (WithConsent): the
 	// CP-only user credential store the IdP link writes to.
 	userStoreAWS *fakes.FakeAWSSecretsClient
