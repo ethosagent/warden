@@ -324,6 +324,15 @@ type WorkerView struct {
 	// the worker does not advertise identity/require-v1: it keeps attribute mode
 	// and lets token-less traffic through. Set by the control plane per snapshot.
 	NoIdentityRequire bool `json:"noIdentityRequire"`
+	// SignedBundleAsked is true when the worker sent the signed-bundle Accept
+	// header to a control plane that serves no bundles (the input of
+	// NoSignedBundles).
+	SignedBundleAsked bool `json:"-"`
+	// NoSignedBundles is true when the worker asked for a signed bundle and the
+	// control plane serves none (--bundles=off): the worker cannot load policy
+	// until the control plane signs or the worker drops its pins. Set by the
+	// control plane per snapshot.
+	NoSignedBundles bool `json:"noSignedBundles"`
 	// NoUserSecrets is true when the served bundle carries per-user secret
 	// mappings for the worker's agent and the worker does not advertise
 	// usersecrets/v1: it forwards the placeholder and may keep serving a cached
