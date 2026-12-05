@@ -177,6 +177,9 @@ type H struct {
 	// identityMode (WithIdentity) is the default identity mode distributed to
 	// the workers; "" means no identity block at all.
 	identityMode string
+	// identityLocalOnly (WithLocalIdentity) keeps the identity block out of the
+	// control plane's config: only the workers' own policy carries it.
+	identityLocalOnly bool
 	// signIn (WithSignIn) is the identity.signIn block distributed with the
 	// identity block; nil means the defaults.
 	signIn *config.SignInSettings

@@ -462,3 +462,102 @@ func TestSettingsApplierChallenge(t *testing.T) {
 		t.Errorf("warning mentions a token:\n%s", buf.String())
 	}
 }
+
+// TestSettingsApplierKeepsLocalIdentity pins the rule for a control plane that
+// distributes no identity block: a changed long-poll keeps the worker's local
+// identity block and agents instead of turning identity off (issue #617), and a
+// control plane that stops distributing identity returns the worker to its
+// local config rather than leaving the last distributed one in place.
+func TestSettingsApplierKeepsLocalIdentity(t *testing.T) {
+	local := config.IdentitySettings{DefaultMode: "attribute", Issuer: "http://local.test", Audience: "warden", InternalIssuerURL: "http://local.test"}
+
+	t.Run("changed poll without identity keeps the local identity", func(t *testing.T) {
+		a, fake, _, _, _ := identityApplier(t)
+		a.pol.Identity = local
+		a.identity.apply(a.pol.Identity, a.pol.Agents)
+		for _, boot := range []bool{false, true} {
+			fake.settings = &config.SettingsWire{DLP: &config.DLPSettings{Mode: config.DLPModeMonitor}}
+			a.apply(boot)
+			if a.identity.live.mode != proxy.IdentityModeAttribute {
+				t.Fatalf("boot=%v: identity mode = %q, want the local attribute", boot, a.identity.live.mode)
+			}
+		}
+	})
+
+	t.Run("CP per-agent require with no identity block is applied", func(t *testing.T) {
+		for _, boot := range []bool{false, true} {
+			a, fake, _, _, _ := identityApplier(t)
+			fake.settings = &config.SettingsWire{Agents: []config.AgentSettings{{ID: "default", Identity: "require"}}}
+			a.apply(boot)
+			if a.identity.live.mode != proxy.IdentityModeRequire {
+				t.Fatalf("boot=%v: identity mode = %q, want the CP's require", boot, a.identity.live.mode)
+			}
+		}
+	})
+
+	t.Run("CP mode on another agent keeps the local identity", func(t *testing.T) {
+		for _, boot := range []bool{false, true} {
+			a, fake, _, _, _ := identityApplier(t)
+			a.pol.Identity = local
+			a.identity.apply(a.pol.Identity, a.pol.Agents)
+			fake.settings = &config.SettingsWire{Agents: []config.AgentSettings{{ID: "payments", Identity: "require"}}}
+			a.apply(boot)
+			if a.identity.live.mode != proxy.IdentityModeAttribute {
+				t.Fatalf("boot=%v: identity mode = %q, want the local attribute", boot, a.identity.live.mode)
+			}
+		}
+	})
+
+	t.Run("CP per-agent off for this agent beats a local require", func(t *testing.T) {
+		a, fake, _, _, _ := identityApplier(t)
+		a.pol.Identity = local
+		a.pol.Agents = []config.AgentPolicy{{ID: "default", Identity: "require"}}
+		a.identity.apply(a.pol.Identity, a.pol.Agents)
+		fake.settings = &config.SettingsWire{Agents: []config.AgentSettings{{ID: "default", Identity: "off"}}}
+		a.Apply()
+		if a.identity.live.mode != proxy.IdentityModeOff {
+			t.Fatalf("identity mode = %q, want the CP's off", a.identity.live.mode)
+		}
+	})
+
+	t.Run("local per-agent mode survives a policy save", func(t *testing.T) {
+		a, fake, _, _, _ := identityApplier(t)
+		a.pol.Identity = local
+		a.pol.Agents = []config.AgentPolicy{{ID: "default", Identity: "require"}}
+		a.identity.apply(a.pol.Identity, a.pol.Agents)
+		// The CP sends no identity block and no per-agent identity mode (its agents
+		// entry only carries other fields): the local per-agent mode stands.
+		fake.settings = &config.SettingsWire{Agents: []config.AgentSettings{{ID: "default"}}}
+		a.Apply()
+		if a.identity.live.mode != proxy.IdentityModeRequire {
+			t.Fatalf("identity mode = %q, want the local per-agent require", a.identity.live.mode)
+		}
+	})
+
+	t.Run("CP stops distributing identity: back to local", func(t *testing.T) {
+		a, fake, _, _, _ := identityApplier(t)
+		a.pol.Identity = local
+		a.identity.apply(a.pol.Identity, a.pol.Agents)
+		fake.settings = identityWire("http://cp.test") // CP: attribute via the agent entry
+		a.Apply()
+		if a.identity.live.mode != proxy.IdentityModeAttribute || a.identity.live.key.issuer != "http://cp.test" {
+			t.Fatalf("live = %q issuer %q, want the CP's attribute", a.identity.live.mode, a.identity.live.key.issuer)
+		}
+		fake.settings = &config.SettingsWire{}
+		a.Apply()
+		if a.identity.live.mode != proxy.IdentityModeAttribute || a.identity.live.key.issuer != "http://local.test" {
+			t.Fatalf("live = %q issuer %q, want the local config back", a.identity.live.mode, a.identity.live.key.issuer)
+		}
+	})
+
+	t.Run("no local identity and no CP identity stays off", func(t *testing.T) {
+		a, fake, _, _, _ := identityApplier(t)
+		fake.settings = identityWire("http://cp.test")
+		a.Apply()
+		fake.settings = &config.SettingsWire{}
+		a.Apply()
+		if a.identity.live.mode != proxy.IdentityModeOff {
+			t.Fatalf("identity mode = %q, want off", a.identity.live.mode)
+		}
+	})
+}

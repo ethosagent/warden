@@ -44,6 +44,10 @@ type policyServer struct {
 	// lintWarned holds the per-user limit lint warnings already logged, so a
 	// reload logs each distinct one once.
 	lintWarned sync.Map
+	// scopedNoIDWarned is the scoped-entry count last warned about while the
+	// served policy has no identity block (0 = none), so the WARN repeats only
+	// when that count changes or the block comes and goes.
+	scopedNoIDWarned atomic.Int64
 
 	// overlays are applied in order by loadPolicy after the base wire is built.
 	// overlayMu guards appends; sealed is set by the first Refresh or ServePolicy,
@@ -290,6 +294,7 @@ func (ps *policyServer) refreshLocked(ctx context.Context, resign bool) {
 		// linted here, when it is applied.
 		ps.lintServed(wire)
 	}
+	ps.lintScopedWithoutIdentity(wire)
 	etag := etagFor(wire)
 	ps.recordPublish(ctx, head, etag, fps)
 	ps.watch.set(wire, etag, fps)
@@ -543,6 +548,34 @@ func (ps *policyServer) lintServed(w policyWire) {
 			ps.logger.Warn("control plane: " + msg)
 		}
 	}
+}
+
+// lintScopedWithoutIdentity warns, once, when the served policy has group- or
+// user-scoped allow entries but no identity block. Workers then keep their own
+// local identity config, and a worker without one denies every scoped entry
+// (identity_required). It logs no group or user names.
+func (ps *policyServer) lintScopedWithoutIdentity(w policyWire) {
+	if w.Settings != nil && w.Settings.Identity != nil {
+		ps.scopedNoIDWarned.Store(0) // re-arm: removing the block later warns again
+		return
+	}
+	n := 0
+	for _, e := range w.Allowlist {
+		if isScopedEntry(e) {
+			n++
+		}
+	}
+	n += len(w.ScopedAllowlist)
+	if n == 0 {
+		ps.scopedNoIDWarned.Store(0)
+		return
+	}
+	if ps.scopedNoIDWarned.Swap(int64(n)) == int64(n) {
+		return
+	}
+	ps.logger.Warn("control plane: policy has group- or user-scoped allow entries but the control plane distributes no identity block; "+
+		"workers keep their local identity config, and a worker with identity off denies every scoped entry (identity_required)",
+		"scopedEntries", n)
 }
 
 // lintPolicyOfWire is the policy LintUserLimits needs from a served wire: the
