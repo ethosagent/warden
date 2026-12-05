@@ -73,6 +73,9 @@ type policyServer struct {
 	// /policy is the code it was before bundles existed. Set once at wiring
 	// time, before the first Refresh.
 	bundles *bundlePublisher
+	// onUnsignedAsk is called with the worker's id when a worker asks for a
+	// signed bundle while bundles is nil. Set once at wiring time; may be nil.
+	onUnsignedAsk func(proxyID string)
 	// now is the clock the envelope's expiry is checked against.
 	now func() time.Time
 	// refreshMu serializes Refresh end to end (load, publish-log append, sign,
@@ -602,6 +605,11 @@ func (ps *policyServer) ServePolicy(w http.ResponseWriter, r *http.Request) {
 			writeBundleError(w, http.StatusNotAcceptable, "signed_bundle_required")
 			return
 		}
+	}
+	// Bundles off: a worker that pinned keys asked for a signed bundle this
+	// control plane will never serve, and would otherwise stall silently.
+	if ps.bundles == nil && ps.onUnsignedAsk != nil && acceptsBundle(r) {
+		ps.onUnsignedAsk(principal.ProxyID)
 	}
 	ps.longPoll(w, r, principal, inm, wait, ps.legacyView)
 }

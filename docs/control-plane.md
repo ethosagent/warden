@@ -198,6 +198,28 @@ closed, not open:
   `require`, a worker on the opt-out) is a failed pull with a hint to pin.
 - An upgraded worker with no pins and no opt-out does not start.
 
+**A pinned worker stalls against an unsigned control plane.** When the control
+plane resolved `--bundles` to `off` (the opt-out, or a missing prerequisite named
+in the startup WARN) and a worker pulls `/policy` with the signed-bundle `Accept`
+header, the worker rejects the unsigned policy and keeps waiting. The control
+plane says so in two places:
+
+- One Finding, `bundle_unsigned_requested` (medium, rule `bundle_unsigned_requested`,
+  dedup key `bundle_unsigned_requested:<proxy id>`), per worker. The evidence is
+  the worker id and `bundles_mode=off`, nothing else. It is raised on the worker's
+  first pull after the control plane booted and again at most once a day while the
+  worker keeps asking (the stored alert auto-resolves after 15 minutes, like other
+  one-shot Findings). The state lives in memory: restart the control plane with
+  signed bundles and no further Finding is raised.
+- The fleet view flags the worker "signed bundle requested, control plane unsigned"
+  (`noSignedBundles`). The flag clears once the control plane serves bundles.
+
+Fix: give the control plane its prerequisites (`--state-dir`,
+`--policy-store=versioned`, `keys.enabled: true`) and drop `--bundles=off`, or
+remove the worker's `bundleKeysFile`/`bundleKeys` pins and set
+`requireSignedBundles: false` until it is ready. `/healthz` is not degraded by
+this: the control plane itself is healthy and a restart would not help.
+
 **Mixed-version fleets.** Mixed is safe only through `--bundles=offer`. Against a
 control plane on `require`, a worker without pins keeps its in-memory policy until
 it restarts, then denies all traffic. Against an old control plane (`--bundles`

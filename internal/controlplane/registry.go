@@ -34,6 +34,11 @@ type workerState struct {
 	agentID         string   // the agent the worker says it serves (latest heartbeat; valid or empty)
 	identityMode    string   // the identity mode the worker says it runs (latest heartbeat; enum or empty)
 	bundle          WorkerBundle
+	// askedSignedBundle is set when a policy pull sent the signed-bundle Accept
+	// header to a control plane that serves none (bundles off); findingAt is
+	// when its Finding was last published. In memory: a restart starts over.
+	askedSignedBundle bool
+	findingAt         time.Time
 	// loggedReject is the rejection reason last logged for the worker and
 	// aheadLogged whether the ahead-of-head ERROR was logged, so each is
 	// logged once per change, not once per heartbeat (NoteBundleSignals).
@@ -75,6 +80,27 @@ func (r *WorkerRegistry) SeenPolicyPull(proxyID string) {
 	now := r.now()
 	w := r.touch(proxyID, now)
 	w.lastPolicyPull = now
+}
+
+// NoteSignedBundleAsk records that the worker asked for a signed bundle from a
+// control plane that serves none. It returns true when the caller should raise
+// the unsigned-bundle Finding: the first ask, and again after
+// unsignedBundleRefinding while the worker keeps asking. A blank proxyID is
+// ignored.
+func (r *WorkerRegistry) NoteSignedBundleAsk(proxyID string) bool {
+	if proxyID == "" {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := r.now()
+	w := r.touch(proxyID, now)
+	w.askedSignedBundle = true
+	if !w.findingAt.IsZero() && now.Sub(w.findingAt) < unsignedBundleRefinding {
+		return false
+	}
+	w.findingAt = now
+	return true
 }
 
 // SeenIngest records that the named worker forwarded n analytics events.
@@ -194,6 +220,16 @@ func FlagBundleState(views []dashboard.WorkerView, headSeq int64) {
 	}
 }
 
+// FlagNoSignedBundles sets NoSignedBundles on every online view whose worker
+// asked for a signed bundle while the control plane serves none (bundles off):
+// it waits for a bundle that never comes. signed is whether the control plane
+// serves signed bundles; with it true no worker is flagged.
+func FlagNoSignedBundles(views []dashboard.WorkerView, signed bool) {
+	for i := range views {
+		views[i].NoSignedBundles = !signed && views[i].Online && views[i].SignedBundleAsked
+	}
+}
+
 // FlagNoGroupPolicy sets NoGroupPolicy on every view whose caps lack
 // grouppolicy/v1 when the served policy has scopedEntries > 0. A legacy worker
 // (no caps) is flagged too.
@@ -300,6 +336,7 @@ func (r *WorkerRegistry) Views() []dashboard.WorkerView {
 			LastRejectReason: w.bundle.RejectReason,
 			LastRejectAt:     w.bundle.RejectAt,
 		}
+		v.SignedBundleAsked = w.askedSignedBundle
 		if w.authKind == KindCert {
 			v.CertSerial = w.certSerial
 			v.CertNotAfter = w.certNotAfter.UTC().Format(time.RFC3339)

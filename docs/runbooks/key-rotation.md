@@ -195,6 +195,12 @@ is also the upgrade order (see
    deploy/compose/docker-compose.bundles.yml up` exports the JWKS into a volume
    and starts each worker pinned to it. Watch the fleet view: a pinned worker
    shows its bundle seq and `pinnedKids`, and the `bundle/v1` capability.
+   If a pinned worker reaches a control plane that serves no bundles
+   (`--bundles=off`, or a prerequisite missing), the control plane raises one
+   `bundle_unsigned_requested` Finding for it and the fleet view flags it
+   "signed bundle requested, control plane unsigned": start the control plane
+   with `--bundles=offer` as in step 1, or drop the pins, then check the flag
+   cleared.
 3. **`--bundles=require`.** Once the fleet view shows no worker without
    `bundle/v1`, restart the control plane with `--bundles=require` (or remove the
    flag, which resolves to the same): a request without the bundle `Accept`
