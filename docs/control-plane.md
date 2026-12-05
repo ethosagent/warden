@@ -170,8 +170,9 @@ as `unsigned`, and an unpinned worker does not start without the opt-out.
 3. **Upgrade the control plane**, keeping `--bundles=offer` until the fleet view
    shows no worker without `bundle/v1`. Then remove the flag: the control plane
    resolves to `require` and answers an unpinned request `406 signed_bundle_required`.
-   (`docker-compose.bundles.yml` is this path in compose: it exports the pins and
-   starts each worker pinned.)
+   (The stock recipe `docker-compose.control-plane.yml` is already at the end of
+   this path: it exports the pins with its `cp-pins` service, starts each worker
+   pinned and runs the control plane with the flag unset, so it resolves to `require`.)
 
 **Opting out, temporarily.** Both opt-outs are explicit and log a WARN (the
 control plane's unset-flag fallback above logs one too):
@@ -3623,8 +3624,8 @@ A worker that pins the key and verifies the envelope is described in
   `--bundle-seq-floor` after a restore are in the
   [key rotation runbook](runbooks/key-rotation.md#6-staged-bundle-rotation); the
   compose recipe
-  [`deploy/compose/docker-compose.bundles.yml`](../deploy/compose/docker-compose.bundles.yml)
-  exports the public JWKS and pins every worker to it.
+  [`deploy/compose/docker-compose.control-plane.yml`](../deploy/compose/docker-compose.control-plane.yml)
+  exports the public JWKS (its `cp-pins` service) and pins every worker to it.
 - **Failure.** If signing fails, the control plane keeps serving the last
   envelope until it expires, logs `bundle sign failed` with the seq and kid, and
   `/healthz` answers `200 degraded: bundle signing failed`. With no envelope,

@@ -2,9 +2,9 @@ package deploy
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 
@@ -15,11 +15,11 @@ import (
 	"github.com/ethosagent/warden/internal/keys/adapters/signer"
 )
 
-// The signed-bundles compose overlay (W-P2-SBND-07), checked statically: its
-// structure, and that the config files it mounts load as the control plane and
-// the workers load them.
+// The stock control-plane recipe is signed by default (W-P2-SBND-07, #733),
+// checked statically: its structure, and that the config files it mounts load as
+// the control plane and the workers load them.
 
-type bundlesOverlay struct {
+type bundlesRecipe struct {
 	Services map[string]struct {
 		User       string   `yaml:"user"`
 		Entrypoint []string `yaml:"entrypoint"`
@@ -30,20 +30,26 @@ type bundlesOverlay struct {
 	Volumes map[string]any `yaml:"volumes"`
 }
 
-func TestBundlesOverlayStructure(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join(repoRoot(t), "deploy", "compose", "docker-compose.bundles.yml"))
+func TestBundlesRecipeStructure(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(repoRoot(t), "deploy", "compose", "docker-compose.control-plane.yml"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var o bundlesOverlay
+	var o bundlesRecipe
 	if err := yaml.Unmarshal(raw, &o); err != nil {
 		t.Fatal(err)
 	}
 	cp := strings.Join(o.Services["control-plane"].Command, " ")
-	for _, want := range []string{"--policy-store=versioned", "--bundles=require", "--state-dir=/data"} {
+	for _, want := range []string{"--policy-store=versioned", "--state-dir=/data"} {
 		if !strings.Contains(cp, want) {
 			t.Errorf("control-plane command lacks %s", want)
 		}
+	}
+	// --bundles stays unset on purpose: with the versioned store, a state dir and
+	// keys.enabled the control plane resolves to require, and --bundles=off or
+	// offer would be an opt-out of the stock recipe.
+	if strings.Contains(cp, "--bundles") {
+		t.Errorf("control-plane command sets --bundles; the stock recipe leaves it unset so it resolves to require: %s", cp)
 	}
 	pins := o.Services["cp-pins"]
 	if pins.User != "" {
@@ -58,9 +64,12 @@ func TestBundlesOverlayStructure(t *testing.T) {
 	for _, w := range []string{"worker-1", "worker-2"} {
 		s := o.Services[w]
 		joined := strings.Join(s.Volumes, " ")
-		if !strings.Contains(joined, "config.worker.bundles.yaml:/etc/warden/config.yaml:ro") ||
+		if !strings.Contains(joined, "config.worker.yaml:/etc/warden/config.yaml:ro") ||
 			!strings.Contains(joined, "cp-pins:/etc/warden/pins:ro") {
-			t.Errorf("%s volumes = %v, want the bundles worker config and the read-only pin volume", w, s.Volumes)
+			t.Errorf("%s volumes = %v, want the worker config and the read-only pin volume", w, s.Volumes)
+		}
+		if !strings.Contains(fmt.Sprint(s.DependsOn), "cp-pins") {
+			t.Errorf("%s does not depend on cp-pins: %v", w, s.DependsOn)
 		}
 		if len(s.Entrypoint) != 0 {
 			t.Errorf("%s overrides its entrypoint (%v); the config is mounted instead of rewritten", w, s.Entrypoint)
@@ -68,14 +77,14 @@ func TestBundlesOverlayStructure(t *testing.T) {
 	}
 }
 
-// TestBundlesOverlayConfigsLoad: the control-plane file enables keys with a
+// TestBundlesRecipeConfigsLoad: the control-plane file enables keys with a
 // manual bundle key, and the worker file loads with the pin file the cp-pins
 // service writes (a real exported JWKS stands in for it).
-func TestBundlesOverlayConfigsLoad(t *testing.T) {
+func TestBundlesRecipeConfigsLoad(t *testing.T) {
 	root := repoRoot(t)
-	kc, err := config.LoadKeys(filepath.Join(root, "configs", "config.control-plane.bundles.yaml"))
+	kc, err := config.LoadKeys(filepath.Join(root, "configs", "config.control-plane.yaml"))
 	if err != nil {
-		t.Fatalf("control-plane bundles config: %v", err)
+		t.Fatalf("control-plane config: %v", err)
 	}
 	if !kc.Enabled || kc.Bundle.RotationInterval != 0 {
 		t.Errorf("keys = %+v, want enabled with a manual bundle key", kc)
@@ -94,7 +103,7 @@ func TestBundlesOverlayConfigsLoad(t *testing.T) {
 	if err := os.WriteFile(pinFile, doc, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	wcfg, err := os.ReadFile(filepath.Join(root, "configs", "config.worker.bundles.yaml"))
+	wcfg, err := os.ReadFile(filepath.Join(root, "configs", "config.worker.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +117,7 @@ func TestBundlesOverlayConfigsLoad(t *testing.T) {
 	}
 	prov, err := config.NewLocalYAMLProvider(local)
 	if err != nil {
-		t.Fatalf("worker bundles config: %v", err)
+		t.Fatalf("worker config: %v", err)
 	}
 	pol, err := prov.GetPolicy()
 	if err != nil {
@@ -119,40 +128,23 @@ func TestBundlesOverlayConfigsLoad(t *testing.T) {
 	}
 }
 
-// TestBundlesWorkerConfigOnlyAddsThePin: configs/config.worker.bundles.yaml is
-// the stock worker config plus controlPlane.bundleKeysFile and nothing else, so
-// the two cannot drift apart, except that the stock config opts out of the
-// signed-bundle default explicitly (its control plane serves the unsigned
-// policy) and the bundles config keeps the default. Comments are ignored; the
-// parsed documents compare.
-func TestBundlesWorkerConfigOnlyAddsThePin(t *testing.T) {
-	root := repoRoot(t)
-	load := func(name string) map[string]any {
-		raw, err := os.ReadFile(filepath.Join(root, "configs", name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		var doc map[string]any
-		if err := yaml.Unmarshal(raw, &doc); err != nil {
-			t.Fatalf("%s: %v", name, err)
-		}
-		return doc
+// TestBundlesWorkerConfigIsSigned: the stock worker config pins the bundle keys
+// and does not opt out of the signed-bundle default.
+func TestBundlesWorkerConfigIsSigned(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(repoRoot(t), "configs", "config.worker.yaml"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	stock, bundles := load("config.worker.yaml"), load("config.worker.bundles.yaml")
-	cp, ok := bundles["controlPlane"].(map[string]any)
-	if !ok || cp["bundleKeysFile"] == nil {
-		t.Fatal("the bundles worker config has no controlPlane.bundleKeysFile")
+	var doc struct {
+		ControlPlane map[string]any `yaml:"controlPlane"`
 	}
-	delete(cp, "bundleKeysFile")
-	if _, optedOut := cp["requireSignedBundles"]; optedOut {
-		t.Error("the bundles worker config must keep the require-signed-bundles default, not set requireSignedBundles")
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
 	}
-	stockCP, _ := stock["controlPlane"].(map[string]any)
-	if stockCP["requireSignedBundles"] != false {
-		t.Error("the stock worker config must opt out of signed bundles explicitly (controlPlane.requireSignedBundles: false)")
+	if doc.ControlPlane["bundleKeysFile"] == nil {
+		t.Error("the stock worker config has no controlPlane.bundleKeysFile")
 	}
-	delete(stockCP, "requireSignedBundles")
-	if !reflect.DeepEqual(stock, bundles) {
-		t.Errorf("configs/config.worker.bundles.yaml differs from configs/config.worker.yaml beyond controlPlane.bundleKeysFile; stock=%v bundles=%v", stock, bundles)
+	if _, optedOut := doc.ControlPlane["requireSignedBundles"]; optedOut {
+		t.Error("the stock worker config must keep the require-signed-bundles default, not set requireSignedBundles")
 	}
 }

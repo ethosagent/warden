@@ -191,8 +191,8 @@ is also the upgrade order (see
 
    The file is public keys only (no `d` member) and is exactly what the worker's
    loader takes. The compose recipe does this for you:
-   `docker compose -f deploy/compose/docker-compose.control-plane.yml -f
-   deploy/compose/docker-compose.bundles.yml up` exports the JWKS into a volume
+   `docker compose -f deploy/compose/docker-compose.control-plane.yml up`
+   (signed by default) exports the JWKS into a volume
    and starts each worker pinned to it. Watch the fleet view: a pinned worker
    shows its bundle seq and `pinnedKids`, and the `bundle/v1` capability.
 3. **`--bundles=require`.** Once the fleet view shows no worker without
