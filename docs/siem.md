@@ -447,14 +447,13 @@ Because nothing is written to disk, there is no rotation to size, and a collecto
 
 ```sh
 OUT_DIR=deploy/compose/certs ./scripts/gen-certs.sh
-WARDEN_VERSION=<a release that includes audit.jsonLog> \
 docker compose -f deploy/compose/docker-compose.yml \
                -f deploy/compose/docker-compose.siem.yml up
 docker compose -f deploy/compose/docker-compose.yml -f deploy/compose/docker-compose.siem.yml \
   exec vector tail -f /var/lib/siem-out/decisions.jsonl
 ```
 
-`WARDEN_VERSION` must name an image that knows `audit.jsonLog`; older images reject the unknown key at startup. The override enables the worker's decision stream only; to add the control plane's admin stream, add `console.adminAudit` and an `audit.jsonLog` block (with its own `path`) to the control plane's config as shown under [Admin stream](#admin-stream).
+The base stack builds Warden from your checkout, which knows `audit.jsonLog`; to use a prebuilt image instead, set `WARDEN_IMAGE` to one that does (older images reject the unknown key at startup). The override enables the worker's decision stream only; to add the control plane's admin stream, add `console.adminAudit` and an `audit.jsonLog` block (with its own `path`) to the control plane's config as shown under [Admin stream](#admin-stream).
 
 ## Operating the stream
 

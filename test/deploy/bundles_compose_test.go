@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -217,7 +218,7 @@ func TestQuickstartConfigsAreSigned(t *testing.T) {
 	if !kc.Enabled || kc.Bundle.RotationInterval != 0 {
 		t.Errorf("keys = %+v, want enabled with a manual bundle key", kc)
 	}
-	policy := func(name string) any {
+	load := func(name string) map[string]any {
 		raw, err := os.ReadFile(filepath.Join(root, "configs", name))
 		if err != nil {
 			t.Fatal(err)
@@ -226,10 +227,12 @@ func TestQuickstartConfigsAreSigned(t *testing.T) {
 		if err := yaml.Unmarshal(raw, &doc); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		return doc["policy"]
+		return doc
 	}
-	if fmt.Sprint(policy("config.cp-served.quickstart.yaml")) != fmt.Sprint(policy("config.cp-served.yaml")) {
-		t.Error("the quickstart control-plane policy drifted from config.cp-served.yaml")
+	quick := load("config.cp-served.quickstart.yaml")
+	delete(quick, "keys")
+	if !reflect.DeepEqual(quick, load("config.cp-served.yaml")) {
+		t.Error("config.cp-served.quickstart.yaml differs from config.cp-served.yaml beyond the keys block")
 	}
 	for _, rel := range []string{
 		"configs/config.example-worker.yaml",

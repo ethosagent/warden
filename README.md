@@ -101,6 +101,8 @@ proxy applies only bundles that verify against the control plane's public key (e
 one-shot `cp-pins` service and pinned read-only). The first `up` builds Warden from this checkout.
 See [Signed policy bundles](docs/control-plane.md#signed-policy-bundles).
 
+After a `git pull`, run `docker compose ... up --build`: the stack reuses the shared local image tag otherwise.
+
 ### Run Warden behind a real agent — out-of-the-box recipes
 
 Warden ships drop-in Docker Compose recipes that put a popular agent runtime behind it with **zero local build** — the Warden image is pulled straight from Docker Hub (`ethosagent/warden`). The agent runs on an internal-only network with **no route to the internet**; Warden is its sole way out. Each recipe boots **allow-all**, so you immediately *see* every call on the dashboard — then you tighten the policy.
