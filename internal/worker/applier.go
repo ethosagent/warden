@@ -91,7 +91,7 @@ func (a *SettingsApplier) Apply() { a.apply(false) }
 // plane does not distribute (judge, DLP, compliance) leaves the local boot
 // config of that block in place instead of turning it off. Identity and agents
 // go together, at boot and on every changed poll: when the CP distributes no
-// identity block and no per-agent identity mode, the worker keeps (or returns
+// identity block and no identity mode for this worker's agent, the worker keeps (or returns
 // to) its local identity and agents; otherwise the CP's block and agents are
 // applied (which may replace a stricter local per-agent mode: that is the CP's
 // intent). The first changed long-poll then applies the full Apply
@@ -298,15 +298,15 @@ func (a *SettingsApplier) applyRest(settings *config.SettingsWire, boot bool) {
 	// failure or an unknown mode keeps the previous config.
 	// Identity and agents go together, at boot and on every changed poll. The
 	// control plane manages identity when it distributes an identity block or
-	// any per-agent identity mode (a require-only agents entry needs no
-	// issuer): then the CP's block and agents are applied, so a CP-set mode is
+	// a per-agent identity mode for this worker's agent (a require-only agents
+	// entry needs no issuer): then the CP's block and agents are applied, so a CP-set mode is
 	// never dropped. Only when it distributes neither does the worker serve its
 	// LOCAL boot identity block and agents (a.pol): a dashboard policy save
 	// never turns a locally configured identity off, and a CP that stops
 	// distributing identity returns the worker to its local config instead of
 	// leaving the last distributed one in place.
 	if settings != nil && a.identity != nil {
-		if cpManagesIdentity(settings) {
+		if cpManagesIdentity(settings, a.agentID) {
 			a.identity.apply(config.IdentityFromSettings(settings.Identity), config.AgentsFromSettings(settings.Agents))
 		} else {
 			a.identity.apply(a.pol.Identity, a.pol.Agents)
@@ -339,14 +339,18 @@ func (a *SettingsApplier) applyRest(settings *config.SettingsWire, boot bool) {
 	}
 }
 
-// cpManagesIdentity reports whether the settings carry identity config: an
-// identity block, or any agent entry with its own identity mode.
-func cpManagesIdentity(s *config.SettingsWire) bool {
+// cpManagesIdentity reports whether the settings carry identity config for
+// this worker: an identity block, or an agents entry for THIS worker's agent id
+// with its own identity mode. A worker serves exactly one agent id (the one
+// identityWiring resolves its mode with), so no other id is considered: a mode
+// the control plane sets for another agent must not discard this worker's local
+// identity config (EffectiveIdentityMode would resolve an unlisted agent to off).
+func cpManagesIdentity(s *config.SettingsWire, agentID string) bool {
 	if s.Identity != nil {
 		return true
 	}
 	for _, ag := range s.Agents {
-		if ag.Identity != "" {
+		if ag.ID == agentID && ag.Identity != "" {
 			return true
 		}
 	}

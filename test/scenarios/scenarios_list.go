@@ -535,6 +535,7 @@ var All = slices.Concat(
 		{Name: "identity_boot_from_cache", Opts: identityBootCacheOpts(), Run: identityBootFromCache},
 		{Name: "identity_local_kept", Opts: identityLocalKeptOpts(), Run: identityLocalKept},
 		{Name: "identity_cp_require_only", Opts: identityCPRequireOnlyOpts(), Run: identityCPRequireOnly},
+		{Name: "identity_cp_other_agent", Opts: identityCPOtherAgentOpts(), Run: identityCPOtherAgent},
 		// Identity require mode (W-P2-WBND-03): only the agent's Warden token is
 		// admitted; no token and an IdP token get the 407, a header naming another
 		// subject or agent is a 403 identity_conflict, and a restarted worker

@@ -495,6 +495,31 @@ func TestSettingsApplierKeepsLocalIdentity(t *testing.T) {
 		}
 	})
 
+	t.Run("CP mode on another agent keeps the local identity", func(t *testing.T) {
+		for _, boot := range []bool{false, true} {
+			a, fake, _, _, _ := identityApplier(t)
+			a.pol.Identity = local
+			a.identity.apply(a.pol.Identity, a.pol.Agents)
+			fake.settings = &config.SettingsWire{Agents: []config.AgentSettings{{ID: "payments", Identity: "require"}}}
+			a.apply(boot)
+			if a.identity.live.mode != proxy.IdentityModeAttribute {
+				t.Fatalf("boot=%v: identity mode = %q, want the local attribute", boot, a.identity.live.mode)
+			}
+		}
+	})
+
+	t.Run("CP per-agent off for this agent beats a local require", func(t *testing.T) {
+		a, fake, _, _, _ := identityApplier(t)
+		a.pol.Identity = local
+		a.pol.Agents = []config.AgentPolicy{{ID: "default", Identity: "require"}}
+		a.identity.apply(a.pol.Identity, a.pol.Agents)
+		fake.settings = &config.SettingsWire{Agents: []config.AgentSettings{{ID: "default", Identity: "off"}}}
+		a.Apply()
+		if a.identity.live.mode != proxy.IdentityModeOff {
+			t.Fatalf("identity mode = %q, want the CP's off", a.identity.live.mode)
+		}
+	})
+
 	t.Run("local per-agent mode survives a policy save", func(t *testing.T) {
 		a, fake, _, _, _ := identityApplier(t)
 		a.pol.Identity = local

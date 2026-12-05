@@ -90,3 +90,42 @@ func identityCPRequireOnly(t *testing.T, h *harness.H) {
 		return st == http.StatusProxyAuthRequired
 	})
 }
+
+func identityCPOtherAgentOpts() []harness.Option {
+	return []harness.Option{harness.WithLocalIdentity(config.IdentityModeChallenge), harness.WithControlPlaneAdminToken(), harness.WithWorkerAgent(requireOnlyAgent)}
+}
+
+// identityCPOtherAgent: the control plane sets a per-agent identity mode for a
+// DIFFERENT agent. This worker's local challenge mode must stand.
+func identityCPOtherAgent(t *testing.T, h *harness.H) {
+	if st, _ := h.ConnectReplyAt(0, challengeTarget, ""); st != http.StatusProxyAuthRequired {
+		t.Fatalf("anonymous CONNECT before the save = %d, want 407", st)
+	}
+	admin := h.ControlPlaneAdminToken()
+	got, err := h.CP().SendBearer(admin, http.MethodGet, "/dashboard/api/settings", nil, nil)
+	if err != nil || got.Status != http.StatusOK {
+		t.Fatalf("read the distributed settings: %d %s %v", got.Status, got.Body, err)
+	}
+	// One save: another agent's mode plus an observability block, whose
+	// "pending restart" log proves the worker applied this changed poll.
+	body, err := json.Marshal(config.SettingsWire{
+		Agents:        []config.AgentSettings{{ID: "payments", Identity: config.IdentityModeRequire}},
+		Observability: &config.ObservabilitySettings{Enabled: true, ServiceName: "kept"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hdr := http.Header{}
+	if v := got.Header.Get(dashboard.PolicyVersionHeader); v != "" {
+		hdr.Set("If-Match", `"v`+v+`"`)
+	}
+	if resp, err := h.CP().SendBearer(admin, http.MethodPost, "/dashboard/api/settings", hdr, body); err != nil || resp.Status != http.StatusOK {
+		t.Fatalf("save the settings: %d %s %v", resp.Status, resp.Body, err)
+	}
+	h.Eventually("the worker applies the changed settings", func() bool {
+		return strings.Contains(h.Logs(), "observability change pending restart")
+	})
+	if st, _ := h.ConnectReplyAt(0, challengeTarget, ""); st != http.StatusProxyAuthRequired {
+		t.Fatalf("anonymous CONNECT after another agent's mode was set = %d, want 407", st)
+	}
+}
