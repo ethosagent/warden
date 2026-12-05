@@ -26,7 +26,9 @@ operator guide [`docs/identity-dex.md`](identity-dex.md)), and the recipes index
 
 A connection can also be attributed by the network it comes from, with no token: see
 [source-IP zones](source-ip-zones.md). That is network trust, not authentication, and it
-never satisfies `require` mode.
+never satisfies `require` mode. A machine can also be identified by a TLS client certificate
+at the proxy listener: see [client-certificate identity](client-cert-identity.md). That
+authenticates the machine, not a user, and does not satisfy identity `require` mode either.
 
 ## Token
 
@@ -621,7 +623,7 @@ Event fields (on `/dashboard/api/traffic` and in the fleet view):
 | `user_sid` | Status `valid` and the token has `sid` |
 | `user_act` | Status `valid` and the token is a Warden token: the agent it was minted for (`act.sub`) |
 | `identity_token_type` | Status `valid` and the verifier says which kind: `warden` or `idp` |
-| `identity_source` | Only while source-IP zones are configured: where `agent_id` came from, `zone`, `token` or `anonymous` (see [source-IP zones](source-ip-zones.md)) |
+| `identity_source` | Only while source-IP zones or client certificates are configured: where `agent_id` came from, `token`, `cert`, `zone` or `anonymous` (see [source-IP zones](source-ip-zones.md) and [client-certificate identity](client-cert-identity.md)) |
 | `agent_id` | Every event when the worker has a resolved agent id: the agent that made the request (the token's `act.sub` for a valid Warden token, else the worker's agent) |
 | `limit_rule` | The per-user limit rule that applied; empty until per-user limits are enabled |
 | `user_token_provider` | The per-user OAuth provider involved in the request (swapped, or required by a JIT deny): the registered provider id, never a token or scope (not the LLM cost `provider`) |

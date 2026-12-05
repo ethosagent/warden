@@ -31,6 +31,9 @@ const (
 	// identitySourceToken: the event's agent is the one a verified agent-bound
 	// token was minted for.
 	identitySourceToken = "token"
+	// identitySourceCert: the event's agent is the one a verified client
+	// certificate mapped to (#378).
+	identitySourceCert = "cert"
 	// identitySourceZone: the event's agent is the one the source CIDR mapped to.
 	identitySourceZone = "zone"
 	// identitySourceAnonymous: the source is in no zone, so the event's agent is
@@ -222,30 +225,46 @@ func (p *Proxy) admitSource(conn net.Conn, proto string, port int) (connIdentity
 }
 
 // sourceOf says where the connection's agent comes from: a verified
-// agent-bound token first, then the zone, else anonymous. It returns "" when
-// no zone map was in effect at accept. mismatch is true when a verified token
-// names a different agent than the zone, which usually means a machine moved
+// agent-bound token first, then a verified client certificate (#378), then the
+// zone, else anonymous. It returns "" when neither a zone map nor client
+// certificates were in effect at accept. mismatch is true when a stronger rung
+// names a different agent than a weaker one that was configured (a token over
+// the zone, a certificate over the zone), which usually means a machine moved
 // subnets.
 func (c connIdentity) sourceOf() (source string, mismatch bool) {
-	if c.zone == nil {
+	if c.zone == nil && c.cert == nil {
 		return "", false
 	}
-	if c.status() == identity.StatusValid && c.Claims.Act != "" {
-		return identitySourceToken, c.zone.agent != "" && c.zone.agent != c.Claims.Act
+	var zoneAgent, certAgent string
+	if c.zone != nil {
+		zoneAgent = c.zone.agent
 	}
-	if c.zone.agent != "" {
+	if c.cert != nil {
+		certAgent = c.cert.agent
+	}
+	if c.status() == identity.StatusValid && c.Claims.Act != "" && !certTokenConflict(c.cert, c.Claims, c.Status) {
+		return identitySourceToken, (zoneAgent != "" && zoneAgent != c.Claims.Act) ||
+			(certAgent != "" && certAgent != c.Claims.Act)
+	}
+	if certAgent != "" {
+		return identitySourceCert, zoneAgent != "" && zoneAgent != certAgent
+	}
+	if zoneAgent != "" {
 		return identitySourceZone, false
 	}
 	return identitySourceAnonymous, false
 }
 
-// stampZone writes the zone attribution onto an event about to be stored. It
-// writes nothing without a zone map, and never an IP.
-func (c connIdentity) stampZone(ev *analytics.Event) {
+// stampSource writes the zone and certificate attribution onto an event about
+// to be stored. It writes nothing when neither is configured, and never an IP
+// or a certificate detail.
+func (c connIdentity) stampSource(ev *analytics.Event) {
 	src, _ := c.sourceOf()
 	if src == "" {
 		return
 	}
 	ev.IdentitySource = src
-	ev.SourceZone = c.zone.agent
+	if c.zone != nil {
+		ev.SourceZone = c.zone.agent
+	}
 }

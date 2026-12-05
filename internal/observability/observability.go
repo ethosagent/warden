@@ -44,7 +44,8 @@
 //	                              no user, agent or sub label (provider is a registered id or "other")
 //	RecordCPUserTokenWritebackFailure: warden.cp.user_token.writeback_failures.total, no labels
 //	RecordBlocklist*:             unlabelled (an entry count and a closed-session count)
-//	RecordIdentitySource(result): warden.identity.source.total{result}: mapped, anonymous, denied;
+//	RecordIdentitySource(result): warden.identity.source.total{result}: mapped, anonymous, denied
+//	                              (source zones) and cert_mapped, cert_anonymous, cert_denied (client certs);
 //	RecordUserLimitDenied(kind):  warden.user_limit.denied.total{kind}: rate, cost, unmeasurable;
 //	                              any other value is recorded as "other". Never a user, email,
 //	                              group or rule label.
@@ -293,7 +294,7 @@ func newMetrics(provider *sdkmetric.MeterProvider, serviceVersion string) (*Metr
 	}
 	if m.identitySource, err = meter.Int64Counter(
 		"warden.identity.source.total",
-		metric.WithDescription("Connections by source-IP zone result at accept (mapped, anonymous, denied)."),
+		metric.WithDescription("Connections by source-IP zone or client-certificate result at accept (mapped, anonymous, denied, cert_mapped, cert_anonymous, cert_denied)."),
 	); err != nil {
 		return nil, fmt.Errorf("observability: identity source counter: %w", err)
 	}
@@ -547,7 +548,7 @@ func (m *Metrics) RecordUserLimitDenied(kind string) {
 }
 
 // identitySourceResults is the allowlist of warden.identity.source.total results.
-var identitySourceResults = setOf("mapped", "anonymous", "denied")
+var identitySourceResults = setOf("mapped", "anonymous", "denied", "cert_mapped", "cert_anonymous", "cert_denied")
 
 // RecordIdentitySource increments warden.identity.source.total{result}: the
 // source-IP zone outcome of one accepted connection. result is bounded

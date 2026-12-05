@@ -50,7 +50,7 @@ func (p *Proxy) requireConnect(conn net.Conn, ci connIdentity, domain string, po
 	if ci.status() == identity.StatusValid {
 		// A valid identity that is not a Warden token cannot have come through
 		// the binding check; refuse it as an IdP token rather than admit it.
-		ci = connIdentity{Claims: ci.Claims, Status: identity.StatusInvalid, Reason: identity.ReasonUnboundToken, zone: ci.zone}
+		ci = connIdentity{Claims: ci.Claims, Status: identity.StatusInvalid, Reason: identity.ReasonUnboundToken, zone: ci.zone, cert: ci.cert}
 	}
 	p.emitDenyEvent(ci, analytics.Event{
 		Timestamp: time.Now(),
