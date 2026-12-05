@@ -98,7 +98,7 @@ const CapIdentityChallengeV1 = "identity/challenge-v1"
 // WorkerCaps returns the sorted capabilities this binary implements. Later
 // features append their own constant here.
 func WorkerCaps() []string {
-	caps := []string{CapAgentRegV1, CapBlocklistV1, CapGroupPolicyV1, CapIdentityChallengeV1, CapIdentityRequireV1}
+	caps := []string{CapAgentRegV1, CapBlocklistV1, CapGroupPolicyV1, CapIdentityChallengeV1, CapIdentityRequireV1, CapUserLimitsV1}
 	sort.Strings(caps)
 	return caps
 }
@@ -118,6 +118,14 @@ const CapAgentRegV1 = "agentreg/v1"
 // dailyCostUSD rule is refused (409, unless an admin forces it) while a
 // connected worker lacks it (W-P3-PUL-08). W-P3-PUL-04 adds it to WorkerCaps.
 const CapUserCostV1 = "usercost/v1"
+
+// CapUserLimitsV1 is the capability a worker advertises when it enforces
+// per-user rate limits (policy.userLimits, defaultUserLimit, anonymousLimit
+// rateLimit) on every request (W-P3-PUL-09). An older worker refuses the whole
+// wire while it carries a rule, and keeps its last-known-good policy, so the
+// control plane uses the cap to tell which workers enforce them. Cost caps
+// (dailyCostUSD) have their own cap, usercost/v1 (W-P3-PUL-04).
+const CapUserLimitsV1 = "userlimits/v1"
 
 // CapIdentityRequireV1 is the capability a worker advertises when it enforces
 // identity require mode (W-P2-WBND-03). An old worker ignores a mode it does

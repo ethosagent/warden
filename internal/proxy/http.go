@@ -142,13 +142,21 @@ type requestScope struct {
 	idHeaderClaims identity.Claims
 	subject        *identity.Subject
 
-	// Decision state threaded between stages.
-	judgeReason string
-	wasMCP      bool
-	mcpTool     string
-	mcpReason   string
-	mcpSessKey  string
-	closeAfter  bool
+	// Decision state threaded between stages. policyAllowed is set by
+	// constraintGate when the policy verdict for this request was Allow (not
+	// NoMatch). chargeLimit marks a request userLimitStage peeked (a policy
+	// Allow, or a NoMatch for the judge) whose limit forward charges just
+	// before sending. limitRule is the rule of that charge (or of a limit
+	// deny); it rides every later event of the request.
+	policyAllowed bool
+	chargeLimit   bool
+	limitRule     string
+	judgeReason   string
+	wasMCP        bool
+	mcpTool       string
+	mcpReason     string
+	mcpSessKey    string
+	closeAfter    bool
 
 	// sess is the connection's registry session (nil for none): blockStage binds
 	// the request's identities to it.
@@ -468,6 +476,9 @@ func (p *Proxy) runRequestStages(s *requestScope) (endSession bool) {
 	if p.constraintGate(s) {
 		return true
 	}
+	if p.userLimitStage(s) {
+		return true
+	}
 	if p.judgeGate(s) {
 		return true
 	}
@@ -572,6 +583,7 @@ func (p *Proxy) constraintGate(s *requestScope) (endSession bool) {
 	p.recordScoped(verdict)
 	switch verdict.Decision {
 	case policy.Allow:
+		s.policyAllowed = true
 		return false
 	case policy.NoMatch:
 		// A per-request NoMatch is judge-eligible ONLY on a connection the
@@ -1128,13 +1140,27 @@ func (p *Proxy) forward(s *requestScope) (endSession bool) {
 		if err := p.dialUpstream(s); err != nil {
 			return p.badGateway(s)
 		}
+		// The per-user limit is charged here, after every refusal a request can
+		// meet before it is sent (judge, MCP, DLP, swap, SSRF dial).
+		if p.chargeUserLimitNow(s) {
+			return true
+		}
 		if err := s.req.Write(s.upstream); err != nil || !p.readUpstreamResponse(s) {
 			return p.badGateway(s)
 		}
 		return false
 	}
 
-	// Reused conn: serialize once so a stale redial can re-send identical bytes.
+	// Reused conn: charge the per-user limit once (a stale redial below re-sends
+	// the same request and is not charged again), then serialize once so a
+	// stale redial can re-send identical bytes. The charge is made before the
+	// first write because no dial is needed here; so, like an h2 stream (see
+	// forwardH2), a stale-conn redial that the SSRF dialer then refuses has
+	// already been charged. That needs a stale keep-alive conn and a
+	// destination that started resolving to a refused address: rare.
+	if p.chargeUserLimitNow(s) {
+		return true
+	}
 	var buf bytes.Buffer
 	if err := s.req.Write(&buf); err != nil {
 		return p.badGateway(s)
@@ -1385,8 +1411,8 @@ func (p *Proxy) relayMCPSSE(s *requestScope) (terminal bool) {
 		p.logDecision(decisionLog{
 			Domain: s.domain, Port: s.port, Protocol: "mcp",
 			Method: s.req.Method, URL: fullURL, Decision: "allow",
-			ResponseStatus: s.resp.StatusCode,
-			ID:             s.resolved(),
+			ResponseStatus: s.resp.StatusCode, LimitRule: s.limitRule,
+			ID: s.resolved(),
 		})
 	}
 
@@ -1556,6 +1582,7 @@ func (p *Proxy) recordMCPAllowEvent(s *requestScope, fullURL string) {
 		LatencyMs:      s.latencyMs(),
 		SwappedRefs:    s.swappedNames,
 		Evidence:       s.evidence,
+		LimitRule:      s.limitRule,
 	}
 	s.stampUserToken(&ev)
 	p.recordEvent(s.resolved(), ev)
@@ -1620,6 +1647,8 @@ func (p *Proxy) recordAllowEvent(s *requestScope) {
 		SwappedRefs: s.swappedNames,
 		Evidence:    s.evidence,
 
+		LimitRule: s.limitRule,
+
 		UserTokenProvider: s.userTokenProvider,
 		UserTokenRetried:  s.userTokenRetried,
 	})
@@ -1631,7 +1660,7 @@ func (p *Proxy) recordAllowEvent(s *requestScope) {
 		Domain: s.domain, Port: s.port, Protocol: proto,
 		Method: s.req.Method, URL: fullURL, Decision: "allow",
 		ResponseStatus: s.resp.StatusCode, SecretRef: secretRef,
-		JudgeReason: s.judgeReason, ID: s.resolved(),
+		JudgeReason: s.judgeReason, LimitRule: s.limitRule, ID: s.resolved(),
 	})
 }
 

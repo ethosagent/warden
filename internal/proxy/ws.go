@@ -207,6 +207,7 @@ func (p *Proxy) handleWSUpgrade(s *requestScope) {
 		Decision:       "allow",
 		Reason:         s.echoMonitorReason,
 		ResponseStatus: resp.StatusCode,
+		LimitRule:      s.limitRule,
 	}
 	s.stampUserToken(&wsEv)
 	p.recordEvent(s.resolved(), wsEv)
@@ -214,8 +215,8 @@ func (p *Proxy) handleWSUpgrade(s *requestScope) {
 	p.logDecision(decisionLog{
 		Domain: s.domain, Port: s.port, Protocol: proto,
 		Method: req.Method, URL: fullURL, Decision: "allow",
-		ResponseStatus: resp.StatusCode,
-		ID:             s.resolved(),
+		ResponseStatus: resp.StatusCode, LimitRule: s.limitRule,
+		ID: s.resolved(),
 	})
 }
 
