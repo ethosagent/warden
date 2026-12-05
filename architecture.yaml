@@ -210,6 +210,7 @@ zones:
     - internal/oauthbroker/**   # CP-only OAuth broker: domain, SQLite GrantStore, conformance suite (BRKR-02)
     - internal/webauth/**   # CP-only browser sign-in and its test fake (#276)
     - internal/portal   # CP-only consent portal domain (CSIG-02)
+    - internal/portal/adapters/**   # the SQLite idp_links store (CSIG-03)
   shared:
     - internal/config
     - internal/denyreason

@@ -99,6 +99,55 @@ func (h *H) UserStoreAWS() *fakes.FakeAWSSecretsClient {
 	return h.userStoreAWS
 }
 
+// IdPLink is one row of the control plane's idp_links table.
+type IdPLink struct {
+	Iss, Sub, UserKey, SecretKey, RefreshRef string
+	Generation                               int64
+	RelinkDueAt                              int64
+}
+
+// IdPLinks reads the idp_links table of the control plane's state database,
+// read-only.
+func (h *H) IdPLinks() []IdPLink {
+	h.tb.Helper()
+	db := h.openCPStateReadOnly()
+	defer func() { _ = db.Close() }()
+	rows, err := db.SQL().Query(`SELECT iss, sub, user_key, secret_key, refresh_ref, generation, relink_due_at FROM idp_links ORDER BY iss, sub`)
+	if err != nil {
+		h.tb.Fatalf("harness: read idp links: %v", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []IdPLink
+	for rows.Next() {
+		var l IdPLink
+		if err := rows.Scan(&l.Iss, &l.Sub, &l.UserKey, &l.SecretKey, &l.RefreshRef, &l.Generation, &l.RelinkDueAt); err != nil {
+			h.tb.Fatalf("harness: scan an idp link: %v", err)
+		}
+		out = append(out, l)
+	}
+	if err := rows.Err(); err != nil {
+		h.tb.Fatalf("harness: read idp links: %v", err)
+	}
+	return out
+}
+
+// openCPStateReadOnly opens the control plane's state database read-only.
+func (h *H) openCPStateReadOnly() *cpstate.DB {
+	h.tb.Helper()
+	if !h.wantConsent {
+		h.tb.Fatal("harness: reading the portal tables needs the WithConsent option")
+	}
+	path := filepath.Join(h.root, "cp-state", "warden-cp.db")
+	if _, err := os.Stat(path); err != nil {
+		h.tb.Fatalf("harness: control-plane state db: %v", err)
+	}
+	db, err := cpstate.OpenReadOnly(context.Background(), path, controlplane.StateMigrations())
+	if err != nil {
+		h.tb.Fatalf("harness: open the state db: %v", err)
+	}
+	return db
+}
+
 // PortalSession is one row of the control plane's portal_sessions table.
 type PortalSession struct {
 	Iss, Sub, Email string
@@ -110,17 +159,7 @@ type PortalSession struct {
 // database, read-only.
 func (h *H) PortalSessions() []PortalSession {
 	h.tb.Helper()
-	if !h.wantConsent {
-		h.tb.Fatal("harness: PortalSessions needs the WithConsent option")
-	}
-	path := filepath.Join(h.root, "cp-state", "warden-cp.db")
-	if _, err := os.Stat(path); err != nil {
-		h.tb.Fatalf("harness: control-plane state db: %v", err)
-	}
-	db, err := cpstate.OpenReadOnly(context.Background(), path, controlplane.StateMigrations())
-	if err != nil {
-		h.tb.Fatalf("harness: open the state db: %v", err)
-	}
+	db := h.openCPStateReadOnly()
 	defer func() { _ = db.Close() }()
 	rows, err := db.SQL().Query(`SELECT iss, sub, email, created_at, expires_at FROM portal_sessions ORDER BY created_at, id_hash`)
 	if err != nil {

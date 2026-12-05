@@ -59,6 +59,9 @@ type portalRigOpts struct {
 	noState       bool
 	links         portal.LinkWriter
 	linkStatus    portal.LinkReader
+	// userStore is consent.store (Config.UserStore); nil gets a fresh
+	// fakes.MemorySecretStore, so the real LinkStore stores the IdP link.
+	userStore secrets.SecretStore
 	// secretStore mounts /central/secrets; token is the WARDEN_CP_TOKEN bearer.
 	secretStore secrets.SecretStore
 	token       string
@@ -116,6 +119,10 @@ func newPortalRig(t *testing.T, o portalRigOpts) *portalRig {
 		}
 	}
 	logs := &syncBuf{}
+	userStore := o.userStore
+	if userStore == nil {
+		userStore = fakes.NewMemorySecretStore()
+	}
 	logger := slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	var (
 		registry   *oauthbroker.Registry
@@ -135,7 +142,7 @@ func newPortalRig(t *testing.T, o portalRigOpts) *portalRig {
 	}
 	cfg := Config{
 		OAuthRegistry: registry, GrantStore: grantStore,
-		PolicyPath: writePolicyFile(t, "a.example"), State: db, Console: cc, Consent: consent,
+		PolicyPath: writePolicyFile(t, "a.example"), State: db, Console: cc, Consent: consent, UserStore: userStore,
 		ClientSecret: rigClientSecret, ConsentClientSecret: portalClientSecret, Now: clk.Now,
 		SecretStore: o.secretStore, Token: o.token, Logger: logger,
 	}
@@ -159,8 +166,12 @@ func newPortalRig(t *testing.T, o portalRigOpts) *portalRig {
 	}
 	if srv.portal != nil && srv.portal.provider != nil {
 		srv.portal.provider.SetBackoff(10*time.Millisecond, 20*time.Millisecond)
-		srv.portal.links = o.links
-		srv.portal.linkStatus = o.linkStatus
+		if o.links != nil {
+			srv.portal.links = o.links
+		}
+		if o.linkStatus != nil {
+			srv.portal.linkStatus = o.linkStatus
+		}
 	}
 	if srv.auth != nil && srv.auth.provider != nil {
 		srv.auth.provider.SetBackoff(10*time.Millisecond, 20*time.Millisecond)
@@ -655,7 +666,13 @@ func TestPortalLoginAudited(t *testing.T) {
 	r.ready()
 	r.idp.SetLogin(fakes.Valid("pat", "pat@example.com"))
 	c := r.login("")
-	row := wantOneRow(t, rec)
+	// The IdP link (on by default) adds its own row (W-P3-CSIG-03).
+	linked := rowsByAction(rec, actionIdPLinked)
+	logins := rowsByAction(rec, actionPortalLogin)
+	if len(linked) != 1 || len(logins) != 1 {
+		t.Fatalf("rows: %d %s, %d %s, want one each", len(linked), actionIdPLinked, len(logins), actionPortalLogin)
+	}
+	row := logins[0]
 	if row.Action != actionPortalLogin || row.Target != targetPortalSession || row.Outcome != adminaudit.OutcomeOK ||
 		row.Actor != (adminaudit.Actor{Sub: "pat", Email: "pat@example.com"}) || row.TargetRef != shortHash(webauth.HashID(c.Value)) {
 		t.Fatalf("login row = %+v", row)
@@ -769,8 +786,8 @@ func TestPortalLinkErrorNotLogged(t *testing.T) {
 	if strings.Contains(logs, portalRefreshToken) {
 		t.Fatal("the logs hold the refresh token from the link error")
 	}
-	if !strings.Contains(logs, `"reason":"idp_link_store_failed"`) || !strings.Contains(logs, "tokenEchoErr") {
-		t.Fatalf("link failure not logged by reason and type:\n%s", logs)
+	if !strings.Contains(logs, `"reason":"idp_link_row_failed"`) {
+		t.Fatalf("link failure not logged by its classified reason:\n%s", logs)
 	}
 }
 

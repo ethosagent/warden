@@ -91,6 +91,11 @@ var All = slices.Concat(
 		// fake creates a portal_sessions row behind __Host-warden_portal (no
 		// console session), and one without a refresh token creates nothing.
 		{Name: "portal_login", Opts: portalOpts(), Run: portalLogin},
+		// IdP link (W-P3-CSIG-03): a portal login writes the refresh token to the
+		// persistent CP-only consent.store at warden-cp/idp/<userKey> and only a
+		// Reference to idp_links; a re-login bumps the generation; a store outage
+		// fails the login closed.
+		{Name: "portal_idp_link", Opts: portalOpts(), Run: portalIdPLink},
 		// Portal session (W-P3-CSIG-04): /portal/api/me and its CSRF token, no
 		// console route for a portal cookie and no portal route for a console
 		// session, CSRF/Origin-checked logout, admin list and revoke, and a
