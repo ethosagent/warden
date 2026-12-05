@@ -23,6 +23,7 @@ func TestContainsJWS(t *testing.T) {
 		"double angle":           {"<<eyJhbGciOiJFUzI1NiJ9.e30.x", true},
 		"two segments":           {"eyJhbGciOiJFUzI1NiJ9.eyJzdWIiOiJ4In0", true},
 		"jwe dir":                {"eyJhbGciOiJkaXIiLCJlbmMiOiJBMTI4R0NNIn0..aXY.Y3Q.dGFn", true},
+		"after random eyJ":       {"kidXeyJabc" + "eyJhbGciOiJFUzI1NiJ9.eyJzdWIiOiJ4In0.c2ln", true},
 		"detached":               {"eyJhbGciOiJFUzI1NiJ9..c2ln", true},
 		"random then dots":       {"AAAAeyJxyzABCDEFGHIJKLMNOPQRSTUVWXYZ012.a.b", false},
 		"random eyJ dots":        {"eyJxyzABCDEFGHIJKLMNOPQRSTUVWXYZ012.a.b", false},
