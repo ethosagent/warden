@@ -23,10 +23,10 @@ type bundlesRecipe struct {
 	Services map[string]struct {
 		User        string   `yaml:"user"`
 		NetworkMode string   `yaml:"network_mode"`
-		Entrypoint []string `yaml:"entrypoint"`
-		Command    []string `yaml:"command"`
-		Volumes    []string `yaml:"volumes"`
-		DependsOn  any      `yaml:"depends_on"`
+		Entrypoint  []string `yaml:"entrypoint"`
+		Command     []string `yaml:"command"`
+		Volumes     []string `yaml:"volumes"`
+		DependsOn   any      `yaml:"depends_on"`
 	} `yaml:"services"`
 	Volumes map[string]any `yaml:"volumes"`
 }
