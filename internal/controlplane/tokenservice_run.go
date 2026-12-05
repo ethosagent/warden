@@ -157,6 +157,7 @@ func (s *Server) servesBundleTokenKID(kid string) bool {
 // before Handler; once Handler has built the mux the routes are fixed.
 func (s *Server) EnableTokens(ex TokenExchanger, issuer string, edge TokenEdge) {
 	s.cfg.Tokens, s.cfg.TokenIssuer, s.cfg.TokenEdge = ex, issuer, edge
+	s.tokenMetricsSince = s.cfg.Clock.Now() // the counters start at zero here
 	// The same value is the signed bundle's tokenIssuer (W-P2-WBND-06), so the
 	// issuer a worker verifies Warden tokens against is the one that mints them.
 	s.policy.setTokenIssuer(issuer)

@@ -406,8 +406,27 @@ Metrics are kept in memory by the token service: `warden_cp_tokens_issued_total{
 `warden_cp_token_exchange_seconds`. `reason` is one of the 31 values above and
 `agent` is a registered id, `unknown` or `other`; a subject, email or IP is never
 a label. **The control plane has no `/metrics` endpoint yet**, so these are not
-scrapable until the exporter lands (W-P5-RETN-06). Until then, query `token_events`
-(for example, denied rows by reason in the last hour) and alert on the log lines.
+scrapable until the exporter lands (W-P5-RETN-06).
+
+### The console summary
+
+Until then the console shows the counters. The Fleet page has a **Token service** card
+(hidden when the token service is off), backed by `GET /dashboard/api/token-service`:
+the issued total and issued by agent, and the denied total and denied by reason (every
+reason of the enum; the card lists the non-zero ones). Any signed-in role from viewer up
+may read it; with `console.auth: none` it is open like the rest of the console reads, and
+no API key reaches it. Without `tokenService.enabled` the route is `404`. The body holds
+counts only: no token, pseudonym, subject, session id or address.
+
+The totals are **per replica and since that process started**: a restart resets them to
+zero, and with several control planes each reports its own (sum them yourself). A denial
+before the client assertion verified (`rate_limited`, a malformed request, an
+unverifiable assertion) has no `token_events` row, so the denied total is the
+`token_events` denied rows since the start plus those unauthenticated refusals. For a
+run since the start, the issued total matches the `issued` rows, and so does every reason
+only recorded after verification (`user_blocked`, `group_not_allowed`, `subject_expired`,
+`session_revoked`, ...). For history across restarts, query
+`token_events` and alert on the log lines.
 
 ```sh
 sqlite3 -readonly "$STATE_DIR/warden-cp.db" \
