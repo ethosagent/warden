@@ -12,6 +12,7 @@ import (
 
 	"github.com/ethosagent/warden/internal/analytics"
 	"github.com/ethosagent/warden/internal/identityclient"
+	"github.com/ethosagent/warden/test/fakes"
 	"github.com/ethosagent/warden/test/harness/compose"
 )
 
@@ -90,8 +91,8 @@ func sweep(t testing.TB, what, text, token string) {
 	if token != "" && strings.Contains(text, token) {
 		t.Errorf("%s contains the alice token", what)
 	}
-	if m := jwtShaped.FindString(text); m != "" {
-		t.Errorf("%s contains a JWT-shaped string (%d chars)", what, len(m))
+	if fakes.ContainsJWS(text) {
+		t.Errorf("%s contains a JWT-shaped string (%d chars scanned)", what, len(text))
 	}
 }
 
