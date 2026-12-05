@@ -45,6 +45,17 @@ func WithIdentity(mode string) Option {
 	}
 }
 
+// WithLocalIdentity is WithIdentity for the worker's own config file only: the
+// control plane distributes no identity block, the case where a worker must keep
+// its local identity through every policy change (#617).
+func WithLocalIdentity(mode string) Option {
+	return func(h *H) {
+		h.wantIssuer = true
+		h.identityMode = mode
+		h.identityLocalOnly = true
+	}
+}
+
 // WithSignIn sets the identity.signIn block (challenge mode) distributed with
 // the WithIdentity block: the pending-login and start-rate bounds, the client
 // id and the scopes. Without it the defaults apply.
@@ -87,7 +98,7 @@ func (h *H) identitySettings() config.IdentitySettings {
 // identityYAML renders the identity block for the control plane's config file
 // (empty when the option is absent).
 func (h *H) identityYAML() string {
-	if h.identityMode == "" {
+	if h.identityMode == "" || h.identityLocalOnly {
 		return ""
 	}
 	b, err := yaml.Marshal(map[string]config.IdentitySettings{"identity": h.identitySettings()})

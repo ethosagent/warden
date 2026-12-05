@@ -17,9 +17,12 @@ import "time"
 // here would be the only way to break it, which review must reject.
 //
 // Out of scope for this wire type (local by necessity, never distributed):
-// secret VALUES, the controlPlane bootstrap block, worker identity, audit
-// signing paths, deployment flags, and auth transforms / secret mappings (the
-// latter deferred to a later phase). Those stay in each worker's local config.
+// secret VALUES, the controlPlane bootstrap block, the worker's own agent ID,
+// audit signing paths, deployment flags, and auth transforms / secret mappings
+// (the latter deferred to a later phase). Those stay in each worker's local
+// config. The secret-free identity-verification block IS distributed (Identity,
+// with the per-agent modes in Agents); when the control plane distributes none,
+// the worker keeps its local identity block and agents.
 type SettingsWire struct {
 	MCP           *MCPSettings           `json:"mcp,omitempty"`
 	Judge         *JudgeSettings         `json:"judge,omitempty"`

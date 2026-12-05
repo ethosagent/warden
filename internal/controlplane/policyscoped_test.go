@@ -165,3 +165,38 @@ func TestServePolicy_ScopedRoundTrip(t *testing.T) {
 		t.Fatalf("worker AllowWhen = %+v", aw)
 	}
 }
+
+// A served policy with scoped allow entries and no identity block warns once
+// at load (#617); an identity block silences it. The message carries no group
+// names.
+func TestLintScopedWithoutIdentity(t *testing.T) {
+	scoped := policyWire{Allowlist: []config.AllowlistEntry{scopedEntry("scoped.example.com", "secret-group")}}
+	var buf strings.Builder
+	ps := newPolicyServer("", "", slog.New(slog.NewTextHandler(&buf, nil)), NewWorkerRegistry())
+
+	ps.lintScopedWithoutIdentity(policyWire{Allowlist: []config.AllowlistEntry{{Domain: "plain.example.com"}}})
+	if buf.Len() != 0 {
+		t.Fatalf("warned without scoped entries: %s", buf.String())
+	}
+	withID := scoped
+	withID.Settings = &config.SettingsWire{Identity: &config.IdentitySettings{Issuer: "https://idp.example.com"}}
+	ps.lintScopedWithoutIdentity(withID)
+	if buf.Len() != 0 {
+		t.Fatalf("warned with an identity block: %s", buf.String())
+	}
+	ps.lintScopedWithoutIdentity(scoped)
+	ps.lintScopedWithoutIdentity(scoped) // once
+	if got := strings.Count(buf.String(), "no identity block"); got != 1 {
+		t.Fatalf("warnings = %d, want 1\n%s", got, buf.String())
+	}
+	if strings.Contains(buf.String(), "secret-group") {
+		t.Fatalf("warning leaks a group name: %s", buf.String())
+	}
+	// The projected form (scoped entries moved out of Allowlist) warns too.
+	ps2 := newPolicyServer("", "", slog.New(slog.NewTextHandler(&buf, nil)), NewWorkerRegistry())
+	buf.Reset()
+	ps2.lintScopedWithoutIdentity(projectScoped(scoped))
+	if !strings.Contains(buf.String(), "no identity block") {
+		t.Fatalf("projected wire did not warn: %s", buf.String())
+	}
+}

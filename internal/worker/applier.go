@@ -90,10 +90,11 @@ func (a *SettingsApplier) Apply() { a.apply(false) }
 // already set the ETag). It differs from Apply in one way: a block the control
 // plane does not distribute (judge, DLP, compliance) leaves the local boot
 // config of that block in place instead of turning it off. Identity and agents
-// go together: an absent identity block keeps the local identity and agents; a
-// present one is applied with the CP's agents (which may replace a stricter
-// local per-agent mode: that is the CP's intent). The first changed long-poll
-// then applies the full Apply semantics. The MCP gateway is skipped: Run builds the boot gateway from the distributed
+// go together, at boot and on every changed poll: an absent identity block
+// keeps (or returns to) the local identity and agents; a present one is applied
+// with the CP's agents (which may replace a stricter local per-agent mode: that
+// is the CP's intent). The first changed long-poll then applies the full Apply
+// semantics for the other blocks. The MCP gateway is skipped: Run builds the boot gateway from the distributed
 // block already, and rebuilding it here would orphan the handle the dashboard
 // and the MCP snapshot push hold.
 func (a *SettingsApplier) ApplyBoot() { a.apply(true) }
@@ -156,7 +157,8 @@ func (a *SettingsApplier) applyMCP(settings *config.SettingsWire) {
 
 // applyRest applies every block but the MCP gateway. With boot set, a block
 // absent from settings keeps the local boot config; identity and agents are
-// gated together on the identity block (see ApplyBoot).
+// chosen together by the identity block, on boot and changed polls alike (see
+// ApplyBoot).
 func (a *SettingsApplier) applyRest(settings *config.SettingsWire, boot bool) {
 	// --- Judge swap ---
 	// The API key is resolved LOCALLY inside buildJudgeFrom (the distributed
@@ -293,11 +295,19 @@ func (a *SettingsApplier) applyRest(settings *config.SettingsWire, boot bool) {
 	// The wiring rebuilds the verifier only when an issuer, internalIssuerURL,
 	// audience, JWKS, azp, groupsClaim, skew or TTL input moved; a mode-only change swaps the mode. A rebuild
 	// failure or an unknown mode keeps the previous config.
-	// At boot an absent identity block keeps the local identity and agents; a
-	// present one is applied with the CP's agents. (A missing block turns
-	// identity off on a changed long-poll, never at boot.)
-	if settings != nil && a.identity != nil && (!boot || settings.Identity != nil) {
-		a.identity.apply(config.IdentityFromSettings(settings.Identity), config.AgentsFromSettings(settings.Agents))
+	// Identity and agents go together on the identity block, at boot and on
+	// every changed poll. A present block is applied with the CP's agents. An
+	// absent one means the CP does not manage identity: the worker serves its
+	// LOCAL boot identity block and agents (a.pol), so a dashboard policy save
+	// never turns a locally configured identity off, and a CP that stops
+	// distributing identity returns the worker to its local config instead of
+	// leaving the last distributed one in place.
+	if settings != nil && a.identity != nil {
+		if settings.Identity != nil {
+			a.identity.apply(config.IdentityFromSettings(settings.Identity), config.AgentsFromSettings(settings.Agents))
+		} else {
+			a.identity.apply(a.pol.Identity, a.pol.Agents)
+		}
 	}
 
 	// --- Warden token keys (live) ---

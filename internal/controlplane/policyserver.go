@@ -290,6 +290,7 @@ func (ps *policyServer) refreshLocked(ctx context.Context, resign bool) {
 		// linted here, when it is applied.
 		ps.lintServed(wire)
 	}
+	ps.lintScopedWithoutIdentity(wire)
 	etag := etagFor(wire)
 	ps.recordPublish(ctx, head, etag, fps)
 	ps.watch.set(wire, etag, fps)
@@ -542,6 +543,31 @@ func (ps *policyServer) lintServed(w policyWire) {
 		if _, dup := ps.lintWarned.LoadOrStore(msg, struct{}{}); !dup {
 			ps.logger.Warn("control plane: " + msg)
 		}
+	}
+}
+
+// lintScopedWithoutIdentity warns, once, when the served policy has group- or
+// user-scoped allow entries but no identity block. Workers then keep their own
+// local identity config, and a worker without one denies every scoped entry
+// (identity_required). It logs no group or user names.
+func (ps *policyServer) lintScopedWithoutIdentity(w policyWire) {
+	if w.Settings != nil && w.Settings.Identity != nil {
+		return
+	}
+	n := 0
+	for _, e := range w.Allowlist {
+		if isScopedEntry(e) {
+			n++
+		}
+	}
+	n += len(w.ScopedAllowlist)
+	if n == 0 {
+		return
+	}
+	const msg = "policy has group- or user-scoped allow entries but the control plane distributes no identity block; " +
+		"workers keep their local identity config, and a worker with identity off denies every scoped entry (identity_required)"
+	if _, dup := ps.lintWarned.LoadOrStore(msg, struct{}{}); !dup {
+		ps.logger.Warn("control plane: "+msg, "scopedEntries", n)
 	}
 }
 
