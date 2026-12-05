@@ -955,6 +955,7 @@ func (s *Server) Handler() http.Handler {
 		FlagNoUserLimits(views, s.userLimitsServed())
 		FlagNoIdentityChallenge(views, s.challengeServed())
 		FlagNoIdentityRequire(views, s.servedSettings())
+		FlagNoUserSecrets(views, s.policy.servedPerUserAgents())
 		for i := range views {
 			views[i].Behind = views[i].PolicyETag != "" && views[i].PolicyETag != cur
 		}
