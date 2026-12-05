@@ -1,6 +1,14 @@
 package config
 
-import "testing"
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/ethosagent/warden/internal/keys"
+)
 
 // The sample worker configs the compose recipes mount name the in-container
 // WARDEN_WORKER_TOKEN for both token keys, so each worker holds its own
@@ -12,7 +20,27 @@ func TestSampleWorkerConfigsPerWorkerToken(t *testing.T) {
 		"config.openrouter-worker.yaml",
 	} {
 		t.Run(name, func(t *testing.T) {
-			p, err := NewLocalYAMLProvider("../../configs/" + name)
+			// The signed-by-default quickstart pins the control plane's exported
+			// bundle keys (a compose volume); stand a real JWKS in at that path.
+			raw, err := os.ReadFile("../../configs/" + name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			doc, err := json.Marshal(keys.JWKS{Keys: []keys.JWK{edPin(t)}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			dir := t.TempDir()
+			pinFile := filepath.Join(dir, "bundle-keys.json")
+			if err := os.WriteFile(pinFile, doc, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			local := filepath.Join(dir, "worker.yaml")
+			body := strings.ReplaceAll(string(raw), "/etc/warden/pins/bundle-keys.json", pinFile)
+			if err := os.WriteFile(local, []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			p, err := NewLocalYAMLProvider(local)
 			if err != nil {
 				t.Fatal(err)
 			}
