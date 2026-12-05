@@ -403,6 +403,11 @@ func (s *Service) exchange(ctx context.Context, req ExchangeRequest, st *exchang
 		return deny(CodeInvalidGrant, ReasonSubjectInvalid)
 	}
 	user := subj.Subject
+	// The svc: namespace belongs to service principals: a human subject in it
+	// would share a service owner's block entry and limits.
+	if strings.HasPrefix(user.Sub, agentreg.ServiceSubPrefix) {
+		return deny(CodeInvalidGrant, ReasonSubjectInvalid)
+	}
 	st.idpIss, st.sub = subj.IdPIss, user.Sub
 	if e := s.allow(s.cfg.UserLimiter, subj.IdPIss+"\x00"+user.Sub, client.AgentID); e != nil {
 		return nil, e

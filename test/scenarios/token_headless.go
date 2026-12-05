@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ethosagent/warden/internal/config"
 	"github.com/ethosagent/warden/internal/tokensvc"
 	"github.com/ethosagent/warden/test/harness"
 )
@@ -81,4 +82,79 @@ func tokenHeadlessIssuance(t *testing.T, h *harness.H) {
 	})
 	requireRefusal(t, "blocked service owner", exchangeForm(h, a.HeadlessForm(nil)), 400, "invalid_grant", "user_blocked")
 	requireNoCredentialsInLogs(t, h, assertion, tr.AccessToken, again.AccessToken)
+}
+
+const headlessWorkerAgent = "hl-worker"
+
+func tokenHeadlessWorkerOpts() []harness.Option {
+	return append(wardenTokenVerifyOpts(), harness.WithWorkerAgent(headlessWorkerAgent), harness.Allow(identityHost))
+}
+
+// tokenHeadlessWorker: a headless token is used through a require-mode worker
+// bound to the agent. The CONNECT is allowed and attributed to the service
+// principal (sub svc:..., act.sub the agent); anonymous traffic is still refused.
+// Blocking the service owner makes the worker refuse new use (user_blocked) and
+// unblocking restores it; disabling the agent then refuses it (agent_disabled).
+func tokenHeadlessWorker(t *testing.T, h *harness.H) {
+	h.Upstream(identityHost)
+	const owner = "svc:team-w"
+	agent := h.RegisterHeadlessTokenAgent(headlessWorkerAgent, owner, []string{"eng"}, []string{"read"})
+	waitTokenKeyPublished(h)
+	tok := decodeToken(t, exchangeForm(h, agent.HeadlessForm(nil))).AccessToken
+	auth := basicAuth("session", tok)
+
+	editSettings(t, h, func(s *config.SettingsWire) {
+		s.Agents = append(s.Agents, config.AgentSettings{ID: headlessWorkerAgent, Identity: config.IdentityModeRequire})
+	})
+	connect := func(a string) (int, string) { return h.ConnectReplyAt(0, identityHost+":443", a) }
+	h.Eventually("the worker applies require mode", func() bool {
+		status, _ := connect("")
+		return status == http.StatusProxyAuthRequired
+	})
+	h.Eventually("the worker accepts the headless token", func() bool {
+		status, _ := connect(auth)
+		return status == http.StatusOK
+	})
+
+	// Attribution: the request is the service principal acting through the agent.
+	p := &wardenProber{t: t, h: h}
+	e := p.probe(tok)
+	if e.IdentityStatus != "valid" || e.UserSub != owner || e.UserAct != headlessWorkerAgent || e.IdentityTokenType != "warden" {
+		t.Errorf("headless request identity %s sub %q act %q type %q, want valid / %s / %s / warden",
+			e.IdentityStatus, e.UserSub, e.UserAct, e.IdentityTokenType, owner, headlessWorkerAgent)
+	}
+	if status, _ := connect(""); status != http.StatusProxyAuthRequired {
+		t.Errorf("anonymous CONNECT = %d, want 407 in require mode", status)
+	}
+
+	// Block the service owner: new use is refused until it is unblocked.
+	id := h.BlockUser(owner, "")
+	h.Eventually("the worker refuses the blocked service owner", func() bool {
+		h.Clock().Advance(3 * time.Second)
+		status, _ := connect(auth)
+		return status == http.StatusForbidden
+	})
+	if status, body := connect(auth); status != http.StatusForbidden || !strings.Contains(body, "user_blocked") {
+		t.Errorf("CONNECT for the blocked owner = %d %q, want 403 user_blocked", status, body)
+	}
+	if code, body, err := h.CP().Do(http.MethodDelete, "/dashboard/api/blocked-users/"+id, h.ControlPlaneAdminToken(), nil); err != nil || code >= 300 {
+		t.Fatalf("unblock = %d %s %v", code, body, err)
+	}
+	h.Eventually("the worker serves the unblocked owner again", func() bool {
+		h.Clock().Advance(3 * time.Second)
+		status, _ := connect(auth)
+		return status == http.StatusOK
+	})
+
+	// Disable the agent: this machine is refused.
+	h.DisableTokenAgent(headlessWorkerAgent)
+	h.Eventually("the worker refuses the disabled agent", func() bool {
+		h.Clock().Advance(3 * time.Second)
+		status, _ := connect(auth)
+		return status == http.StatusForbidden
+	})
+	if status, body := connect(auth); status != http.StatusForbidden || !strings.Contains(body, "agent_disabled") {
+		t.Errorf("CONNECT for the disabled agent = %d %q, want 403 agent_disabled", status, body)
+	}
+	requireNoCredentialsInLogs(t, h, tok)
 }

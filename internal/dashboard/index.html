@@ -1343,6 +1343,8 @@ NODE_EXTRA_CA_CERTS=/certs/proxy-ca.crt</code><button class="copy" onclick="copy
             <div class="field"><label for="ag-name">Display name</label><input type="text" id="ag-name" maxlength="128" autocomplete="off" /></div>
             <div class="field"><label for="ag-groups">Allowed groups (comma separated)</label><input type="text" id="ag-groups" maxlength="1024" autocomplete="off" placeholder="e.g. warden-agents, eng" /></div>
             <div class="field"><label for="ag-scopes">Allowed scopes (comma separated)</label><input type="text" id="ag-scopes" maxlength="1024" autocomplete="off" /></div>
+            <div class="field"><label for="ag-headless"><input type="checkbox" id="ag-headless" /> Headless issuance (unattended machine, no human login)</label><div class="note">Off by default. When on, this agent gets tokens whose subject is the service owner below, carrying all of the allowed groups above.</div></div>
+            <div class="field"><label for="ag-owner">Service owner (svc:name)</label><input type="text" id="ag-owner" maxlength="68" autocomplete="off" placeholder="e.g. svc:team-payments" /></div>
           </div>
           <div class="note" style="margin:8px 0">Paste the agent's PUBLIC key as a JWK (up to two, so a key can be rotated). A JWK with a private member (d) is refused. When editing, leave a slot empty to keep its registered key.</div>
           <div class="form-row">
@@ -2743,7 +2745,9 @@ function agRenderList(){
   ag.rows.forEach(a=>{
     const tr=agEl('tr');
     const c0=agEl('td'); c0.appendChild(agEl('b',a.displayName||a.id)); c0.appendChild(agEl('div',a.id,'mono muted')); tr.appendChild(c0);
-    tr.appendChild(agEl('td',a.ownerEmail||'—'));
+    const co=agEl('td',a.ownerEmail||'—');
+    if(a.headlessEnabled){ co.appendChild(agEl('div','service ('+(a.serviceOwner||'')+')','pill p-allow')); }
+    tr.appendChild(co);
     tr.appendChild(agEl('td',(a.allowedGroups||[]).join(', ')||'—'));
     tr.appendChild(agEl('td',(a.allowedScopes||[]).join(', ')||'—'));
     const ck=agEl('td');
@@ -2776,6 +2780,8 @@ function agShowForm(a){
   document.getElementById('ag-name').value=a?(a.displayName||''):'';
   document.getElementById('ag-groups').value=a?(a.allowedGroups||[]).join(', '):'';
   document.getElementById('ag-scopes').value=a?(a.allowedScopes||[]).join(', '):'';
+  document.getElementById('ag-headless').checked=!!(a&&a.headlessEnabled);
+  document.getElementById('ag-owner').value=a?(a.serviceOwner||''):'';
   for(let i=0;i<2;i++){
     const k=a&&a.keys&&a.keys[i];
     document.getElementById('ag-key'+i).value='';
@@ -2812,7 +2818,8 @@ async function agSave(){
   }
   if(!keys.length){ agFormErr('At least one public JWK is required.'); return; }
   const body={id:id,displayName:document.getElementById('ag-name').value.trim(),keys:keys,
-    allowedGroups:agSplit(document.getElementById('ag-groups').value),allowedScopes:agSplit(document.getElementById('ag-scopes').value)};
+    allowedGroups:agSplit(document.getElementById('ag-groups').value),allowedScopes:agSplit(document.getElementById('ag-scopes').value),
+    headlessEnabled:document.getElementById('ag-headless').checked,serviceOwner:document.getElementById('ag-owner').value.trim()};
   const btn=document.getElementById('ag-save'); btn.disabled=true;
   let r=null;
   try{

@@ -308,13 +308,16 @@ differs is who it is about:
 | `sub` | the agent's **service owner**, a `svc:<name>` principal (for example `svc:team-payments`) |
 | `act.sub` | the registry agent id |
 | `idp_iss` | `urn:warden:service-principal`, which is not a URL and never equals `identity.issuer` |
-| `groups` | exactly the agent's registered `allowedGroups` |
+| `groups` | **all** of the agent's registered `allowedGroups` (the machine is a member of every one) |
 | `email`, `email_verified` | never set: a service principal has no email |
 
 A `svc:` subject cannot collide with an IdP subject: registration refuses a service owner that
 does not match `^svc:[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$`, and nobody can ask an IdP to start a
-subject with `svc:` through this API. Audit and fleet views show it as a service, never as a
-person.
+subject with `svc:` through this API. The exchange also refuses a human subject token whose
+subject starts with `svc:` (`subject_invalid`), so a person can never share a service owner's
+block entry or limits.
+The console's Agents tab marks a headless agent with a "service (svc:...)" badge. Other views
+(fleet, dashboard top users) do not yet render service principals specially.
 
 **Enabling it.** Headless issuance is **off for every agent**. An admin sets
 `headlessEnabled: true` and a `serviceOwner` on the agent (`POST`/`PUT /dashboard/api/agents`).
