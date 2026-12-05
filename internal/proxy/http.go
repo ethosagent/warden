@@ -1592,7 +1592,7 @@ func (p *Proxy) recordMCPAllowEvent(s *requestScope, fullURL string) {
 	costUSD, provider := p.estimateCost(s)
 	p.chargeUserCost(s, costUSD)
 	ev := analytics.Event{
-		Timestamp:      time.Now(),
+		Timestamp:      p.eventNow(),
 		Domain:         s.domain,
 		Port:           s.port,
 		Protocol:       "mcp",
@@ -1643,7 +1643,7 @@ func (p *Proxy) recordAllowEvent(s *requestScope) {
 	costUSD, provider := p.estimateCost(s)
 	p.chargeUserCost(s, costUSD)
 	p.recordEvent(s.resolved(), analytics.Event{
-		Timestamp:      time.Now(),
+		Timestamp:      p.eventNow(),
 		Domain:         s.domain,
 		Port:           s.port,
 		Protocol:       proto,
