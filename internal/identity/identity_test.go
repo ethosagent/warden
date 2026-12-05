@@ -69,7 +69,7 @@ func TestGroupsNormalize(t *testing.T) {
 
 func TestReasonsBounded(t *testing.T) {
 	rs := identity.Reasons()
-	if len(rs) != 17 {
+	if len(rs) != 18 {
 		t.Fatalf("len = %d", len(rs))
 	}
 	seen := map[identity.Reason]bool{}

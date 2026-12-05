@@ -2271,7 +2271,7 @@ Admins manage the registry under `/dashboard/api/agents`; viewers and editors ma
 | `GET /dashboard/api/agents` | viewer | 200 `{"agents":[...]}`, every agent (disabled included) ordered by id. |
 | `POST /dashboard/api/agents` | admin | 201 with `Location` and `ETag: "r1"`; the body is the agent. |
 | `GET /dashboard/api/agents/{id}` | viewer | 200 with `ETag: "r<revision>"`, or 404. |
-| `PUT /dashboard/api/agents/{id}` | admin | 200 with the new `ETag`. Replaces `displayName`, `keys`, `allowedGroups`, `allowedScopes`; the status and the owner are kept. |
+| `PUT /dashboard/api/agents/{id}` | admin | 200 with the new `ETag`. Replaces `displayName`, `keys`, `allowedGroups`, `allowedScopes`; the status and the owner are kept. `certThumbprints` and `revokedCertThumbprints` replace their lists only when present (see below). |
 | `POST /dashboard/api/agents/{id}/disable` and `/enable` | admin | 200 with the new `ETag`. Enabling an agent with no allowed groups is 400. |
 
 A create or edit body is one JSON object (unknown fields, including `ownerSub` and `status`, are
@@ -2290,13 +2290,29 @@ refused. `id` matches `^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$` and is the path's id 
 The owner (`ownerIss`, `ownerSub`, `ownerEmail`) is the signed-in admin who registered the agent;
 it is informational and never an authorization input.
 
+Machine client certificates (optional, [client-certificate identity](client-cert-identity.md)): a
+body may carry `certThumbprints` (the SHA-256 of each certificate's DER, 64 hex characters, at most
+16) and `revokedCertThumbprints` (at most 256). A list that is **absent or `null` leaves the stored
+list as it is**, so a client that predates them (or an edit of the display name) cannot drop a
+certificate; an empty array clears a trusted list. A revoked thumbprint is sticky: a body that omits
+it keeps it revoked, a thumbprint sent under `revokedCertThumbprints` leaves the trusted list, and
+only listing it under `certThumbprints` while no longer revoking it is an explicit re-trust. A
+certificate belongs to one agent registry-wide, trusted or revoked (`409 cert_in_use`).
+`forgetRevokedCertThumbprints` drops revoked thumbprints from the revoked list (capped at 256
+per agent, a revocation is otherwise permanent); it un-revokes them, so it is held for approval
+as `agent.cert_unrevoked` and audited. With
+approvals on, trusting a certificate (a new one, or a re-trust) widens access and is held as a draft
+(`agent.cert_added`); removing or revoking one applies at once. Both lists ride the served policy
+wire (and so the signed bundle) in `registeredAgents[].certs` and `.revokedCerts`.
+
 The agent view, the same in every response:
 
 ```json
 {"id":"claude-code","displayName":"Claude Code","ownerIss":"https://idp.example","ownerSub":"u1",
  "ownerEmail":"ada@example.com",
  "keys":[{"kid":"<jkt>","alg":"EdDSA","jkt":"<jkt>","jwk":{"kty":"OKP","crv":"Ed25519","x":"...","kid":"<jkt>","alg":"EdDSA","use":"sig"}}],
- "allowedGroups":["warden-agents"],"allowedScopes":[],"status":"active","revision":1,
+ "allowedGroups":["warden-agents"],"allowedScopes":[],"certThumbprints":[],"revokedCertThumbprints":[],
+ "status":"active","revision":1,
  "createdAt":"2026-01-01T00:00:00Z","createdBy":"oidc:u1","updatedAt":"2026-01-01T00:00:00Z","updatedBy":"oidc:u1"}
 ```
 
@@ -2314,7 +2330,7 @@ increments the revision.
 |---|---|
 | 400 `{"error":"invalid_agent","field":"keys[0].crv","message":"..."}` | A validation failure; `field` names the member in the API's names (`displayName`, `keys[1].jwk`, `allowedGroups[0]`), `message` is a fixed phrase. The submitted value is never echoed. |
 | 404 `{"error":"not_found"}` | No agent has the id. |
-| 409 `{"error":"agent_exists"}` / `{"error":"key_in_use"}` / `{"error":"agent_conflict"}` | The id is registered, a key is bound to another agent, or the `If-Match` revision is stale. |
+| 409 `{"error":"agent_exists"}` / `{"error":"key_in_use"}` / `{"error":"cert_in_use"}` / `{"error":"agent_conflict"}` | The id is registered, a key or a machine certificate is bound to another agent, or the `If-Match` revision is stale. |
 | 422 `{"error":"registry_full"}` | The registry holds the maximum of 1000 agents. |
 | 403 `{"error":"use_cli"}` | Writes with `console.auth: none`. |
 | 503 `{"error":"state_dir_required"}` | The control plane has no `--state-dir`; every route answers it. |
@@ -2327,7 +2343,7 @@ write is `403 role_required`. With admin audit on, each successful write is one 
 `agent:<id>`). A refused or failed write is a row too (`denied`, `rejected` or `error`). The row
 details name what changed, never key material, and use these keys only: `op` (`create`,
 `update`, `disable` or `enable`), `changed` (an update's edited fields: `displayName`, `keys`,
-`allowedGroups`, `allowedScopes`, `status`), `kidsAdded` and `kidsRemoved` (key ids), `jktsAdded`
+`allowedGroups`, `allowedScopes`, `machineCerts`, `status`), `certsAdded`, `certsRemoved` and `certsRevoked` and `certsForgotten` (machine certificate thumbprints trusted, dropped, revoked and forgotten, each the first 12 hex digits only, never the whole value; omitted when empty, `truncated` when cut), `kidsAdded` and `kidsRemoved` (key ids), `jktsAdded`
 and `jktsRemoved` (full RFC 7638 thumbprints, so swapping key material under one kid is visible),
 `groupsAdded` and `groupsRemoved`, `statusFrom` (only when there was a previous row) and `statusTo`.
 A list holds its elements sorted by raw value, each percent-encoded (every byte outside
@@ -4019,7 +4035,7 @@ three bounded labels. There is no separate failure or success counter.
 | Label | Values |
 |---|---|
 | `result` | `off`, `none`, `valid`, `invalid`, `expired`, `unverified`, `conflict` |
-| `reason` | `none` (no reason), `bad_signature`, `wrong_iss`, `wrong_aud`, `wrong_azp`, `unknown_kid`, `alg_not_allowed`, `malformed`, `too_large`, `ttl_too_long`, `jwks_unavailable`, `wrong_nonce`, and the binding reasons `agent_mismatch`, `cnf_mismatch`, `agent_disabled`, `agent_unregistered`, `unbound_token`, `missing_claim` |
+| `reason` | `none` (no reason), `bad_signature`, `wrong_iss`, `wrong_aud`, `wrong_azp`, `unknown_kid`, `alg_not_allowed`, `malformed`, `too_large`, `ttl_too_long`, `jwks_unavailable`, `wrong_nonce`, and the binding reasons `agent_mismatch`, `cnf_mismatch`, `agent_disabled`, `agent_unregistered`, `unbound_token`, `missing_claim`, `cert_binding_mismatch` |
 | `token_type` | `idp`, `warden`, `none` (no token, or one that never reached a verifier) |
 
 A value outside these sets is recorded as `other`, so a bug or hostile input can

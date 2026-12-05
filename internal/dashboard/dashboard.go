@@ -329,6 +329,12 @@ type WorkerView struct {
 	// identity/source-zones-v1: it ignores the fence and admits unmapped sources.
 	// Set by the control plane per snapshot.
 	NoSourceZones bool `json:"noSourceZones"`
+	// NoClientCertRegistry is true when the registry holds machine certificate
+	// thumbprints (#378) and the worker does not advertise
+	// identity/client-cert-registry-v1: it ignores a registry revocation and
+	// treats a certificate-bound token as a plain bearer token. Set by the
+	// control plane per snapshot.
+	NoClientCertRegistry bool `json:"noClientCertRegistry"`
 	// NoUserSecrets is true when the served bundle carries per-user secret
 	// mappings for the worker's agent and the worker does not advertise
 	// usersecrets/v1: it forwards the placeholder and may keep serving a cached

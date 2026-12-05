@@ -38,6 +38,16 @@ const (
 	registeredAgentJKTLen = 43
 )
 
+// Limits on a RegisteredAgent's machine certificate thumbprints (#378):
+// MaxRegisteredAgentCerts and MaxRegisteredAgentRevokedCerts must equal
+// agentreg.MaxCerts and agentreg.MaxRevokedCerts (a controlplane test pins
+// them). A thumbprint is the SHA-256 of the leaf DER, 64 lower-case hex digits.
+const (
+	MaxRegisteredAgentCerts        = 16
+	MaxRegisteredAgentRevokedCerts = 256
+	registeredAgentCertLen         = 64
+)
+
 // Registered agent statuses on the policy wire (agentreg.Status values).
 const (
 	RegisteredAgentActive   = "active"
@@ -52,6 +62,14 @@ type RegisteredAgent struct {
 	ID     string   `json:"id"`
 	Status string   `json:"status"`
 	JKT    []string `json:"jkt"`
+	// Certs and RevokedCerts are the agent's machine client certificate
+	// thumbprints (#378), sorted: the trusted ones and the revoked ones. A
+	// worker with proxy.clientCerts on maps a verified certificate to this
+	// agent by Certs and refuses a certificate in any RevokedCerts, on new and
+	// open connections. An older worker ignores both members; the control plane
+	// flags it (CapClientCertRegistryV1).
+	Certs        []string `json:"certs,omitempty"`
+	RevokedCerts []string `json:"revokedCerts,omitempty"`
 }
 
 // SortRegisteredAgents orders list by id, in place.
@@ -70,6 +88,7 @@ func ValidateRegisteredAgents(list []RegisteredAgent) error {
 		return fmt.Errorf("config: registeredAgents: %d entries exceeds the limit of %d", len(list), MaxRegisteredAgents)
 	}
 	jkts := make(map[string]struct{}, len(list))
+	certs := make(map[string]bool) // thumbprint -> revoked
 	for i, a := range list {
 		if err := agentid.ValidID(a.ID); err != nil {
 			return fmt.Errorf("config: registeredAgents[%d]: invalid id", i)
@@ -92,8 +111,48 @@ func ValidateRegisteredAgents(list []RegisteredAgent) error {
 			}
 			jkts[t] = struct{}{}
 		}
+		if err := validateRegisteredCerts(i, "certs", a.Certs, MaxRegisteredAgentCerts, false, certs); err != nil {
+			return err
+		}
+		if err := validateRegisteredCerts(i, "revokedCerts", a.RevokedCerts, MaxRegisteredAgentRevokedCerts, true, certs); err != nil {
+			return err
+		}
 	}
 	return nil
+}
+
+// validateRegisteredCerts checks one certificate thumbprint list of agent i:
+// sorted, unique, lower-case hex of the right length, and not listed by any
+// other agent or on the other list. seen carries every thumbprint met so far.
+func validateRegisteredCerts(i int, field string, in []string, limit int, revoked bool, seen map[string]bool) error {
+	if len(in) > limit {
+		return fmt.Errorf("config: registeredAgents[%d].%s: at most %d thumbprints", i, field, limit)
+	}
+	for j, t := range in {
+		if !validCertThumbprint(t) {
+			return fmt.Errorf("config: registeredAgents[%d].%s[%d]: not a %d-character lower-case hex thumbprint", i, field, j, registeredAgentCertLen)
+		}
+		if j > 0 && in[j-1] >= t {
+			return fmt.Errorf("config: registeredAgents[%d].%s[%d]: thumbprints must be unique and sorted", i, field, j)
+		}
+		if _, dup := seen[t]; dup {
+			return fmt.Errorf("config: registeredAgents[%d].%s[%d]: thumbprint is not unique", i, field, j)
+		}
+		seen[t] = revoked
+	}
+	return nil
+}
+
+func validCertThumbprint(s string) bool {
+	if len(s) != registeredAgentCertLen {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 func validThumbprint(s string) bool {

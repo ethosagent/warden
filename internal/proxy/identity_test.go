@@ -508,7 +508,7 @@ func TestIdentityModeOff(t *testing.T) {
 	p := stageProxy(t, e.v, IdentityModeOff, nil, nil)
 	for name, s := range map[string]*requestScope{
 		"header":  stageScope(connIdentity{}, "Bearer tok-alice"),
-		"connect": stageScope(p.resolveConnIdentity(1, basicAuth("tok-alice"))),
+		"connect": stageScope(p.resolveConnIdentity(1, basicAuth("tok-alice"), nil)),
 	} {
 		runIdentity(t, p, s)
 		if s.idStatus != identity.StatusOff || s.subject != nil {
@@ -572,7 +572,7 @@ func TestIdentityAttributeMode(t *testing.T) {
 			p := stageProxy(t, e.v, IdentityModeAttribute, e.clk, nil)
 			ci := connIdentity{}
 			if tc.connectAuth != "" {
-				ci = p.resolveConnIdentity(1, tc.connectAuth)
+				ci = p.resolveConnIdentity(1, tc.connectAuth, nil)
 			}
 			var vals []string
 			if tc.header != "" {
@@ -602,7 +602,7 @@ func TestIdentityAttributeMode(t *testing.T) {
 	t.Run("same_sub_is_valid", func(t *testing.T) {
 		e := newIDEnv(t, IdentityModeAttribute)
 		p := stageProxy(t, e.v, IdentityModeAttribute, e.clk, nil)
-		s := stageScope(p.resolveConnIdentity(1, basicAuth("tok-alice")), "Bearer tok-alice")
+		s := stageScope(p.resolveConnIdentity(1, basicAuth("tok-alice"), nil), "Bearer tok-alice")
 		runIdentity(t, p, s)
 		if s.idStatus != identity.StatusValid || s.subject == nil {
 			t.Errorf("status %q subject %+v, want valid", s.idStatus, s.subject)
@@ -612,7 +612,7 @@ func TestIdentityAttributeMode(t *testing.T) {
 	t.Run("failed_connect_token_is_not_overridden_by_header", func(t *testing.T) {
 		e := newIDEnv(t, IdentityModeAttribute)
 		p := stageProxy(t, e.v, IdentityModeAttribute, e.clk, nil)
-		s := stageScope(p.resolveConnIdentity(1, basicAuth("tok-bad")), "Bearer tok-alice")
+		s := stageScope(p.resolveConnIdentity(1, basicAuth("tok-bad"), nil), "Bearer tok-alice")
 		before := e.v.Calls()
 		runIdentity(t, p, s)
 		if s.idStatus != identity.StatusInvalid || s.subject != nil {
@@ -646,7 +646,7 @@ func TestIdentityConnectExpiry(t *testing.T) {
 
 	t.Run("stage", func(t *testing.T) {
 		p := stageProxy(t, e.v, IdentityModeAttribute, e.clk, nil)
-		ci := p.resolveConnIdentity(1, basicAuth("tok-short"))
+		ci := p.resolveConnIdentity(1, basicAuth("tok-short"), nil)
 		if ci.Status != identity.StatusValid || !ci.Expiry.Equal(exp) {
 			t.Fatalf("connIdentity = %+v, want valid with exp %v", ci, exp)
 		}
@@ -705,7 +705,7 @@ func TestIdentityConnectExpiry(t *testing.T) {
 		v := fakes.NewVerifier()
 		v.Set("tok-noexp", identity.Claims{Sub: "alice"}, identity.StatusValid, "")
 		p := stageProxy(t, v, IdentityModeAttribute, nil, nil)
-		s := stageScope(p.resolveConnIdentity(1, basicAuth("tok-noexp")))
+		s := stageScope(p.resolveConnIdentity(1, basicAuth("tok-noexp"), nil))
 		runIdentity(t, p, s)
 		if s.idStatus != identity.StatusExpired || s.subject != nil {
 			t.Errorf("status %q subject %+v, want expired and nil", s.idStatus, s.subject)
@@ -751,7 +751,7 @@ func TestIdentityDuplicateHeaders(t *testing.T) {
 	t.Run("duplicate_next_to_live_connect", func(t *testing.T) {
 		e := newIDEnv(t, IdentityModeAttribute)
 		p := stageProxy(t, e.v, IdentityModeAttribute, e.clk, nil)
-		ci := p.resolveConnIdentity(1, basicAuth("tok-alice"))
+		ci := p.resolveConnIdentity(1, basicAuth("tok-alice"), nil)
 		for _, vals := range [][]string{{"Bearer tok-alice", "Bearer tok-alice"}, {"Token tok-alice"}} {
 			s := stageScope(ci, vals...)
 			runIdentity(t, p, s)
@@ -769,7 +769,7 @@ func TestIdentityDuplicateHeaders(t *testing.T) {
 		if s.idStatus != identity.StatusInvalid || s.idReason != identity.ReasonMalformed || s.subject != nil {
 			t.Errorf("request: status %q reason %q subject %+v", s.idStatus, s.idReason, s.subject)
 		}
-		ci := p.resolveConnIdentity(2, basicAuth("tok-alice"))
+		ci := p.resolveConnIdentity(2, basicAuth("tok-alice"), nil)
 		if ci.Status != identity.StatusInvalid || ci.Reason != identity.ReasonMalformed {
 			t.Errorf("connect: %+v, want invalid/malformed", ci)
 		}
@@ -1089,7 +1089,7 @@ func TestIdentityStartupWarnings(t *testing.T) {
 // identityBudgetScope is a keep-alive request on a valid CONNECT identity, the
 // cached-token path: no Verify, a Subject built per request.
 func identityBudgetScope(t testing.TB, p *Proxy) *requestScope {
-	ci := p.resolveConnIdentity(1, basicAuth("tok"))
+	ci := p.resolveConnIdentity(1, basicAuth("tok"), nil)
 	if ci.Status != identity.StatusValid {
 		t.Fatalf("setup: connIdentity = %+v", ci)
 	}
@@ -1229,7 +1229,7 @@ func TestIdentityVerifyIsBounded(t *testing.T) {
 	p.identityTimeout = 50 * time.Millisecond
 
 	start := time.Now()
-	ci := p.resolveConnIdentity(1, basicAuth("tok"))
+	ci := p.resolveConnIdentity(1, basicAuth("tok"), nil)
 	if ci.Status != identity.StatusUnverified || ci.Reason != identity.ReasonJWKSUnavailable {
 		t.Errorf("connect: %+v, want unverified/jwks_unavailable", ci)
 	}

@@ -1,16 +1,20 @@
 package harness
 
 import (
+	"context"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
+	"encoding/json"
 	"encoding/pem"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 
+	"github.com/ethosagent/warden/internal/agentreg"
 	"github.com/ethosagent/warden/internal/config"
 )
 
@@ -24,7 +28,10 @@ type clientCertState struct {
 	listener  *TestCA
 	leaves    map[string]Leaf
 	revoked   []string
-	cfg       config.ClientCertConfig
+	// registryOnly leaves proxy.clientCerts.mappings empty: only the registry's
+	// thumbprints map a certificate to an agent (RegistryMachineCertsOnly).
+	registryOnly bool
+	cfg          config.ClientCertConfig
 }
 
 // WithClientCerts turns the workers' CONNECT listeners into TLS listeners that
@@ -45,6 +52,17 @@ func RevokeMachineCertAtBoot(machine string) Option {
 	return func(h *H) {
 		if h.certs != nil {
 			h.certs.revoked = append(h.certs.revoked, machine)
+		}
+	}
+}
+
+// RegistryMachineCertsOnly drops the local proxy.clientCerts mappings, so a
+// machine's certificate maps to its agent only through the thumbprints in the
+// control plane's registry (RegisterMachineCert). Pass it after WithClientCerts.
+func RegistryMachineCertsOnly() Option {
+	return func(h *H) {
+		if h.certs != nil {
+			h.certs.registryOnly = true
 		}
 	}
 }
@@ -86,7 +104,11 @@ func (h *H) setupClientCerts() {
 	for _, m := range cs.machines {
 		leaf := cs.machineCA.Leaf(LeafSpec{CommonName: m, DNS: []string{m + ".machines.test"}})
 		cs.leaves[m] = leaf
-		cfg.Mappings = append(cfg.Mappings, config.ClientCertMapping{DNSSAN: m + ".machines.test", Agent: m})
+		if cs.registryOnly {
+			cfg.Agents = append(cfg.Agents, m)
+		} else {
+			cfg.Mappings = append(cfg.Mappings, config.ClientCertMapping{DNSSAN: m + ".machines.test", Agent: m})
+		}
 	}
 	for _, m := range cs.revoked {
 		if l, ok := cs.leaves[m]; ok {
@@ -147,6 +169,130 @@ func (h *H) UnmappedCertClient() *http.Client {
 }
 
 func (h *H) certProxyClient(cert *tls.Certificate) *http.Client {
+	return h.certProxyClientWith(cert, "", false)
+}
+
+// MachineClientWithToken is MachineClient whose CONNECTs also carry token as
+// the Proxy-Authorization password (the way an identity-aware workload on the
+// machine presents its Warden token).
+func (h *H) MachineClientWithToken(machine, token string) *http.Client {
+	h.tb.Helper()
+	h.setupClientCerts()
+	l, ok := h.certs.leaves[machine]
+	if !ok {
+		h.tb.Fatalf("harness: MachineClientWithToken: no machine %q", machine)
+	}
+	c := l.TLS()
+	return h.certProxyClientWith(&c, token, false)
+}
+
+// NoCertClientWithToken is NoCertClient carrying token on its CONNECTs.
+func (h *H) NoCertClientWithToken(token string) *http.Client {
+	h.tb.Helper()
+	h.setupClientCerts()
+	return h.certProxyClientWith(nil, token, false)
+}
+
+// MachineClientKeepAlive is MachineClient with HTTP keep-alives on: successive
+// requests to one host ride one CONNECT tunnel over one TLS connection to the
+// worker, the way a long-lived sidecar's traffic does. A connection that was
+// refused or closed is replaced by the transport on the next request.
+func (h *H) MachineClientKeepAlive(machine string) *http.Client {
+	h.tb.Helper()
+	h.setupClientCerts()
+	l, ok := h.certs.leaves[machine]
+	if !ok {
+		h.tb.Fatalf("harness: MachineClientKeepAlive: no machine %q", machine)
+	}
+	c := l.TLS()
+	return h.certProxyClientWith(&c, "", true)
+}
+
+// MachineCertThumbprint is the SHA-256 of machine's certificate, lower-case
+// hex: what the registry stores and an exchange binds a token to.
+func (h *H) MachineCertThumbprint(machine string) string {
+	h.tb.Helper()
+	h.setupClientCerts()
+	l, ok := h.certs.leaves[machine]
+	if !ok {
+		h.tb.Fatalf("harness: MachineCertThumbprint: no machine %q", machine)
+	}
+	return fingerprintHex(l.Cert)
+}
+
+// RegisterMachineCert trusts machine's certificate for agent in the control
+// plane's registry (the agent must be registered: RegisterTokenAgent), straight
+// on the state database like the offline CLI, and returns once the served
+// registry lists it. Needs WithTokenService.
+func (h *H) RegisterMachineCert(agent, machine string) {
+	h.tb.Helper()
+	fp := h.MachineCertThumbprint(machine)
+	h.editAgentCerts(agent, func(a *agentreg.Agent) { a.CertThumbprints = append(a.CertThumbprints, fp) })
+	h.awaitServedCert(agent, fp, "certs")
+}
+
+// RevokeMachineCert revokes machine's certificate on agent: it leaves the
+// trusted list and joins the revoked one, and the call returns once the served
+// registry lists it as revoked. Needs WithTokenService.
+func (h *H) RevokeMachineCert(agent, machine string) {
+	h.tb.Helper()
+	fp := h.MachineCertThumbprint(machine)
+	h.editAgentCerts(agent, func(a *agentreg.Agent) {
+		a.CertThumbprints = slices.DeleteFunc(a.CertThumbprints, func(t string) bool { return t == fp })
+		a.RevokedCertThumbprints = append(a.RevokedCertThumbprints, fp)
+	})
+	h.awaitServedCert(agent, fp, "revokedCerts")
+}
+
+func (h *H) editAgentCerts(agent string, mod func(*agentreg.Agent)) {
+	h.tb.Helper()
+	store, closeDB := h.agentStore()
+	defer closeDB()
+	a, err := store.Get(context.Background(), agent)
+	if err != nil {
+		h.tb.Fatalf("harness: read agent %s: %v", agent, err)
+	}
+	mod(&a)
+	if _, err := store.Update(context.Background(), a, "harness"); err != nil {
+		h.tb.Fatalf("harness: update the certificates of agent %s: %v", agent, err)
+	}
+}
+
+// awaitServedCert waits until GET /policy lists fp under field ("certs" or
+// "revokedCerts") of agent. The control plane reads the registry from a snapshot
+// that a write on another connection only drops at the next reload tick, so this
+// does not advance the fake clock.
+func (h *H) awaitServedCert(agent, fp, field string) {
+	h.tb.Helper()
+	h.Eventually("the control plane serves the "+field+" of agent "+agent, func() bool {
+		r, err := h.CP().Send(http.MethodGet, "/policy", nil, nil)
+		if err != nil || r.Status != http.StatusOK {
+			return false
+		}
+		var p struct {
+			RegisteredAgents []struct {
+				ID           string   `json:"id"`
+				Certs        []string `json:"certs"`
+				RevokedCerts []string `json:"revokedCerts"`
+			} `json:"registeredAgents"`
+		}
+		if json.Unmarshal(r.Body, &p) != nil {
+			return false
+		}
+		for _, a := range p.RegisteredAgents {
+			if a.ID != agent {
+				continue
+			}
+			if field == "certs" {
+				return slices.Contains(a.Certs, fp)
+			}
+			return slices.Contains(a.RevokedCerts, fp)
+		}
+		return false
+	})
+}
+
+func (h *H) certProxyClientWith(cert *tls.Certificate, token string, keepAlive bool) *http.Client {
 	if h.agentClients != nil {
 		h.tb.Fatalf("harness: client-certificate clients need the in-process worker proxy")
 	}
@@ -157,9 +303,15 @@ func (h *H) certProxyClient(cert *tls.Certificate) *http.Client {
 		cfg.Certificates = []tls.Certificate{*cert}
 	}
 	base := &http.Transport{
-		Proxy:             func(*http.Request) (*url.URL, error) { return url.Parse("https://" + h.ProxyAddr()) },
+		Proxy: func(*http.Request) (*url.URL, error) {
+			u, err := url.Parse("https://" + h.ProxyAddr())
+			if err == nil && token != "" {
+				u.User = url.UserPassword("session", token)
+			}
+			return u, err
+		},
 		TLSClientConfig:   cfg,
-		DisableKeepAlives: true,
+		DisableKeepAlives: !keepAlive,
 	}
 	h.tb.Cleanup(base.CloseIdleConnections)
 	return &http.Client{Timeout: defaultAgentTimeout, Transport: base}

@@ -220,6 +220,13 @@ const (
 	// proxy.clientCerts.mappings (#378).
 	AgentUnregistered Reason = "agent_unregistered"
 
+	// CertBindingMismatch: a Warden token carries cnf x5t#S256 and the
+	// connection did not present the client certificate it names: the
+	// thumbprint differs, or there was no verified certificate at all (#378).
+	// Refused in every identity mode, before the block list, policy and any
+	// dial: a token bound to a machine is worthless without that machine.
+	CertBindingMismatch Reason = "cert_binding_mismatch"
+
 	// Unspecified: the never-in-practice fallback the proxy's emitDeny
 	// substitutes when a deny reaches it without a reason. The deny path is one
 	// chokepoint (internal/proxy emitDeny/emitDenyEvent), so this label on a
@@ -249,7 +256,7 @@ var declared = []Reason{
 	MCPWS, MCPWSUnscannable, MCPSSEEventTooLarge, MCPGatewayDeny,
 	HTTPResponseLeak, HTTPResponseInjection,
 	UserBlocked, AgentDisabled, UserRateLimited, UserCostLimited, UserCostUnmeasurable,
-	SourceUnmapped, CertRequired, CertUntrusted, AgentUnregistered, Unspecified,
+	SourceUnmapped, CertRequired, CertUntrusted, AgentUnregistered, CertBindingMismatch, Unspecified,
 }
 
 // Declared returns every reason in the set, for tests and tooling. The order

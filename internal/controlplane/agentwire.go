@@ -86,7 +86,13 @@ func withRegisteredAgents(ctx context.Context, store agentreg.Store, w *policyWi
 	}
 	list := make([]config.RegisteredAgent, 0, len(agents))
 	for _, a := range agents {
-		list = append(list, config.RegisteredAgent{ID: a.ID, Status: string(a.Status), JKT: agentreg.Thumbprints(a)})
+		list = append(list, config.RegisteredAgent{
+			ID: a.ID, Status: string(a.Status), JKT: agentreg.Thumbprints(a),
+			// The machine certificate thumbprints (#378). The store returns them
+			// sorted; the revoked ones ride along so a worker can cut a
+			// connection already open.
+			Certs: a.CertThumbprints, RevokedCerts: a.RevokedCertThumbprints,
+		})
 	}
 	config.SortRegisteredAgents(list)
 	if err := config.ValidateRegisteredAgents(list); err != nil {

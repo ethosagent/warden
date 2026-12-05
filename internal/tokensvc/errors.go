@@ -64,6 +64,10 @@ const (
 	ReasonSignerUnavailable       Reason = "signer_unavailable"
 	ReasonEventStoreUnavailable   Reason = "event_store_unavailable"
 	ReasonRateLimited             Reason = "rate_limited"
+	// ReasonCertNotRegistered: the exchange asked to bind the token to a machine
+	// certificate (x5t_s256) that is not one of the authenticated agent's
+	// trusted registry thumbprints, or is not a thumbprint at all (#378).
+	ReasonCertNotRegistered Reason = "cert_not_registered"
 )
 
 // AllReasons is the closed Reason enum: the label set of
@@ -78,7 +82,7 @@ func AllReasons() []Reason {
 		ReasonUnsupportedTokenType, ReasonInvalidTarget, ReasonSubjectInvalid, ReasonSubjectExpired,
 		ReasonIdPUnavailable, ReasonUserBlocked, ReasonBlockStoreUnavailable, ReasonGroupNotAllowed,
 		ReasonScopeNotAllowed, ReasonSessionRevoked, ReasonTokenTooLarge, ReasonSignerUnavailable,
-		ReasonSessionStoreUnavailable, ReasonEventStoreUnavailable, ReasonRateLimited,
+		ReasonSessionStoreUnavailable, ReasonEventStoreUnavailable, ReasonRateLimited, ReasonCertNotRegistered,
 	}
 }
 

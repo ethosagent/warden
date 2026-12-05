@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -347,7 +348,10 @@ func (s *Store) Create(ctx context.Context, a agentreg.Agent, actor string) (age
 			}
 			return fmt.Errorf("agentreg: create %s: %w", v.ID, err)
 		}
-		return insertKeys(ctx, c, v)
+		if err := insertKeys(ctx, c, v); err != nil {
+			return err
+		}
+		return insertCerts(ctx, c, v)
 	})
 	if err != nil {
 		return agentreg.Agent{}, err
@@ -398,6 +402,7 @@ func (s *Store) Update(ctx context.Context, a agentreg.Agent, actor string) (age
 		// Status is not part of an update: SetStatus owns it, so the
 		// active-needs-groups check runs against the status the agent has.
 		a.Status = cur.Status
+		a.RevokedCertThumbprints = stickyRevoked(cur, a)
 		v, err := agentreg.Validate(a)
 		if err != nil {
 			return err
@@ -428,6 +433,12 @@ func (s *Store) Update(ctx context.Context, a agentreg.Agent, actor string) (age
 		if err := insertKeys(ctx, c, v); err != nil {
 			return err
 		}
+		if _, err := c.ExecContext(ctx, `DELETE FROM agent_certs WHERE agent_id = ?`, v.ID); err != nil {
+			return fmt.Errorf("agentreg: update %s: %w", v.ID, err)
+		}
+		if err := insertCerts(ctx, c, v); err != nil {
+			return err
+		}
 		out, err = loadOne(ctx, c, v.ID)
 		return err
 	})
@@ -435,6 +446,28 @@ func (s *Store) Update(ctx context.Context, a agentreg.Agent, actor string) (age
 		return agentreg.Agent{}, err
 	}
 	return out, nil
+}
+
+// stickyRevoked is the revoked set an update leaves: what the caller revokes
+// plus what is revoked now, minus a thumbprint the caller forgets (the audited
+// way to stay under the revoked cap) and minus one the caller explicitly trusts
+// again (lists it in CertThumbprints without revoking it in the same write). A
+// stale client that omits the revoked list therefore cannot un-revoke anything.
+func stickyRevoked(cur, in agentreg.Agent) []string {
+	out := slices.Clone(in.RevokedCertThumbprints)
+	for _, t := range cur.RevokedCertThumbprints {
+		if slices.Contains(out, t) {
+			continue
+		}
+		if slices.ContainsFunc(in.ForgetRevokedCertThumbprints, func(x string) bool { n, _ := agentreg.NormalizeCertThumbprint(x); return n == t }) {
+			continue // forgotten on purpose
+		}
+		if slices.ContainsFunc(in.CertThumbprints, func(x string) bool { n, _ := agentreg.NormalizeCertThumbprint(x); return n == t }) {
+			continue // an explicit re-trust
+		}
+		out = append(out, t)
+	}
+	return out
 }
 
 // SetStatus implements agentreg.Store.
@@ -538,6 +571,40 @@ func insertKeys(ctx context.Context, c conn, a agentreg.Agent) error {
 	return nil
 }
 
+// insertCerts binds a's trusted and revoked certificate thumbprints, refusing
+// one another agent holds. The primary key is the backstop for a racing writer.
+func insertCerts(ctx context.Context, c conn, a agentreg.Agent) error {
+	add := func(fp string, revoked int) error {
+		inUse := fmt.Errorf("%w: agent %s", agentreg.ErrCertInUse, a.ID)
+		var owner string
+		err := c.QueryRowContext(ctx, `SELECT agent_id FROM agent_certs WHERE fp = ?`, fp).Scan(&owner)
+		switch {
+		case err == nil && owner != a.ID:
+			return inUse
+		case err != nil && !errors.Is(err, sql.ErrNoRows):
+			return fmt.Errorf("agentreg: agent %s: %w", a.ID, err)
+		}
+		if _, err := c.ExecContext(ctx, `INSERT INTO agent_certs (fp, agent_id, revoked) VALUES (?,?,?)`, fp, a.ID, revoked); err != nil {
+			if _, ok := constraintCode(err); ok {
+				return inUse
+			}
+			return fmt.Errorf("agentreg: agent %s: %w", a.ID, err)
+		}
+		return nil
+	}
+	for _, fp := range a.CertThumbprints {
+		if err := add(fp, 0); err != nil {
+			return err
+		}
+	}
+	for _, fp := range a.RevokedCertThumbprints {
+		if err := add(fp, 1); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func loadOne(ctx context.Context, q conn, id string) (agentreg.Agent, error) {
 	rows, err := q.QueryContext(ctx, `SELECT `+agentColumns+` FROM agents WHERE id = ?`, id)
 	if err != nil {
@@ -551,6 +618,9 @@ func loadOne(ctx context.Context, q conn, id string) (agentreg.Agent, error) {
 		return agentreg.Agent{}, fmt.Errorf("%w: %s", agentreg.ErrNotFound, id)
 	}
 	if err := attachKeys(ctx, q, list, id); err != nil {
+		return agentreg.Agent{}, err
+	}
+	if err := attachCerts(ctx, q, list, id); err != nil {
 		return agentreg.Agent{}, err
 	}
 	return list[0], nil
@@ -577,6 +647,9 @@ func loadAll(ctx context.Context, db *sql.DB) ([]agentreg.Agent, error) {
 		return nil, err
 	}
 	if err := attachKeys(ctx, c, list, ""); err != nil {
+		return nil, err
+	}
+	if err := attachCerts(ctx, c, list, ""); err != nil {
 		return nil, err
 	}
 	if list == nil {
@@ -655,6 +728,47 @@ func attachKeys(ctx context.Context, q conn, list []agentreg.Agent, only string)
 	return nil
 }
 
+// attachCerts loads the machine certificate thumbprints of every agent in list
+// (sorted by thumbprint); a non-empty only restricts the read to that agent.
+func attachCerts(ctx context.Context, q conn, list []agentreg.Agent, only string) error {
+	if len(list) == 0 {
+		return nil
+	}
+	idx := make(map[string]int, len(list))
+	for i, a := range list {
+		idx[a.ID] = i
+	}
+	query, args := `SELECT agent_id, fp, revoked FROM agent_certs ORDER BY fp`, []any(nil)
+	if only != "" {
+		query, args = `SELECT agent_id, fp, revoked FROM agent_certs WHERE agent_id = ? ORDER BY fp`, []any{only}
+	}
+	rows, err := q.QueryContext(ctx, query, args...)
+	if err != nil {
+		return fmt.Errorf("agentreg: read certificates: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var id, fp string
+		var revoked int
+		if err := rows.Scan(&id, &fp, &revoked); err != nil {
+			return fmt.Errorf("agentreg: scan certificate: %w", err)
+		}
+		i, ok := idx[id]
+		if !ok {
+			continue
+		}
+		if revoked != 0 {
+			list[i].RevokedCertThumbprints = append(list[i].RevokedCertThumbprints, fp)
+		} else {
+			list[i].CertThumbprints = append(list[i].CertThumbprints, fp)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("agentreg: read certificates: %w", err)
+	}
+	return nil
+}
+
 // clone deep-copies a so a caller mutating its result cannot corrupt the
 // snapshot.
 func clone(a agentreg.Agent) agentreg.Agent {
@@ -674,5 +788,7 @@ func clone(a agentreg.Agent) agentreg.Agent {
 	if len(a.AllowedScopes) > 0 {
 		out.AllowedScopes = append([]string(nil), a.AllowedScopes...)
 	}
+	out.CertThumbprints = slices.Clone(a.CertThumbprints)
+	out.RevokedCertThumbprints = slices.Clone(a.RevokedCertThumbprints)
 	return out
 }

@@ -119,3 +119,29 @@ func TestIndexAgentsCapLiterals(t *testing.T) {
 		t.Errorf("the Agents script lacks %q", want)
 	}
 }
+
+// TestIndexAgentsTabMachineCerts pins the machine certificate fields (#378): the
+// edit form loads the registered lists, always sends both back (so a save from
+// the console cannot drop a certificate), treats a thumbprint typed under
+// Revoked as a revocation that leaves Trusted, and a revoked one listed under
+// Trusted as an explicit re-trust.
+func TestIndexAgentsTabMachineCerts(t *testing.T) {
+	script := agentsBlock(t, servedIndex(t))
+	html := servedIndex(t)
+	for _, want := range []string{`id="ag-certs"`, `id="ag-revoked-certs"`} {
+		if !strings.Contains(html, want) {
+			t.Errorf("index.html lacks %q", want)
+		}
+	}
+	for _, want := range []string{
+		`(a.certThumbprints||[]).join('\n')`,
+		`(a.revokedCertThumbprints||[]).join('\n')`,
+		`certThumbprints:certsTrusted,revokedCertThumbprints:certsRevoked`,
+		`newlyRevoked`,
+		`code==='cert_in_use'`,
+	} {
+		if !strings.Contains(script, want) {
+			t.Errorf("the agents script lacks %q", want)
+		}
+	}
+}

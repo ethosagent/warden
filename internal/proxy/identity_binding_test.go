@@ -106,7 +106,7 @@ func TestIdentityBinding(t *testing.T) {
 			v := &bindVerifier{claims: tc.claims}
 			v.set(t, 1, tc.agents)
 			p := bindProxy(t, v)
-			ci := p.resolveConnIdentity(1, connectBasic("tok"))
+			ci := p.resolveConnIdentity(1, connectBasic("tok"), nil)
 			if ci.Status != identity.StatusInvalid || ci.Reason != tc.reason {
 				t.Fatalf("CONNECT identity = %s/%s, want invalid/%s", ci.Status, ci.Reason, tc.reason)
 			}
@@ -131,7 +131,7 @@ func TestIdentityBinding(t *testing.T) {
 		v := &bindVerifier{claims: wardenClaims(self, "T1")}
 		v.set(t, 1, map[string]identity.WardenAgent{self: active("T1", "T2")})
 		p := bindProxy(t, v)
-		ci := p.resolveConnIdentity(1, connectBasic("tok"))
+		ci := p.resolveConnIdentity(1, connectBasic("tok"), nil)
 		if ci.Status != identity.StatusValid {
 			t.Fatalf("identity = %s/%s, want valid", ci.Status, ci.Reason)
 		}
@@ -151,7 +151,7 @@ func TestIdentityBinding(t *testing.T) {
 		v := &bindVerifier{claims: wardenClaims(self, "T1")}
 		v.set(t, 1, map[string]identity.WardenAgent{self: active("T1")})
 		p := bindProxy(t, v)
-		ci := p.resolveConnIdentity(1, connectBasic("tok"))
+		ci := p.resolveConnIdentity(1, connectBasic("tok"), nil)
 		first := stageScope(ci)
 		runIdentity(t, p, first)
 		if first.subject == nil {
@@ -186,7 +186,7 @@ func TestIdentityBinding(t *testing.T) {
 		v := &bindVerifier{claims: c}
 		v.set(t, 1, nil)
 		p := bindProxy(t, v)
-		if ci := p.resolveConnIdentity(1, connectBasic("tok")); ci.Status != identity.StatusValid {
+		if ci := p.resolveConnIdentity(1, connectBasic("tok"), nil); ci.Status != identity.StatusValid {
 			t.Errorf("IdP token = %s/%s, want valid (attribute mode)", ci.Status, ci.Reason)
 		}
 	})
@@ -194,7 +194,7 @@ func TestIdentityBinding(t *testing.T) {
 	t.Run("no_snapshot_fails_closed", func(t *testing.T) {
 		v := &bindVerifier{claims: wardenClaims(self, "T1")}
 		p := bindProxy(t, v)
-		if ci := p.resolveConnIdentity(1, connectBasic("tok")); ci.Status != identity.StatusInvalid || ci.Reason != identity.ReasonAgentUnregistered {
+		if ci := p.resolveConnIdentity(1, connectBasic("tok"), nil); ci.Status != identity.StatusInvalid || ci.Reason != identity.ReasonAgentUnregistered {
 			t.Errorf("no snapshot = %s/%s", ci.Status, ci.Reason)
 		}
 	})
@@ -209,7 +209,7 @@ func BenchmarkBindingCheck(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		if p.rebind(h, r).status != identity.StatusValid {
+		if p.rebind(h, r, nil).status != identity.StatusValid {
 			b.Fatal("binding failed")
 		}
 	}

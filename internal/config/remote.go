@@ -98,7 +98,7 @@ const CapIdentityChallengeV1 = "identity/challenge-v1"
 // WorkerCaps returns the sorted capabilities this binary implements. Later
 // features append their own constant here.
 func WorkerCaps() []string {
-	caps := []string{CapAgentRegV1, CapBlocklistV1, CapClientCertsV1, CapGroupPolicyV1, CapIdentityChallengeV1, CapIdentityRequireV1, CapSourceZonesV1, CapUserCostV1, CapUserLimitsV1}
+	caps := []string{CapAgentRegV1, CapBlocklistV1, CapClientCertRegistryV1, CapClientCertsV1, CapGroupPolicyV1, CapIdentityChallengeV1, CapIdentityRequireV1, CapSourceZonesV1, CapUserCostV1, CapUserLimitsV1}
 	sort.Strings(caps)
 	return caps
 }
@@ -139,6 +139,15 @@ const CapIdentityRequireV1 = "identity/require-v1"
 // a worker for it: the capability lets an operator see in the fleet view which
 // workers can take that config (an old worker rejects the unknown key at boot).
 const CapClientCertsV1 = "identity/client-certs-v1"
+
+// CapClientCertRegistryV1 is the capability a worker advertises when it applies
+// the machine certificate thumbprints and the revoked list the registry serves
+// in registeredAgents (certs, revokedCerts, #378) to its client-certificate
+// listener on every poll: it maps a verified certificate to the registry agent
+// and refuses a revoked one on new and open connections. An old worker decodes
+// and ignores both members, so a registry revocation would not reach it; the
+// control plane flags such a worker while the registry holds any certificate.
+const CapClientCertRegistryV1 = "identity/client-cert-registry-v1"
 
 // CapSourceZonesV1 is the capability a worker advertises when it enforces
 // identity.sourceMappings and identity.unmappedSource (#379). An old worker

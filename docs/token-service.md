@@ -43,8 +43,11 @@ one worker serves exactly one agent and refuses a token minted for another.
 liveness**: the worker checks `act.sub` against its own agent and `cnf.jkt` against
 the agent's registered keys. It is **not proof of possession**. The Warden token is
 a bearer token, so anyone who holds an unexpired one can present it to that agent's
-worker until it expires. Replay of a stolen token is a documented Phase 2 non-goal;
-proof of possession (agent mTLS, `cnf` `x5t#S256`) comes later. Limit the exposure
+worker until it expires. Replay of a stolen token is a documented Phase 2 non-goal for
+the default token. A token can be bound to the machine's client certificate (`cnf`
+`x5t#S256`, requested with `x5t_s256`): a worker with client certificates on then
+serves it only over a connection that presented that certificate, so a stolen token is
+useless without the machine's key. Limit the exposure
 with the short lifetime, by keeping the token out of the agent (the sidecar holds
 it), and by [revoking access](#revoking-access). See
 [binding in the identity contract](identity-contract.md#agent-binding-of-warden-tokens).
@@ -138,6 +141,7 @@ most 32 KiB. Send each parameter once.
 | `audience` | optional; only `warden-worker` |
 | `requested_token_type` | optional; `urn:ietf:params:oauth:token-type:jwt` or `urn:ietf:params:oauth:token-type:access_token` |
 | `scope` | optional, space-delimited; see [scope](#scope) |
+| `x5t_s256` | optional; binds the issued token to a machine client certificate (`cnf` `x5t#S256`): the SHA-256 of the certificate's DER as 64 hex characters or 43 base64url characters. It must be a thumbprint the authenticated agent has registered and not revoked, else `400 invalid_request` (`cert_not_registered`). See [client-certificate identity](client-cert-identity.md#binding-a-token-to-a-machine-certificate) |
 
 `resource`, `actor_token` and `actor_token_type` are refused. Every response,
 success or error, carries `Cache-Control: no-store` and `Pragma: no-cache`.
@@ -198,7 +202,7 @@ what to do:
 
 | Status | `error` | Retry? | Typical reason |
 |---|---|---|---|
-| 400 | `invalid_request` | no, fix the request | `missing_parameter`, `duplicate_parameter`, `unsupported_parameter`, `unsupported_content_type`, `malformed_body`, `body_too_large`, `query_parameters_not_allowed`, `authorization_header_not_allowed`, `unsupported_token_type`, `token_too_large` |
+| 400 | `invalid_request` | no, fix the request | `missing_parameter`, `duplicate_parameter`, `unsupported_parameter`, `unsupported_content_type`, `malformed_body`, `body_too_large`, `query_parameters_not_allowed`, `authorization_header_not_allowed`, `unsupported_token_type`, `token_too_large`, `cert_not_registered` |
 | 400 | `unsupported_grant_type` | no | `unsupported_grant_type` |
 | 400 | `invalid_target` | no | `invalid_target` (`audience` is not `warden-worker`) |
 | 400 | `invalid_grant` | no, sign the user in again | `subject_invalid`, `subject_expired`, `user_blocked`, `session_revoked` |
@@ -278,7 +282,7 @@ except `unsupported_token_type` and `invalid_target`, which are decided before i
 |---|---|
 | Client authentication (all answer 401 `invalid_client`, except the three stores) | `malformed`, `too_large`, `alg_not_allowed`, `unknown_kid`, `bad_signature`, `wrong_iss`, `wrong_aud`, `expired`, `not_yet_valid`, `lifetime_too_long`, `replay`, `agent_unknown`, `agent_disabled`; `agent_store_unavailable`, `replay_store_unavailable`, `verifier_misconfigured` (503) |
 | Request and subject | `unsupported_token_type`, `invalid_target`, `subject_invalid`, `subject_expired`, `idp_unavailable` (503), `user_blocked`, `block_store_unavailable` (503) |
-| Authorization and minting | `group_not_allowed`, `scope_not_allowed`, `session_revoked`, `session_store_unavailable` (503), `token_too_large`, `signer_unavailable` (503), `event_store_unavailable` (503), `rate_limited` (429) |
+| Authorization and minting | `group_not_allowed`, `scope_not_allowed`, `cert_not_registered`, `session_revoked`, `session_store_unavailable` (503), `token_too_large`, `signer_unavailable` (503), `event_store_unavailable` (503), `rate_limited` (429) |
 
 On the wire a client authentication failure only ever says
 `client_authentication_failed`; the specific reason is for operators.
@@ -330,7 +334,7 @@ A JWS with header `alg` (`EdDSA` or `ES256`, from the signing key), `kid` and
 | `iat`, `nbf` | issue time (equal) |
 | `exp` | `min(iat + tokenService.ttl, the ID token's exp)` |
 | `scope` | the [issued scope](#scope); omitted when empty |
-| `cnf` | `{"jkt": "<RFC 7638 thumbprint of the agent key that signed the assertion>"}` |
+| `cnf` | `{"jkt": "<RFC 7638 thumbprint of the agent key that signed the assertion>"}`; with `x5t_s256` also `"x5t#S256": "<base64url SHA-256 of the machine certificate>"` |
 
 A user who re-authenticates at the IdP gets the new ID token's lifetime, so the
 Warden token is never longer-lived than the user's proof. A token that would

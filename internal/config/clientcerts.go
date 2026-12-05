@@ -57,6 +57,13 @@ type ClientCertConfig struct {
 	// Revoked is a list of certificate fingerprints refused even though they
 	// chain to the bundle (lower-case hex).
 	Revoked []string
+	// Agents lists the agents besides the worker's own that this worker serves
+	// for certificates: a certificate the registry maps to another agent, and a
+	// token bound to such a certificate, is honoured only when that agent is
+	// listed here (or is mapped by a local mapping, or is the worker's own).
+	// Anything else is refused, because the worker's own policy and identity
+	// mode would otherwise be applied to an agent it was never set up to serve.
+	Agents []string
 }
 
 // Enabled reports whether the listener requests client certificates at all.
@@ -76,6 +83,7 @@ type rawClientCerts struct {
 		Agent       string `yaml:"agent"`
 	} `yaml:"mappings"`
 	Revoked []string `yaml:"revoked"`
+	Agents  []string `yaml:"agents"`
 }
 
 func parseClientCerts(raw *rawClientCerts) ClientCertConfig {
@@ -99,6 +107,9 @@ func parseClientCerts(raw *rawClientCerts) ClientCertConfig {
 	for _, r := range raw.Revoked {
 		c.Revoked = append(c.Revoked, strings.ToLower(strings.TrimSpace(r)))
 	}
+	for _, a := range raw.Agents {
+		c.Agents = append(c.Agents, strings.TrimSpace(a))
+	}
 	return c
 }
 
@@ -121,7 +132,7 @@ func ValidateClientCerts(p Policy) error {
 	c := p.Proxy.ClientCerts
 	switch c.Mode {
 	case "", ClientCertsOff:
-		if len(c.Mappings) > 0 || len(c.Revoked) > 0 || c.ServerCert != "" || c.ServerKey != "" || c.CABundle != "" {
+		if len(c.Mappings) > 0 || len(c.Revoked) > 0 || len(c.Agents) > 0 || c.ServerCert != "" || c.ServerKey != "" || c.CABundle != "" {
 			return fmt.Errorf("config: proxy.clientCerts is set but its mode is off; set mode to attribute or require, or remove the block")
 		}
 		return nil
@@ -195,6 +206,14 @@ func ValidateClientCerts(p Policy) error {
 		}
 		if _, ok := known[m.Agent]; !ok {
 			return fmt.Errorf("config: proxy.clientCerts.mappings[%d].agent %q is not listed under agents: (add an agents entry with that id)", i, m.Agent)
+		}
+	}
+	if len(c.Agents) > MaxClientCertMappings {
+		return fmt.Errorf("config: proxy.clientCerts.agents: %d entries exceeds the limit of %d", len(c.Agents), MaxClientCertMappings)
+	}
+	for i, a := range c.Agents {
+		if err := agentid.ValidID(a); err != nil {
+			return fmt.Errorf("config: proxy.clientCerts.agents[%d] is not a valid agent id", i)
 		}
 	}
 	for i, r := range c.Revoked {

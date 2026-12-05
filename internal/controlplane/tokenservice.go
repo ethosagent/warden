@@ -91,6 +91,9 @@ var tokenFormParams = map[string]bool{
 	"client_assertion_type": true, "client_assertion": true, "client_id": true,
 	"audience": true, "requested_token_type": true, "scope": true,
 	"actor_token": true, "actor_token_type": true, "resource": true,
+	// x5t_s256 optionally binds the issued token to a registered machine
+	// certificate (cnf x5t#S256, #378).
+	"x5t_s256": true,
 }
 
 // handleToken serves POST /oauth2/token.
@@ -151,6 +154,7 @@ func (s *Server) handleToken(w http.ResponseWriter, r *http.Request) {
 		Scope:              form["scope"],
 		Audience:           form["audience"],
 		RequestedTokenType: form["requested_token_type"],
+		CertThumbprint:     form["x5t_s256"],
 	})
 	if err != nil {
 		var te *tokensvc.Error

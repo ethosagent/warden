@@ -52,7 +52,7 @@ func TestRequiredReasonsDeclared(t *testing.T) {
 		TransparentNoSNI, TransparentBadClientHello,
 		TransparentH2PriorKnowledge, TransparentLoopGuard,
 		MalformedRequest,
-		MCPGatewayDeny, UserBlocked, SourceUnmapped, CertRequired, CertUntrusted, AgentUnregistered, Unspecified,
+		MCPGatewayDeny, UserBlocked, SourceUnmapped, CertRequired, CertUntrusted, AgentUnregistered, CertBindingMismatch, Unspecified,
 	} {
 		if !r.Declared() {
 			t.Errorf("required reason %q is not declared", r)

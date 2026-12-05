@@ -43,6 +43,9 @@ var (
 	ErrAgentExists = errors.New("agent already exists")
 	// ErrAgentKeyInUse: a key is already bound to another agent (409).
 	ErrAgentKeyInUse = errors.New("key already bound to another agent")
+	// ErrAgentCertInUse: a machine certificate thumbprint is already bound to
+	// another agent (409).
+	ErrAgentCertInUse = errors.New("certificate already bound to another agent")
 	// ErrAgentConflict: the If-Match revision is no longer the stored one (409).
 	ErrAgentConflict = errors.New("stale agent revision")
 	// ErrAgentFull: the registry is at its size cap (422).
@@ -81,12 +84,16 @@ type AgentView struct {
 	Keys          []AgentKeyView `json:"keys"`
 	AllowedGroups []string       `json:"allowedGroups"`
 	AllowedScopes []string       `json:"allowedScopes"`
-	Status        string         `json:"status"`
-	Revision      int64          `json:"revision"`
-	CreatedAt     string         `json:"createdAt"`
-	CreatedBy     string         `json:"createdBy"`
-	UpdatedAt     string         `json:"updatedAt"`
-	UpdatedBy     string         `json:"updatedBy"`
+	// CertThumbprints and RevokedCertThumbprints are the machine client
+	// certificates (#378): SHA-256 of the leaf DER, lower-case hex.
+	CertThumbprints        []string `json:"certThumbprints"`
+	RevokedCertThumbprints []string `json:"revokedCertThumbprints"`
+	Status                 string   `json:"status"`
+	Revision               int64    `json:"revision"`
+	CreatedAt              string   `json:"createdAt"`
+	CreatedBy              string   `json:"createdBy"`
+	UpdatedAt              string   `json:"updatedAt"`
+	UpdatedBy              string   `json:"updatedBy"`
 }
 
 // AgentInput is a create or edit body. Keys are the raw public JWK documents
@@ -98,6 +105,17 @@ type AgentInput struct {
 	Keys          []json.RawMessage `json:"keys"`
 	AllowedGroups []string          `json:"allowedGroups"`
 	AllowedScopes []string          `json:"allowedScopes"`
+	// CertThumbprints and RevokedCertThumbprints replace the agent's machine
+	// certificate lists (#378) when present. Absent (or null) they leave the
+	// stored list as it is, so a client that predates them cannot drop a
+	// certificate or un-revoke one by saving the rest of the document. A
+	// revoked thumbprint stays revoked unless CertThumbprints lists it again.
+	CertThumbprints        *[]string `json:"certThumbprints"`
+	RevokedCertThumbprints *[]string `json:"revokedCertThumbprints"`
+	// ForgetRevokedCertThumbprints drops those thumbprints from the revoked list
+	// (the list is capped, and a revocation is otherwise permanent). It un-revokes
+	// them, so it is held for approval when approvals are on and audited.
+	ForgetRevokedCertThumbprints *[]string `json:"forgetRevokedCertThumbprints"`
 }
 
 // AgentRegistry is the control plane's agent registry as the dashboard sees
@@ -322,7 +340,7 @@ func decodeAgentInput(w http.ResponseWriter, r *http.Request) (AgentInput, bool)
 		return AgentInput{}, false
 	}
 	writeJSONStatus(w, http.StatusBadRequest, map[string]string{
-		"error": "invalid_json", "message": "body must be one JSON object with id, displayName, keys, allowedGroups and allowedScopes",
+		"error": "invalid_json", "message": "body must be one JSON object with id, displayName, keys, allowedGroups, allowedScopes and optionally certThumbprints, revokedCertThumbprints and forgetRevokedCertThumbprints",
 	})
 	return AgentInput{}, false
 }
@@ -361,6 +379,8 @@ func writeAgentError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusConflict, "agent_exists")
 	case errors.Is(err, ErrAgentKeyInUse):
 		writeError(w, http.StatusConflict, "key_in_use")
+	case errors.Is(err, ErrAgentCertInUse):
+		writeError(w, http.StatusConflict, "cert_in_use")
 	case errors.Is(err, ErrAgentConflict):
 		writeError(w, http.StatusConflict, "agent_conflict")
 	case errors.Is(err, ErrAgentFull):
@@ -383,6 +403,12 @@ func agentAPIField(f string) string {
 		return "allowedGroups" + f[end:]
 	case "allowed_scopes":
 		return "allowedScopes" + f[end:]
+	case "cert_thumbprints":
+		return "certThumbprints" + f[end:]
+	case "revoked_cert_thumbprints":
+		return "revokedCertThumbprints" + f[end:]
+	case "forget_revoked_cert_thumbprints":
+		return "forgetRevokedCertThumbprints" + f[end:]
 	}
 	return f
 }

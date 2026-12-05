@@ -27,7 +27,7 @@ func TestIdentityBindingRecordedThroughStreams(t *testing.T) {
 	v := &bindVerifier{claims: wardenClaims("agent-7", "T1")}
 	v.set(t, 1, map[string]identity.WardenAgent{"agent-7": {Active: true, JKT: jktSet("T1")}})
 	p := bindProxy(t, v)
-	ci := p.resolveConnIdentity(1, connectBasic(token))
+	ci := p.resolveConnIdentity(1, connectBasic(token), nil)
 	s := stageScope(ci)
 	runIdentity(t, p, s)
 
@@ -104,7 +104,7 @@ func TestChallengeTerminatedOnRebindFailure(t *testing.T) {
 			v := &bindVerifier{claims: wardenClaims("agent-7", "T1")}
 			v.setKeys(t, 1, []string{"k1"}, active("T1"))
 			p := challengeBindProxy(t, v)
-			ci := p.resolveConnIdentity(1, connectBasic("tok"))
+			ci := p.resolveConnIdentity(1, connectBasic("tok"), nil)
 			if ci.Status != identity.StatusValid {
 				t.Fatalf("CONNECT = %s/%s", ci.Status, ci.Reason)
 			}

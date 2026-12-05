@@ -45,7 +45,15 @@ type agentDraftDoc struct {
 	Keys          []agentDraftKey `json:"keys"`
 	AllowedGroups []string        `json:"allowed_groups"`
 	AllowedScopes []string        `json:"allowed_scopes"`
-	Status        string          `json:"status"`
+	// CertThumbprints and RevokedCertThumbprints are the machine certificates
+	// (#378), as drafted. omitempty keeps a draft of an agent without any
+	// byte-identical to one written before they existed.
+	CertThumbprints        []string `json:"cert_thumbprints,omitempty"`
+	RevokedCertThumbprints []string `json:"revoked_cert_thumbprints,omitempty"`
+	// ForgetRevokedCertThumbprints drops revoked thumbprints: an un-revocation,
+	// so it widens and is held.
+	ForgetRevokedCertThumbprints []string `json:"forget_revoked_cert_thumbprints,omitempty"`
+	Status                       string   `json:"status"`
 }
 
 func agentDraftOf(a agentreg.Agent) agentDraftDoc {
@@ -53,6 +61,8 @@ func agentDraftOf(a agentreg.Agent) agentDraftDoc {
 		ID: a.ID, DisplayName: a.DisplayName, Status: string(a.Status),
 		Keys:          make([]agentDraftKey, 0, len(a.Keys)),
 		AllowedGroups: nonNilStrings(a.AllowedGroups), AllowedScopes: nonNilStrings(a.AllowedScopes),
+		CertThumbprints: a.CertThumbprints, RevokedCertThumbprints: a.RevokedCertThumbprints,
+		ForgetRevokedCertThumbprints: a.ForgetRevokedCertThumbprints,
 	}
 	for _, k := range a.Keys {
 		d.Keys = append(d.Keys, agentDraftKey{KID: k.KID, JKT: k.JKT, Alg: k.Alg, JWK: k.JWK})
@@ -78,7 +88,9 @@ func decodeAgentDraft(raw json.RawMessage) (agentDraftDoc, error) {
 func (d agentDraftDoc) agent() agentreg.Agent {
 	a := agentreg.Agent{
 		ID: d.ID, DisplayName: d.DisplayName, AllowedGroups: d.AllowedGroups, AllowedScopes: d.AllowedScopes,
-		Status: agentreg.Status(d.Status),
+		CertThumbprints: d.CertThumbprints, RevokedCertThumbprints: d.RevokedCertThumbprints,
+		ForgetRevokedCertThumbprints: d.ForgetRevokedCertThumbprints,
+		Status:                       agentreg.Status(d.Status),
 	}
 	for _, k := range d.Keys {
 		a.Keys = append(a.Keys, agentreg.Key{KID: k.KID, JKT: k.JKT, Alg: k.Alg, JWK: k.JWK})
@@ -144,6 +156,16 @@ func (t agentTarget) Classify(ctx context.Context, ref string, raw json.RawMessa
 	}
 	if added, _ := setDiff(cur.AllowedScopes, doc.AllowedScopes); len(added) > 0 {
 		reasons = append(reasons, approvals.Reason{Code: approvals.CodeAgentScopeAdded, Path: path("allowed_scopes"), Detail: fmt.Sprintf("%d scope(s) added", len(added))})
+	}
+	// A machine certificate widens when it is new to the agent or re-trusted
+	// (it was revoked): the machine holding it now speaks as this agent. Removing
+	// or revoking one narrows and is never held.
+	if added, _ := setDiff(cur.CertThumbprints, doc.CertThumbprints); len(added) > 0 {
+		reasons = append(reasons, approvals.Reason{Code: approvals.CodeAgentCertAdded, Path: path("cert_thumbprints"), Detail: fmt.Sprintf("%d machine certificate(s) added", len(added))})
+	}
+	// Forgetting a revoked thumbprint un-revokes it: widening.
+	if n := len(slices.DeleteFunc(slices.Clone(doc.ForgetRevokedCertThumbprints), func(x string) bool { return !slices.Contains(cur.RevokedCertThumbprints, x) })); n > 0 {
+		reasons = append(reasons, approvals.Reason{Code: approvals.CodeAgentCertForgotten, Path: path("revoked_cert_thumbprints"), Detail: fmt.Sprintf("%d revoked machine certificate(s) forgotten", n)})
 	}
 	return approvals.TargetClassification(reasons), nil
 }
@@ -249,6 +271,9 @@ func agentFieldsDiffer(a, b agentreg.Agent) bool {
 	if !slices.Equal(nonNilStrings(a.AllowedGroups), nonNilStrings(b.AllowedGroups)) || !slices.Equal(nonNilStrings(a.AllowedScopes), nonNilStrings(b.AllowedScopes)) {
 		return true
 	}
+	if len(b.ForgetRevokedCertThumbprints) > 0 || !slices.Equal(a.CertThumbprints, b.CertThumbprints) || !slices.Equal(a.RevokedCertThumbprints, b.RevokedCertThumbprints) {
+		return true
+	}
 	return !slices.Equal(agentreg.Thumbprints(a), agentreg.Thumbprints(b)) || !slices.Equal(agentKIDs(a), agentKIDs(b))
 }
 
@@ -279,6 +304,8 @@ func (t agentTarget) mapApplyErr(op, id string, err error) error {
 		return &dashboard.ChangeError{Status: http.StatusUnprocessableEntity, Code: "invalid_agent", Fields: map[string]any{"field": ie.Field, "message": ie.Reason}, Err: err}
 	case errors.Is(err, agentreg.ErrKeyInUse):
 		return fail(http.StatusConflict, "key_in_use")
+	case errors.Is(err, agentreg.ErrCertInUse):
+		return fail(http.StatusConflict, "cert_in_use")
 	case errors.Is(err, agentreg.ErrRegistryFull):
 		return fail(http.StatusUnprocessableEntity, "registry_full")
 	}
