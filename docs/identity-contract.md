@@ -831,6 +831,23 @@ or files.
   with `sysctl dev.tty.legacy_tiocsti=0`, or run `sudo` with `use_pty`, or run
   `exec` without a terminal.
 
+#### Headless addendum: `--headless`
+
+```sh
+warden identity exec --headless --agent-id batch-1 --token-endpoint https://cp.example.com/oauth2/token --worker 127.0.0.1:8080 -- my-agent
+```
+
+For an unattended machine (CI runner, batch worker, fleet sidecar) with no user to log in,
+`--headless` (or `WARDEN_IDENTITY_HEADLESS=1`) on `exec`, `forward`, `token` or `status` gets the
+agent's Warden token with the `client_credentials` grant: the agent key alone, no login, no
+`--subject-token-file` (refused together with `--headless`). It needs `--agent-id` and
+`--token-endpoint`, and an admin must have turned headless issuance on for that agent. The token
+has the service owner as `sub`; see [Headless issuance](token-service.md#headless-issuance-unattended-machines).
+The client renews at about 50% of the token's lifetime with a jittered backoff, serves the held token
+until `exp` and then fails closed (a `503` with the reason, never a request without a token).
+Everything else (the forwarder, tunnels, child environment, `--run-as`, exit codes 3 and 4) is as
+above.
+
 ### warden identity forward
 
 `exec` serves one child. For a sidecar container that serves an agent in another

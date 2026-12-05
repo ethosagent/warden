@@ -80,6 +80,7 @@ type identityFlags struct {
 	verbose                                         bool
 	// Agent mode (a Warden token from the control plane's token endpoint).
 	agentID, agentKeyFile, tokenEndpoint, cpCA, subjectTokenFile string
+	headless                                                     bool
 }
 
 func newIdentityCmd() *cobra.Command { return newIdentityCmdWith(defaultIdentityDeps()) }
@@ -112,8 +113,15 @@ func newIdentityCmdWith(deps identityDeps) *cobra.Command {
 	pf.StringVar(&f.tokenEndpoint, "token-endpoint", "", "control plane token endpoint URL, required with --agent-id (env "+identityclient.EnvTokenEndpoint+")")
 	pf.StringVar(&f.cpCA, "cp-ca", "", "PEM CA bundle that signs the control plane's TLS certificate (env "+identityclient.EnvCPCA+")")
 	pf.StringVar(&f.subjectTokenFile, "subject-token-file", "", "read the user's ID token from this 0600 `PATH` instead of the login cache (agent mode)")
+	pf.BoolVar(&f.headless, "headless", false, "unattended machine: get the Warden token with the client_credentials grant and the agent key alone, no user login (needs --agent-id; env "+identityclient.EnvHeadless+"=1)")
 
 	r := &identityRunner{deps: deps, f: f}
+	cmd.PersistentPreRunE = func(*cobra.Command, []string) error {
+		if (f.headless || identityclient.EnvTrue(deps.getenv(identityclient.EnvHeadless))) && !r.agentMode() {
+			return errors.New("--headless needs --agent-id (or " + identityclient.EnvAgentID + ")")
+		}
+		return nil
+	}
 	cmd.AddCommand(r.loginCmd(), r.tokenCmd(), r.statusCmd(), r.envCmd(), r.logoutCmd(), r.execCmd(), r.enrollCmd(), r.forwardCmd())
 	return cmd
 }

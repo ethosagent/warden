@@ -444,6 +444,9 @@ var All = slices.Concat(
 		// against that endpoint: token injected, 407 -> refresh -> retry, rotation
 		// drain, signer window and a disabled agent on /healthz.
 		{Name: "identity_forwarder", Opts: identityForwarderOpts(), Run: identityForwarder},
+		// The unattended client of headless issuance (#377): client_credentials, renewal at
+		// 50% of the lifetime, backoff while the CP is not ready, fail closed once the agent is disabled.
+		{Name: "identity_headless_client", Opts: identityForwarderOpts(), Run: identityHeadlessClient},
 		{Name: "token_service_disabled_by_default", Opts: tokenServiceDisabledOpts(), Run: tokenServiceDisabledByDefault},
 		// Admin revocation of token sessions (W-P2-TOKX-07).
 		{Name: "token_session_revoke_one", Opts: tokenLimitsOpts(harness.WithAdminAudit()), Run: tokenSessionRevokeOne},
