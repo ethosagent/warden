@@ -442,7 +442,10 @@ func TestPortalSignIn(t *testing.T) {
 		path, raw := copyStateDB(t)
 		rows, cols := readIdPLinks(t, path)
 		wantCols := []string{"iss", "sub", "user_key", "email", "secret_key", "refresh_ref", "generation",
-			"linked_at", "refresh_issued_at", "relink_due_at", "last_refresh_at", "last_refresh_status", "offboarded_at"}
+			"linked_at", "refresh_issued_at", "relink_due_at", "last_refresh_at", "last_refresh_status", "offboarded_at",
+			// The offboarding refresh job's record (W-P3-OFFB-02): state, times,
+			// counts and a Reference, never a token value.
+			"link_state", "last_ok_at", "consecutive_failures", "last_error_code", "rotation_pending_ref", "email_verified"}
 		if !slices.Equal(cols, wantCols) {
 			t.Errorf("idp_links columns = %v, want exactly %v (no value-bearing column)", cols, wantCols)
 		}
