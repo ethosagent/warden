@@ -27,6 +27,9 @@
         {
           "enum": [
           "agent_disabled",
+          "agent_unregistered",
+          "cert_required",
+          "cert_untrusted",
           "dlp_block",
           "dlp_redact",
           "group_not_allowed",
@@ -74,6 +77,7 @@
           "request_trailers_unsupported",
           "secret_echo",
           "secret_echo_unscannable",
+          "source_unmapped",
           "ssrf_blocked",
           "ssrf_denied_hostname",
           "time_window",
@@ -85,10 +89,6 @@
           "unspecified",
           "unsupported_protocol",
           "user_blocked",
-          "source_unmapped",
-          "cert_required",
-          "cert_untrusted",
-          "agent_unregistered",
           "user_cost_limited",
           "user_cost_unmeasurable",
           "user_rate_limited"

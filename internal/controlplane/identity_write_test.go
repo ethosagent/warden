@@ -12,6 +12,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/ethosagent/warden/internal/config"
+	"github.com/ethosagent/warden/internal/dashboard"
 )
 
 func testIdentity() *config.IdentitySettings {
@@ -234,5 +235,37 @@ func TestZoneFenceServed(t *testing.T) {
 	if !zoneFenceServed(&config.SettingsWire{Identity: &config.IdentitySettings{
 		UnmappedSource: "deny", SourceMappings: []config.SourceMapping{{CIDR: "10.0.0.0/8", Agent: "a"}}}}) {
 		t.Error("a served fence was not detected")
+	}
+}
+
+// TestFleetFlagsWorkersWithoutSourceZones: while a strict fence is served, an
+// online worker lacking identity/source-zones-v1 is flagged; one that has it,
+// an offline one, or any worker with no fence served is not.
+func TestFleetFlagsWorkersWithoutSourceZones(t *testing.T) {
+	served := &config.SettingsWire{Identity: &config.IdentitySettings{
+		UnmappedSource: config.UnmappedSourceDeny,
+		SourceMappings: []config.SourceMapping{{CIDR: "10.0.0.0/8", Agent: "a"}},
+	}}
+	views := []dashboard.WorkerView{
+		{ProxyID: "old", Online: true},
+		{ProxyID: "new", Online: true, Caps: []string{config.CapSourceZonesV1}},
+		{ProxyID: "stale"},
+	}
+	FlagNoSourceZones(views, served)
+	got := map[string]bool{}
+	for _, v := range views {
+		got[v.ProxyID] = v.NoSourceZones
+	}
+	if !got["old"] || got["new"] || got["stale"] {
+		t.Errorf("flags = %v, want only old", got)
+	}
+	for _, none := range []*config.SettingsWire{nil, {}, {Identity: &config.IdentitySettings{
+		SourceMappings: []config.SourceMapping{{CIDR: "10.0.0.0/8", Agent: "a"}}}}} {
+		FlagNoSourceZones(views, none)
+		for _, v := range views {
+			if v.NoSourceZones {
+				t.Errorf("%s flagged with no strict fence served", v.ProxyID)
+			}
+		}
 	}
 }

@@ -96,7 +96,9 @@ connections keep logging the address until they close.
 **Mixed fleets.** A worker without the `identity/source-zones-v1` capability
 ignores these keys, so it admits unmapped sources even when `unmappedSource:
 deny` is served. The control plane logs `worker_lacks_source_zones` (proxy id
-only) once per worker per policy version while a strict fence is served. Upgrade
+only) once per worker per policy version while a strict fence is served, and the
+dashboard's fleet view marks the worker "source zones: fence not supported, still
+allowing". Upgrade
 every worker before relying on the fence.
 
 ## Attribution
