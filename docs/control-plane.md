@@ -366,6 +366,13 @@ the image from the repo (the published image predates the worker CA commands). A
 without a client certificate gets `401`. The e2e stack and the other recipes still run on per-worker
 `wwt_` tokens.
 
+**Signed bundles.** The recipe is signed by default. The control plane runs `--policy-store=versioned`
+with `keys.enabled` and no `--bundles` flag, so its startup log shows `control plane bundles mode` with
+`mode=require`. A one-shot `cp-pins` service waits for the control plane's first start (which creates
+the bundle key), exports the public bundle JWKS into the `cp-pins` volume, and each worker starts only
+after it, pinning that file, so each worker logs `bundle applied`. `down -v` regenerates the bundle key and
+the pins together; a plain `down` and `up` keeps both. Rotation: [key rotation runbook](runbooks/key-rotation.md).
+
 **Recovery.** A certificate lives 24h and is renewed at about 12h, an enrollment token is good for one\
 use and one hour, and the CA for one year. A stack left stopped past a certificate's expiry, a first `up`\
 retried after the token's hour, or a CA past its year leaves workers unable to enroll, and `cp-bootstrap`\
@@ -407,15 +414,16 @@ a new token ([re-enroll a worker](runbooks/worker-certs.md#re-enroll-a-worker)).
   worker. The **policy panel is live** — it reflects the current served policy.
 - Per-worker dashboards: http://localhost:9091/dashboard/ and http://localhost:9092/dashboard/.
 
-Edit [`configs/config.control-plane.yaml`](../configs/config.control-plane.yaml)
-(add/remove an allowed domain) and within one poll interval both workers enforce
-the change — no restart.
+Edit the policy in the dashboard (add/remove an allowed domain; the versioned store saves each change
+as a new version) and within one poll interval both workers enforce the change — no restart.
+[`configs/config.control-plane.yaml`](../configs/config.control-plane.yaml) is only the seed for the first start.
 
 ## Standalone (no Docker)
 
 ```sh
 # Control plane (HTTPS, minted from the proxy CA):
 warden control-plane --config configs/config.control-plane.yaml \
+  --state-dir /var/lib/warden-cp --policy-store=versioned \
   --listen 0.0.0.0:7070 --legacy-token-env WARDEN_CP_TOKEN \
   --admin-token-env WARDEN_CP_ADMIN_TOKEN \
   --ca-cert certs/proxy-ca.crt --ca-key certs/proxy-ca.key --tls-host control-plane

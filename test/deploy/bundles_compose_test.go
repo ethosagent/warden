@@ -21,7 +21,8 @@ import (
 
 type bundlesRecipe struct {
 	Services map[string]struct {
-		User       string   `yaml:"user"`
+		User        string   `yaml:"user"`
+		NetworkMode string   `yaml:"network_mode"`
 		Entrypoint []string `yaml:"entrypoint"`
 		Command    []string `yaml:"command"`
 		Volumes    []string `yaml:"volumes"`
@@ -30,7 +31,7 @@ type bundlesRecipe struct {
 	Volumes map[string]any `yaml:"volumes"`
 }
 
-func TestBundlesRecipeStructure(t *testing.T) {
+func TestBundlesOverlayStructure(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join(repoRoot(t), "deploy", "compose", "docker-compose.control-plane.yml"))
 	if err != nil {
 		t.Fatal(err)
@@ -55,6 +56,9 @@ func TestBundlesRecipeStructure(t *testing.T) {
 	if pins.User != "" {
 		t.Errorf("cp-pins runs as %q; it must run as the image's warden user", pins.User)
 	}
+	if pins.NetworkMode != "none" {
+		t.Errorf("cp-pins network_mode = %q, want none", pins.NetworkMode)
+	}
 	if strings.Contains(strings.Join(pins.Entrypoint, " "), "chmod 0777") {
 		t.Error("cp-pins opens its volume to everyone")
 	}
@@ -77,10 +81,10 @@ func TestBundlesRecipeStructure(t *testing.T) {
 	}
 }
 
-// TestBundlesRecipeConfigsLoad: the control-plane file enables keys with a
+// TestBundlesOverlayConfigsLoad: the control-plane file enables keys with a
 // manual bundle key, and the worker file loads with the pin file the cp-pins
 // service writes (a real exported JWKS stands in for it).
-func TestBundlesRecipeConfigsLoad(t *testing.T) {
+func TestBundlesOverlayConfigsLoad(t *testing.T) {
 	root := repoRoot(t)
 	kc, err := config.LoadKeys(filepath.Join(root, "configs", "config.control-plane.yaml"))
 	if err != nil {
@@ -128,9 +132,10 @@ func TestBundlesRecipeConfigsLoad(t *testing.T) {
 	}
 }
 
-// TestBundlesWorkerConfigIsSigned: the stock worker config pins the bundle keys
-// and does not opt out of the signed-bundle default.
-func TestBundlesWorkerConfigIsSigned(t *testing.T) {
+// TestBundlesWorkerConfigOnlyAddsThePin: the stock worker config (the bundles
+// overlay's worker config, folded into it) pins the bundle keys and does not opt
+// out of the signed-bundle default.
+func TestBundlesWorkerConfigOnlyAddsThePin(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join(repoRoot(t), "configs", "config.worker.yaml"))
 	if err != nil {
 		t.Fatal(err)

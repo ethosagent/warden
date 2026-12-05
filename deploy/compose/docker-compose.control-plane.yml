@@ -179,9 +179,10 @@ services:
       - -c
       - |
         set -e
+        err=
         for i in $$(seq 1 60); do
-          if warden control-plane keys export --purpose bundle --state-dir /state \
-               --config /etc/warden/config.yaml > /data/bundle-keys.json.tmp 2>/dev/null; then
+          if err=$$(warden control-plane keys export --purpose bundle --state-dir /state \
+               --config /etc/warden/config.yaml 2>&1 >/data/bundle-keys.json.tmp); then
             chmod 0644 /data/bundle-keys.json.tmp
             mv /data/bundle-keys.json.tmp /data/bundle-keys.json
             echo "pinned bundle keys:"
@@ -190,7 +191,7 @@ services:
           fi
           sleep 1
         done
-        echo "the control plane never created its bundle keys" >&2
+        echo "the control plane never created its bundle keys; last error: $$err" >&2
         exit 1
 
   worker-1:
