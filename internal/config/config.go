@@ -216,6 +216,8 @@ func (p Policy) DeepCopy() Policy {
 		cp.RegisteredAgents = make([]RegisteredAgent, len(p.RegisteredAgents))
 		for i, a := range p.RegisteredAgents {
 			a.JKT = append([]string(nil), a.JKT...)
+			a.Certs = append([]string(nil), a.Certs...)
+			a.RevokedCerts = append([]string(nil), a.RevokedCerts...)
 			cp.RegisteredAgents[i] = a
 		}
 	}

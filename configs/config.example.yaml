@@ -736,8 +736,11 @@ audit:
 # the client certificate it presents, verified against your CA bundle and mapped
 # to an agent. This authenticates the MACHINE, not a user: it never allows a
 # destination and does not satisfy identity mode require. Needs proxy.mode
-# forward or both; transparent listeners are not covered. Each mapped agent must
-# be listed under agents: and not disabled in the registry.
+# forward or both; with both, the transparent :443 listener asks the workload's
+# intercepted handshake for a certificate too (plain :80 cannot present one). Each
+# mapped agent must be listed under agents: and not disabled in the registry.
+# Certificates can also be registered per agent in the control plane's registry
+# (certThumbprints), which maps and revokes them live: docs/client-cert-identity.md.
 #proxy:
 #  clientCerts:
 #    mode: require                          # off (default) | attribute | require

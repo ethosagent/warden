@@ -35,6 +35,7 @@ const (
 	CodeAgentKeyAdded   = "agent.key_added"   // a key the agent did not have (added or replaced)
 	CodeAgentGroupAdded = "agent.group_added" // a group may now delegate to the agent
 	CodeAgentScopeAdded = "agent.scope_added" // a delegation may now carry another scope
+	CodeAgentCertAdded  = "agent.cert_added"  // a machine certificate may now identify the agent (added or re-trusted)
 )
 
 // Classifier says whether changing the entity ref of a non-policy target to doc

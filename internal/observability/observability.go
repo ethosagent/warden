@@ -638,7 +638,7 @@ var (
 		"alg_not_allowed", "malformed", "too_large", "ttl_too_long", "jwks_unavailable",
 		"wrong_nonce",
 		"agent_mismatch", "cnf_mismatch", "agent_disabled", "agent_unregistered",
-		"unbound_token", "missing_claim",
+		"unbound_token", "missing_claim", "cert_binding_mismatch",
 	)
 	identityTokenTypes = setOf("idp", "warden", "none")
 )
@@ -664,7 +664,7 @@ func boundedLabel(allowed map[string]struct{}, v string) string {
 // token_type}. result is the bounded identity status, reason the bounded
 // identity reason ("none" when there is none, including the Phase 2 binding
 // reasons agent_mismatch, cnf_mismatch, agent_disabled, agent_unregistered,
-// unbound_token, missing_claim) and tokenType (an IdP token, a Warden token or none). Every label is
+// unbound_token, missing_claim and cert_binding_mismatch) and tokenType (an IdP token, a Warden token or none). Every label is
 // checked against a fixed allowlist and anything else is recorded as "other",
 // so cardinality stays bounded. Never pass token text or a claim value.
 func (m *Metrics) RecordIdentityVerify(result, reason, tokenType string) {

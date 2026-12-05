@@ -17,7 +17,7 @@ agents:
   - id: ci-runner
 
 proxy:
-  mode: forward                   # or both; transparent-only has no CONNECT listener
+  mode: forward                   # or both (the transparent listeners are then held to the block too)
   clientCerts:
     mode: require                 # off (default) | attribute | require
     serverCert: /etc/warden/listener.crt
@@ -32,8 +32,11 @@ proxy:
 ```
 
 The block is **local to the worker** (it names key files), like `proxy.mode`. It
-is never served by the control plane. With no block the listener stays plain TCP
-and nothing changes: no new event field, log line or metric.
+is never served by the control plane. The certificates themselves can also be
+registered centrally, per agent, in the control plane's registry
+([below](#registry-held-certificates)): the worker then maps and revokes them live,
+with no edit to this file. With no block the listener stays plain TCP and nothing
+changes: no new event field, log line or metric.
 
 ## Modes
 
@@ -75,7 +78,8 @@ A mapping has exactly one selector, checked on the **verified** leaf only:
 2. `uriSan`: an exact URI SAN, for example a SPIFFE ID. Survives renewal.
 3. `dnsSan`: an exact DNS SAN, case-insensitive, **no wildcards**.
 
-A fingerprint match wins. Otherwise every URI and DNS SAN that matches must name
+A fingerprint match wins (the registry's thumbprints, then the local ones, see
+[below](#registry-held-certificates)). Otherwise every URI and DNS SAN that matches must name
 the same agent; two different agents is refused as `agent_unregistered`. Nothing
 in a request (a header, a PROXY protocol line) can influence the mapping. The
 chain is verified against `caBundle` with the client-auth key usage and the
@@ -105,28 +109,129 @@ gives both the user and the machine.
   from the certificate's, the CONNECT is refused with `identity_conflict`
   (403) before challenge, the block list, policy and any dial; the event is
   attributed to the certificate's agent. If they agree, the token is the source.
-- **On a shared worker this means a Warden token is always a conflict over a
-  certificate of another agent.** Warden tokens (including headless tokens) bind
-  to the worker's own agent, so a token presented over a certificate mapped to any
-  agent other than the worker's is `identity_conflict` in every identity mode, on
-  the CONNECT and on a terminated request alike. Per-machine certificates therefore
-  pair with user (IdP) tokens or no token. Binding a token to the machine's key
-  with `cnf x5t#S256` is the planned follow-up.
+- **A Warden token is bound to the worker's own agent**, so over a certificate mapped
+  to any other agent it is `identity_conflict` in every identity mode, on the CONNECT
+  and on a terminated request alike. To serve a token and a certificate of another
+  agent together, bind the token to the certificate with `cnf` `x5t#S256`
+  ([below](#binding-a-token-to-a-machine-certificate)): such a token is bound to the
+  agent its certificate maps to, and the two agree. Without that, per-machine
+  certificates pair with user (IdP) tokens or no token.
 - The block list, the agent kill switch, the denylist and default-deny all still
   run after identification. A certificate never allows a destination.
 
+## Registry-held certificates
+
+An admin registers a machine's certificate on its agent in the control plane's registry,
+next to the agent's keys: `certThumbprints` is the SHA-256 of the certificate's DER
+(64 hex characters, the same value as a `fingerprint` mapping; `openssl x509 -in
+machine.crt -outform DER | sha256sum`), at most 16 per agent. It is an admin API
+and console field of the agent ([control plane](control-plane.md#agent-registry-api)), audited
+(the row names thumbprint prefixes, never the whole value), and **widening**: with
+approvals on, trusting a certificate is held as a draft (`agent.cert_added`) until a
+second admin approves. A certificate belongs to one agent, registry-wide.
+
+The control plane serves each agent's thumbprints (`certs`) and its revoked ones
+(`revokedCerts`) in `registeredAgents`, part of the signed policy of a bundle, so a
+worker that pins bundle keys verifies them like the agent keys and applies them on
+every poll, **with no restart**. A worker maps a verified certificate to the agent
+that lists it, and a registry mapping needs no `proxy.clientCerts.mappings` entry (the
+block then only needs the CA bundle and the listener certificate).
+
+**Precedence with the local block.** The two sources merge:
+
+1. **Revocation from either source wins.** A thumbprint in the local `revoked` list or in
+   any agent's `revokedCerts` is refused at the handshake of new connections and on the
+   next request of connections already open. Lifting a revocation in the registry does not
+   lift a local one, and a local list never un-revokes a registry entry.
+2. A fingerprint the registry maps beats the same fingerprint in a local mapping (the
+   registry is the central, live source); then local `fingerprint` mappings; then the
+   SAN mappings (local only).
+3. The chain must verify against `caBundle` in every case: a registered thumbprint is a
+   mapping, never trust.
+
+**Revoke and remove are different.** *Revoking* a thumbprint (`revokedCertThumbprints`)
+cuts new connections and open terminated ones on their next request. It is sticky: an
+edit that omits it keeps it revoked, and only an explicit re-trust (listing it as
+trusted again, which is held for approval) clears it. *Removing* a thumbprint from the
+trusted list stops it mapping for new connections; a connection already open keeps its
+identity until it closes. To cut an open connection, revoke. A dashboard or a client that
+predates these fields cannot drop them: an edit that does not send a list leaves it as
+stored.
+
+The agent's own kill switch is separate and always wins: disabling the agent in the
+registry refuses its machine's new connections (`agent_disabled`) and its open ones on
+the next request.
+
 ## Revocation and the kill switch
 
-- A fingerprint in `revoked` is refused at the handshake of every new connection.
-  Internally the revoked set is swappable at runtime and applies to connections
-  already open on their next request; no production caller uses that yet (it is
-  the seam for registry-fed revocation, see "Not yet covered").
+- A fingerprint in `revoked` (local), or a thumbprint in a registry `revokedCerts`, is
+  refused at the handshake of every new connection (`cert_untrusted`, detail `revoked`) and
+  on the next request of a terminated connection already open. The set is swapped on every
+  applied policy, so a registry revocation lands within one poll cycle.
 - Disabling the mapped agent in the registry cuts only that machine: new
   connections get `agent_disabled`, and an open connection gets it on its next
   request. Other machines sharing the worker are unaffected.
-- Limits of this release: a raw tunnel (no TLS termination) opened before a
-  revocation or disable runs until it closes; there is no CRL/OCSP; editing
-  `mappings` or `revoked` in the file needs a worker restart.
+- Limits: a raw tunnel (no TLS termination) opened before a revocation or disable runs
+  until it closes; there is no CRL/OCSP; editing the local `mappings` or `revoked` in the
+  file needs a worker restart (the registry does not).
+
+## Binding a token to a machine certificate
+
+A Warden token can carry `cnf` `x5t#S256` (RFC 8705): the base64url SHA-256 of one
+registered machine certificate. It closes the bearer gap: a stolen token is useless
+without the machine's key.
+
+- **Issuing.** The agent adds `x5t_s256=<thumbprint>` to its
+  [token exchange](token-service.md). The control plane authenticates the agent by its
+  key as usual, then checks the thumbprint is one the agent has registered and not
+  revoked (otherwise `400 invalid_request`, `cert_not_registered`). The token service does
+  not see the TLS connection the token will be used on; the worker enforces the binding
+  where it is used. (A headless client_credentials grant, #377, would use the same
+  parameter; it is not part of this release.)
+- **Using it.** A worker with `proxy.clientCerts` on accepts the token only over a
+  connection whose verified client certificate has exactly that thumbprint. Another
+  thumbprint, or no verified certificate (including a plaintext CONNECT in `attribute`
+  mode and a worker with client certificates off), is refused with `403`
+  `cert_binding_mismatch`, in **every** identity mode and before the block list, the
+  policy and any dial; it is also checked on terminated requests that present the token
+  in `X-Warden-Identity`. The match is by thumbprint of a certificate that chained to
+  `caBundle`, mapped to an agent or not.
+- **Which agent.** A bound token is bound to the agent its certificate maps to, not to the
+  worker's own: the worker checks `act.sub` and `cnf.jkt` against that agent's registry
+  entry (`agent_mismatch`, `cnf_mismatch`, `agent_disabled` apply as usual). The event is
+  attributed to that agent (`identity_source: token`), and the user the token names is
+  recorded next to the machine. This is what lets one shared worker serve many machines,
+  each with a token for its own agent.
+- A token without `x5t#S256` is unchanged: bound to the worker's agent, and a conflict
+  over another agent's certificate.
+
+## Transparent listeners
+
+With `proxy.mode: both` the same `proxy.clientCerts` block applies to the transparent
+listeners ([transparent interception](transparent-interception.md)), where it can: the workload's own
+TLS handshake is intercepted (the worker presents a certificate for the destination
+name), and the :443 listener **asks for a client certificate in that handshake**. A
+workload that is already configured with one by its platform (a service mesh, projected
+pod certificates) presents it; the worker verifies it against `caBundle`, maps it and
+attributes the connection exactly like a CONNECT client's, with the same modes, deny
+reasons, registry thumbprints and revocation (an open intercepted connection is cut on
+its next request). Session resumption is off on those handshakes.
+
+What this cannot do, by design:
+
+- **Plain HTTP on :80 carries no TLS, so it cannot present a certificate.** In `require`
+  mode it is refused (`cert_required`, detail `plaintext`); in `attribute` mode it is served
+  anonymous on the certificate rung. Route port-80 traffic through the per-machine sidecar,
+  or use `attribute` mode.
+- **`require` mode applies to every transparent :443 connection**: a workload that has no
+  certificate is closed after its handshake with an audited `cert_required`. The block's
+  mode is one setting for both listeners.
+- An interception is the worker acting as the destination, so a client certificate the
+  workload holds for the real origin is presented to the worker, not the origin. Keep
+  workloads that use origin client certificates out of transparent `require` mode.
+- A transparent-only worker (`proxy.mode: transparent`) has no CONNECT listener and so still
+  cannot take this block; use `both`, or the sidecar recipe below, which needs no
+  transparent listener at all.
 
 ## Recipes
 
@@ -139,27 +244,36 @@ proxy address.
 **HTTPS proxy from the platform.** Where the platform already hands workloads a
 client certificate (a service mesh, projected pod certificates), configure the
 workload's proxy setting as `https://<worker>:<port>` and let its TLS stack present
-the certificate. Transparent listeners are not covered in this release.
+the certificate. For transparent deployments see [Transparent listeners](#transparent-listeners).
 
 ## What is recorded
 
 `identity_source: cert` on events, decision logs and signed receipts says the
 event's `agent_id` came from a verified certificate (`token`, `zone` and
 `anonymous` otherwise; present while client certificates or zones are configured).
+A refused token binding is the deny reason `cert_binding_mismatch` (audit `schema_rev` 10).
 `warden.identity.source.total{result}` gains `cert_mapped`, `cert_anonymous` and
 `cert_denied`; deny reasons also count in `warden.blocked.total{reason}`. No
 certificate body, key or fingerprint reaches a log, an event or a metric label.
 
 ## Mixed-version fleets
 
-A worker that can serve this advertises `identity/client-certs-v1`. The block is
-local, so an older worker rejects the unknown `proxy.clientCerts` key at boot
-rather than silently running without the fence; the capability shows which
-workers can take the config.
+A worker that can serve this advertises `identity/client-certs-v1`; one that also
+applies the registry's thumbprints and revocations advertises
+`identity/client-cert-registry-v1`. The block is local, so an older worker rejects the
+unknown `proxy.clientCerts` key at boot rather than silently running without the fence.
+An older worker ignores `registeredAgents[].certs` and `.revokedCerts`; the control plane
+flags a worker that advertises the first capability but not the second while the registry
+holds any certificate (the fleet view's "client-cert registry: revocation not applied"),
+because a registry revocation would not reach it. Upgrade it before relying on registry
+revocation. A token bound to a certificate carries a claim an older worker's verifier does
+not know: it treats the token as unbound, so serve bound tokens only from workers that
+advertise `identity/client-cert-registry-v1`.
 
 ## Not yet covered
 
-- Registry-held thumbprints and live (poll-cycle) revocation, and CRL/OCSP.
-- `cnf x5t#S256` binding of tokens to the connection's certificate.
-- Client certificates on the transparent listeners.
-- Maximum connection age for tunnels, and hot reload of the listener certificate.
+- CRL/OCSP.
+- A headless token grant that issues `x5t#S256` without a user (#377); today the binding is
+  requested in the user token exchange.
+- Maximum connection age for tunnels, cutting raw tunnels opened before a revocation, and
+  hot reload of the listener certificate.

@@ -39,7 +39,7 @@ func TestIdentityClockSeamDrivesExpiry(t *testing.T) {
 		t.Fatal("IdentityClock must not set the leaf-cert clock")
 	}
 
-	ci := p.resolveConnIdentity(1, basicAuth("tok-short"))
+	ci := p.resolveConnIdentity(1, basicAuth("tok-short"), nil)
 	if ci.Status != identity.StatusValid {
 		t.Fatalf("connection identity = %+v, want valid", ci)
 	}

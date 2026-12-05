@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"unicode"
@@ -25,6 +26,14 @@ const (
 	maxOwnerBytes    = 256
 	maxActorBytes    = 256
 	thumbprintPrefix = 8
+)
+
+// MaxCerts and MaxRevokedCerts bound an agent's machine certificate
+// thumbprints (#378). A fleet renews certificates often, so the revoked list is
+// far longer than the trusted one.
+const (
+	MaxCerts        = 16
+	MaxRevokedCerts = 256
 )
 
 var scopeRE = regexp.MustCompile(`^[a-z0-9:._-]{1,64}$`)
@@ -79,7 +88,57 @@ func Validate(a Agent) (Agent, error) {
 		return Agent{}, err
 	}
 	out.Keys = ks
+	if out.CertThumbprints, err = normalizeCertThumbprints("cert_thumbprints", a.CertThumbprints, MaxCerts); err != nil {
+		return Agent{}, err
+	}
+	if out.RevokedCertThumbprints, err = normalizeCertThumbprints("revoked_cert_thumbprints", a.RevokedCertThumbprints, MaxRevokedCerts); err != nil {
+		return Agent{}, err
+	}
+	for _, t := range out.CertThumbprints {
+		if slices.Contains(out.RevokedCertThumbprints, t) {
+			return Agent{}, Invalid("cert_thumbprints", "a thumbprint cannot be both trusted and revoked")
+		}
+	}
 	return out, nil
+}
+
+// normalizeCertThumbprints lower-cases, validates (64 hex characters: the
+// SHA-256 of a certificate's DER), sorts and de-duplicates a thumbprint list.
+// Errors name the index and never the value.
+func normalizeCertThumbprints(field string, in []string, limit int) ([]string, error) {
+	if len(in) > limit {
+		return nil, Invalid(field, fmt.Sprintf("at most %d values", limit))
+	}
+	if len(in) == 0 {
+		return nil, nil
+	}
+	out := make([]string, 0, len(in))
+	for i, s := range in {
+		t, ok := NormalizeCertThumbprint(s)
+		if !ok {
+			return nil, Invalid(fmt.Sprintf("%s[%d]", field, i), "must be the SHA-256 of the certificate, 64 hex characters")
+		}
+		if !slices.Contains(out, t) {
+			out = append(out, t)
+		}
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+// NormalizeCertThumbprint returns s as lower-case hex when it is 64 hex
+// characters (a SHA-256), with an optional surrounding space trimmed.
+func NormalizeCertThumbprint(s string) (string, bool) {
+	s = strings.ToLower(strings.TrimSpace(s))
+	if len(s) != 64 {
+		return "", false
+	}
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return "", false
+		}
+	}
+	return s, true
 }
 
 // normalizeGroups canonicalizes allowed_groups through the one rule policy

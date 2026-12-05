@@ -32,8 +32,9 @@ const (
 	// adds the user_cost_limited and user_cost_unmeasurable reasons
 	// (W-P3-PUL-04); 8 adds identity_source and source_zone and the
 	// source_unmapped reason (#379); 9 adds the cert identity_source value and
-	// the cert_required, cert_untrusted and agent_unregistered reasons (#378).
-	SchemaRev = 9
+	// the cert_required, cert_untrusted and agent_unregistered reasons (#378);
+	// 10 adds the cert_binding_mismatch reason (#378, token cnf x5t#S256).
+	SchemaRev = 10
 )
 
 // QueryMode says what FromEvent may record of the request query.

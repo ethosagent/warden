@@ -384,8 +384,11 @@ func TestNoDeleteOfAgents(t *testing.T) {
 
 func TestMigrationsDeclareTheRegistryTables(t *testing.T) {
 	migs := sqlite.Migrations()
-	if len(migs) != 1 || migs[0].ID != "agents/0001" || migs[0].Optional {
+	if len(migs) != 2 || migs[0].ID != "agents/0001" || migs[0].Optional {
 		t.Fatalf("Migrations() = %+v", migs)
+	}
+	if migs[1].ID != "agents/0002" || migs[1].Optional {
+		t.Fatalf("the machine certificate migration = %+v", migs[1])
 	}
 }
 

@@ -216,7 +216,7 @@ type idResult struct {
 // resolveConnIdentity turns the Proxy-Authorization lines of a CONNECT into a
 // connIdentity: lines is how many were present and value the first one. In
 // mode off a token is only noted (status off), never parsed or verified.
-func (p *Proxy) resolveConnIdentity(lines int, value string) connIdentity {
+func (p *Proxy) resolveConnIdentity(lines int, value string, ct *certTag) connIdentity {
 	if lines == 0 {
 		return connIdentity{Status: identity.StatusNone}
 	}
@@ -231,7 +231,7 @@ func (p *Proxy) resolveConnIdentity(lines int, value string) connIdentity {
 	if !ok {
 		return p.malformedConn()
 	}
-	r := p.verifyToken(h, tok)
+	r := p.verifyToken(h, tok, ct)
 	return connIdentity{Claims: r.claims, Status: r.status, Reason: r.reason, Expiry: r.claims.Expiry}
 }
 
@@ -249,7 +249,7 @@ func (p *Proxy) malformed() idResult {
 
 // verifyToken runs one bounded Verify and counts it. The raw token goes to the
 // verifier and nowhere else.
-func (p *Proxy) verifyToken(h *identityHolder, tok string) idResult {
+func (p *Proxy) verifyToken(h *identityHolder, tok string, ct *certTag) idResult {
 	timeout := p.identityTimeout
 	if timeout <= 0 {
 		timeout = identityVerifyTimeout
@@ -257,7 +257,7 @@ func (p *Proxy) verifyToken(h *identityHolder, tok string) idResult {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	c, st, r := h.v.Verify(ctx, tok)
 	cancel()
-	res := p.bind(h, idResult{claims: c, status: st, reason: r})
+	res := p.bind(h, idResult{claims: c, status: st, reason: r}, ct)
 	p.recordIdentity(res.status, res.reason, tokenTypeOf(res.claims))
 	return res
 }
@@ -268,7 +268,7 @@ func (p *Proxy) verifyToken(h *identityHolder, tok string) idResult {
 // (wrong_iss), and the token must still bind to the agent and key. Allocation
 // free. A non-Warden identity passes, except in require mode, where it fails
 // as unbound_token.
-func (p *Proxy) rebind(h *identityHolder, r idResult) idResult {
+func (p *Proxy) rebind(h *identityHolder, r idResult, ct *certTag) idResult {
 	if r.status != identity.StatusValid {
 		return r
 	}
@@ -291,7 +291,7 @@ func (p *Proxy) rebind(h *identityHolder, r idResult) idResult {
 			return idResult{claims: r.claims, status: identity.StatusInvalid, reason: identity.ReasonWrongIss}
 		}
 	}
-	return p.bindSnap(h, snap, r)
+	return p.bindSnap(h, snap, r, ct)
 }
 
 // bind applies agent binding (W-P2-WBND-02) to a verified result. Only a valid
@@ -302,16 +302,25 @@ func (p *Proxy) rebind(h *identityHolder, r idResult) idResult {
 // never older than the bundle currently applied. A Warden token with no
 // snapshot to bind against fails closed. In require mode a valid token of any
 // other type (an IdP token) fails as unbound_token.
-func (p *Proxy) bind(h *identityHolder, r idResult) idResult {
+func (p *Proxy) bind(h *identityHolder, r idResult, ct *certTag) idResult {
 	var snap *identity.WardenSnapshot
 	if h.snapshot != nil {
 		snap = h.snapshot()
 	}
-	return p.bindSnap(h, snap, r)
+	return p.bindSnap(h, snap, r, ct)
 }
 
-// bindSnap is bind against a snapshot the caller already read.
-func (p *Proxy) bindSnap(h *identityHolder, snap *identity.WardenSnapshot, r idResult) idResult {
+// bindSnap is bind against a snapshot the caller already read. ct is the
+// connection's certificate tag (nil when client certificates are off).
+//
+// A Warden token that carries cnf x5t#S256 (#378) is bound to a machine
+// certificate: it is valid only over a connection whose verified client
+// certificate has exactly that thumbprint (otherwise cert_binding_mismatch, also
+// when the connection presented no verified certificate), and it is then bound
+// to the agent that certificate maps to, not necessarily this worker's. That is
+// what lets one worker serve a token and a certificate of another agent. A token
+// without x5t#S256 is bound to the worker's agent as before.
+func (p *Proxy) bindSnap(h *identityHolder, snap *identity.WardenSnapshot, r idResult, ct *certTag) idResult {
 	if r.status != identity.StatusValid {
 		return r
 	}
@@ -320,7 +329,16 @@ func (p *Proxy) bindSnap(h *identityHolder, snap *identity.WardenSnapshot, r idR
 	if r.claims.TokenType != identity.TokenWarden && h.mode != IdentityModeRequire {
 		return r
 	}
-	if reason, ok := identity.BindingCheck(snap, p.cfg.AgentID, r.claims); !ok {
+	agent := p.cfg.AgentID
+	if r.claims.HasCnfX5tS256 && r.claims.TokenType == identity.TokenWarden {
+		if ct == nil || !ct.verified || ct.fp != r.claims.CnfX5tS256 {
+			return idResult{claims: r.claims, status: identity.StatusInvalid, reason: identity.ReasonCertBindingMismatch}
+		}
+		if ct.agent != "" {
+			agent = ct.agent
+		}
+	}
+	if reason, ok := identity.BindingCheck(snap, agent, r.claims); !ok {
 		return idResult{claims: r.claims, status: identity.StatusInvalid, reason: reason}
 	}
 	return r
@@ -449,7 +467,7 @@ func (p *Proxy) identityStage(s *requestScope) (endSession bool) {
 			if !ok {
 				r = p.malformed()
 			} else {
-				r = p.verifyToken(h, tok)
+				r = p.verifyToken(h, tok, ci.cert)
 			}
 		}
 	case connLive:
@@ -458,13 +476,13 @@ func (p *Proxy) identityStage(s *requestScope) (endSession bool) {
 		// the snapshot current now, so a removed key or a disabled agent ends
 		// the identity on this request, not at token expiry. Before the Subject
 		// is built below, which stamps the worker's agent.
-		if br := p.rebind(h, r); br.status != identity.StatusValid {
+		if br := p.rebind(h, r, ci.cert); br.status != identity.StatusValid {
 			r = br
 			s.idRebound = true
 			p.recordIdentity(br.status, br.reason, tokenTypeOf(br.claims))
 		}
 		if n > 0 && r.status == identity.StatusValid {
-			hr := p.headerResult(h, raw, n)
+			hr := p.headerResult(h, raw, n, ci.cert)
 			switch {
 			case hr.status == identity.StatusInvalid && hr.reason == identity.ReasonMalformed:
 				// A header that is not a single well-formed Bearer value is malformed
@@ -490,7 +508,17 @@ func (p *Proxy) identityStage(s *requestScope) (endSession bool) {
 		r = idResult{status: identity.StatusConflict}
 		p.recordIdentity(identity.StatusConflict, "", string(identity.TokenWarden))
 	}
+	// A token bound to a certificate the connection did not present (#378) is
+	// refused in every mode, as a conflict is: it is a stolen or misplaced
+	// credential, never an anonymous request.
+	bindMismatch := r.status == identity.StatusInvalid && r.reason == identity.ReasonCertBindingMismatch
 	s.idStatus, s.idReason, s.idClaims = r.status, r.reason, r.claims
+	if bindMismatch {
+		p.cfg.Metrics.RecordIdentitySource(certResultDenied)
+		p.emitDeny(s, denyreason.CertBindingMismatch, denyExtra{LatencyMs: s.latencyMs()})
+		s.out.errorJSON(http.StatusForbidden, certRefusalBody(denyreason.CertBindingMismatch))
+		return true
+	}
 	if certConflict {
 		// Refused in every identity mode, not only challenge and require: the
 		// certificate is authentication, so a disagreeing token is never served.
@@ -504,6 +532,11 @@ func (p *Proxy) identityStage(s *requestScope) (endSession bool) {
 		// names the agent for an IdP token.
 		s.subject = identity.SubjectFrom(r.claims, r.status)
 		s.subject.AgentID = p.cfg.AgentID
+		if r.claims.HasCnfX5tS256 && r.claims.Act != "" {
+			// Bound to a machine certificate: binding matched act.sub to the
+			// agent that certificate maps to, which may not be this worker's.
+			s.subject.AgentID = r.claims.Act
+		}
 	}
 	p.cfg.Metrics.ObserveAddedLatency("identity", time.Since(start))
 	if h.mode == IdentityModeRequire {
@@ -513,7 +546,7 @@ func (p *Proxy) identityStage(s *requestScope) (endSession bool) {
 }
 
 // headerResult verifies a header presented next to a live CONNECT identity.
-func (p *Proxy) headerResult(h *identityHolder, raw string, n int) idResult {
+func (p *Proxy) headerResult(h *identityHolder, raw string, n int, ct *certTag) idResult {
 	if n > 1 {
 		return p.malformed()
 	}
@@ -521,7 +554,7 @@ func (p *Proxy) headerResult(h *identityHolder, raw string, n int) idResult {
 	if !ok {
 		return p.malformed()
 	}
-	return p.verifyToken(h, tok)
+	return p.verifyToken(h, tok, ct)
 }
 
 // stamp writes the identity onto an event about to be stored. on is whether

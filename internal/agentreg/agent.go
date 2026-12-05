@@ -85,7 +85,18 @@ type Agent struct {
 	AllowedGroups []string `json:"allowed_groups,omitempty"`
 	// AllowedScopes are the scopes a delegation to this agent may carry.
 	AllowedScopes []string `json:"allowed_scopes,omitempty"`
-	Status        Status   `json:"status"`
+	// CertThumbprints are the machine client certificates (#378) that identify
+	// this agent at a worker's proxy listener: the SHA-256 of the leaf DER,
+	// lower-case hex. Normalized, sorted and de-duplicated by Validate. A
+	// certificate belongs to one agent registry-wide.
+	CertThumbprints []string `json:"cert_thumbprints,omitempty"`
+	// RevokedCertThumbprints are certificates refused everywhere, including on
+	// connections already open. Revocation is sticky: an Update that omits a
+	// revoked thumbprint keeps it revoked, and only listing it in
+	// CertThumbprints (an explicit re-trust) clears it. Disjoint from
+	// CertThumbprints.
+	RevokedCertThumbprints []string `json:"revoked_cert_thumbprints,omitempty"`
+	Status                 Status   `json:"status"`
 	// Revision starts at 1 and increments on every Update and SetStatus. It
 	// is the compare-and-swap token: callers pass the revision they read.
 	Revision  int64     `json:"revision"`
@@ -123,6 +134,9 @@ var (
 	// ErrConflict is returned by Update and SetStatus when the revision the
 	// caller read is no longer the stored one. Re-read and retry.
 	ErrConflict = errors.New("agentreg: stale revision")
+	// ErrCertInUse is returned when a certificate thumbprint (trusted or
+	// revoked) is already bound to another agent.
+	ErrCertInUse = errors.New("agentreg: certificate already bound to another agent")
 	// ErrKeyInUse is returned when a key thumbprint is already bound to
 	// another agent: a key authenticates exactly one agent.
 	ErrKeyInUse = errors.New("agentreg: key already bound to another agent")
@@ -160,7 +174,7 @@ func Invalid(field, reason string) error { return &InvalidError{Field: field, Re
 type Store interface {
 	// Create registers a. Status defaults to active; Revision, CreatedAt and
 	// UpdatedAt are set by the store (Revision 1). It returns the stored agent.
-	// Errors: ErrInvalid, ErrAlreadyExists, ErrKeyInUse, ErrRegistryFull.
+	// Errors: ErrInvalid, ErrAlreadyExists, ErrKeyInUse, ErrCertInUse, ErrRegistryFull.
 	Create(ctx context.Context, a Agent, actor string) (Agent, error)
 	// Get returns the agent with id, or ErrNotFound.
 	Get(ctx context.Context, id string) (Agent, error)
@@ -171,7 +185,7 @@ type Store interface {
 	// still the stored revision. a.Revision is the compare-and-swap token: a
 	// caller must set it from what the client saw (the admin API, AREG-02,
 	// from If-Match), never from a fresh read of its own, or the check is
-	// void. Errors: ErrInvalid, ErrNotFound, ErrConflict, ErrKeyInUse.
+	// void. Errors: ErrInvalid, ErrNotFound, ErrConflict, ErrKeyInUse, ErrCertInUse.
 	Update(ctx context.Context, a Agent, actor string) (Agent, error)
 	// SetStatus changes only the status, if revision is still the stored one.
 	// Enabling an agent with no allowed groups is ErrInvalid. Setting the

@@ -522,6 +522,8 @@ type Proxy struct {
 	// (clientcert.go), nil when off; certRevokedP the revoked fingerprints.
 	certsP       atomic.Pointer[ClientCerts]
 	certRevokedP atomic.Pointer[map[[sha256.Size]byte]struct{}]
+	// certRegP is the registry's machine certificates (SetClientCertRegistry).
+	certRegP atomic.Pointer[certRegistry]
 	// mcpModeUnknownOnce guards a single WARN when a scanning gateway does not
 	// report its mode and Warden holds its traffic (fail safe).
 	mcpModeUnknownOnce sync.Once
