@@ -78,7 +78,7 @@ func (p *Proxy) connectAgentDisabled(w io.Writer, ci connIdentity, domain string
 // read live, so an open keep-alive or h2 connection is refused on its next
 // request.
 func (p *Proxy) agentStage(s *requestScope) (endSession bool) {
-	if !p.agentDisabled.Load() && !(s.ci.zone != nil && s.ci.zone.agent != "" && p.zoneAgentDisabled(s.ci.zone.agent)) {
+	if !p.agentDisabled.Load() && !p.zoneOfConnDisabled(s.ci) {
 		return false
 	}
 	p.emitDeny(s, denyreason.AgentDisabled, denyExtra{LatencyMs: s.latencyMs()})
@@ -121,4 +121,10 @@ func (p *Proxy) refusedAtCreate(sess *session, ci connIdentity, domain string, p
 		Reason:    string(denyreason.AgentDisabled),
 	})
 	return true
+}
+
+// zoneOfConnDisabled reports whether the connection's source zone maps to an
+// agent the registry has disabled (#379).
+func (p *Proxy) zoneOfConnDisabled(ci connIdentity) bool {
+	return ci.zone != nil && ci.zone.agent != "" && p.zoneAgentDisabled(ci.zone.agent)
 }
