@@ -245,9 +245,9 @@ type OfflineRotateResult struct {
 // of forking the lifecycle. The bundle purpose is always refused: its rotation
 // is staged (StagedRotationError). One admin audit row names the request; the
 // manager's own rows name each transition. A rotation whose promotion
-// committed but whose fresh next key could not be published (ErrRotationStood)
-// stands anyway — the old key left the slot (revoked under --emergency,
-// retired otherwise): the result still says what the rotation changed, and the
+// committed but whose fresh next key could not be published (ErrRotationStood,
+// emergency only: a scheduled rotation's next row commits in the promotion's
+// transaction) stands anyway — the old key left the slot, revoked: the result still says what the rotation changed, and the
 // audit row is appended with outcome error and the failure text — a refused
 // rotation, which changed nothing, appends none. The row is also appended when
 // the post-commit read-back of the rows fails, before that error is returned.

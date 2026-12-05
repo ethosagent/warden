@@ -564,3 +564,58 @@ func TestUnstageCAS(t *testing.T) {
 		t.Fatalf("unstaged row = %+v", got)
 	}
 }
+
+// TestPromoteWithNext: the promotion and the fresh next row commit together;
+// a lost race or a failing insert writes nothing at all.
+func TestPromoteWithNext(t *testing.T) {
+	s := New(openDB(t, true))
+	ctx := context.Background()
+	active, next := insertPair(t, s, keys.PurposeToken)
+	t1 := t0.Add(time.Hour)
+	fresh := rec(t, keys.PurposeToken, keys.StateNext)
+
+	// A fresh row that is not a next row of the purpose is refused up front.
+	bad := rec(t, keys.PurposeToken, keys.StateActive)
+	if _, err := s.PromoteWithNext(ctx, keys.PurposeToken, active.KID, keys.StateRetired, next.KID, bad, t1); err == nil {
+		t.Error("an active fresh row was accepted")
+	}
+
+	// A failing insert (duplicate kid) rolls the promotion back.
+	dup := fresh
+	dup.KID = active.KID
+	if ok, err := s.PromoteWithNext(ctx, keys.PurposeToken, active.KID, keys.StateRetired, next.KID, dup, t1); err == nil || ok {
+		t.Fatalf("duplicate fresh = %v, %v; want an error", ok, err)
+	}
+	if r := rowOf(t, s, active.KID); r.State != keys.StateActive {
+		t.Errorf("a failed insert left the old key %s, want active", r.State)
+	}
+	if r := rowOf(t, s, next.KID); r.State != keys.StateNext {
+		t.Errorf("a failed insert left the next key %s, want next", r.State)
+	}
+
+	// A lost race inserts nothing.
+	if ok, err := s.PromoteWithNext(ctx, keys.PurposeToken, active.KID, keys.StateRetired, "absent", fresh, t1); err != nil || ok {
+		t.Fatalf("absent next = %v, %v; want false, nil", ok, err)
+	}
+	if got := len(listAll(t, s)); got != 2 {
+		t.Fatalf("rows after the lost race = %d, want 2", got)
+	}
+
+	// The commit: retire, activate and insert at once.
+	if ok, err := s.PromoteWithNext(ctx, keys.PurposeToken, active.KID, keys.StateRetired, next.KID, fresh, t1); err != nil || !ok {
+		t.Fatalf("promote = %v, %v", ok, err)
+	}
+	if r := rowOf(t, s, active.KID); r.State != keys.StateRetired {
+		t.Errorf("old = %s", r.State)
+	}
+	if r := rowOf(t, s, next.KID); r.State != keys.StateActive {
+		t.Errorf("promoted = %s", r.State)
+	}
+	if r := rowOf(t, s, fresh.KID); r.State != keys.StateNext {
+		t.Errorf("fresh = %s", r.State)
+	}
+	// A second next row is still refused by the unique index.
+	if err := s.Insert(ctx, rec(t, keys.PurposeToken, keys.StateNext)); !errors.Is(err, keys.ErrConflict) {
+		t.Errorf("second next insert = %v, want ErrConflict", err)
+	}
+}

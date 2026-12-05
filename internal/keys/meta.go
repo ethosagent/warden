@@ -80,6 +80,12 @@ type MetaStore interface {
 	// not where the caller expects it is a lost race: nothing is written and
 	// Promote reports false.
 	Promote(ctx context.Context, purpose, oldKID string, oldTo State, nextKID string, at time.Time) (bool, error)
+	// PromoteWithNext is Promote plus the insert of fresh, the purpose's new
+	// next row, in the SAME transaction: a peer never observes an active key
+	// with an empty next slot (and so never heals a second next key into it),
+	// and a failing insert rolls the promotion back, leaving the old key
+	// active. Lost races report false with nothing written.
+	PromoteWithNext(ctx context.Context, purpose, oldKID string, oldTo State, nextKID string, fresh Record, at time.Time) (bool, error)
 	// DeletePurpose removes every row of one purpose in one transaction and
 	// reports how many it deleted. It is `keys reset`'s first step (the
 	// manager deletes the purpose's key material beside it and generates a

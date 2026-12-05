@@ -121,6 +121,13 @@ func (f *failPromoteMeta) Promote(ctx context.Context, purpose, oldKID string, o
 	return f.MetaStore.Promote(ctx, purpose, oldKID, oldTo, nextKID, at)
 }
 
+func (f *failPromoteMeta) PromoteWithNext(ctx context.Context, purpose, oldKID string, oldTo keys.State, nextKID string, fresh keys.Record, at time.Time) (bool, error) {
+	if f.fail.Load() {
+		return false, errors.New("database is locked")
+	}
+	return f.MetaStore.PromoteWithNext(ctx, purpose, oldKID, oldTo, nextKID, fresh, at)
+}
+
 // waitOn adapts the fake clock to ManagerConfig.Wait.
 func waitOn(clk *clocktest.Fake) func(context.Context, time.Duration) bool {
 	return func(ctx context.Context, d time.Duration) bool {
