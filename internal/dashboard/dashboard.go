@@ -300,6 +300,10 @@ type WorkerView struct {
 	CertSerial   string `json:"certSerial,omitempty"`
 	CertNotAfter string `json:"certNotAfter,omitempty"`
 	CertRevoked  bool   `json:"certRevoked,omitempty"`
+	// CertExpiring is true when less than 25% of the certificate's life remains
+	// (a renewal is overdue): the worker_cert_expiring Finding is raised for it
+	// and clears when the worker authenticates with a renewed certificate.
+	CertExpiring bool `json:"certExpiring,omitempty"`
 	// LegacyRequests counts the worker's requests authenticated with the shared
 	// token since the control plane started (in memory; a restart resets it).
 	LegacyRequests int64 `json:"legacyRequests"`

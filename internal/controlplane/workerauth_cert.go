@@ -116,7 +116,7 @@ func (a *WorkerAuthenticator) resolveCert(r *http.Request, v *workerca.Verifier,
 		}
 	}
 	return WorkerPrincipal{
-		Kind: KindCert, ProxyID: ent.workerID, CertSerial: ent.serial, SpiffeID: ent.spiffeID, NotAfter: ent.notAfter,
+		Kind: KindCert, ProxyID: ent.workerID, CertSerial: ent.serial, SpiffeID: ent.spiffeID, NotBefore: ent.notBefore, NotAfter: ent.notAfter,
 	}, "", "", nil
 }
 
