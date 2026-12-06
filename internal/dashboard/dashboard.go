@@ -2398,12 +2398,13 @@ type mcpResponse struct {
 
 // mcpAgg accumulates one tool's call counts and findings from mcp-tagged events.
 type mcpAgg struct {
-	calls    int
-	allowed  int
-	denied   int
-	lastSeen time.Time
-	findings map[string]struct{}
-	servers  map[string]struct{} // MCP server domain(s) this tool was seen on
+	calls     int
+	allowed   int
+	denied    int
+	firstSeen time.Time
+	lastSeen  time.Time
+	findings  map[string]struct{}
+	servers   map[string]struct{} // MCP server domain(s) this tool was seen on
 }
 
 // handleMCP serves GET /dashboard/api/mcp: a per-tool view joining call counts
@@ -2448,10 +2449,11 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 // handleMCP: with an empty user, byte-for-byte the payload the dashboard has
 // always returned for a given ?proxy= value.
 //
-// A user filter narrows the event-derived data (calls, allowed/denied, last
-// seen, findings, servers seen). The gateway inventory and the observed schema
-// are per tool, not per user, so they are never filtered; instead they only
-// enrich tools the user actually called. Tools that appear solely in the
+// A user filter narrows the event-derived data (calls, allowed/denied, first
+// and last seen, findings, servers seen); first/last seen come only from the
+// filtered events because the inventory's timestamps are fleet-wide. The
+// gateway inventory and the observed schema are per tool, not per user, so they
+// are never filtered; instead they only enrich tools the user actually called. Tools that appear solely in the
 // inventory or schema (the user never called them) are omitted, so the view
 // reads as "the tools this user used", with the same tool-level metadata.
 func (s *Server) computeMCP(proxyID, user string) ([]byte, error) {
@@ -2497,6 +2499,9 @@ func (s *Server) computeMCP(proxyID, user string) ([]byte, error) {
 		case "deny":
 			a.denied++
 		}
+		if a.firstSeen.IsZero() || e.Timestamp.Before(a.firstSeen) {
+			a.firstSeen = e.Timestamp
+		}
 		if e.Timestamp.After(a.lastSeen) {
 			a.lastSeen = e.Timestamp
 		}
@@ -2534,11 +2539,16 @@ func (s *Server) computeMCP(proxyID, user string) ([]byte, error) {
 		if it.Server != "" {
 			v.Server = it.Server // the MCP server that declared this tool
 		}
-		if !it.FirstSeen.IsZero() {
-			v.FirstSeen = it.FirstSeen.Format(time.RFC3339)
-		}
-		if !it.LastSeen.IsZero() {
-			v.LastSeen = it.LastSeen.Format(time.RFC3339)
+		// The inventory's first/last seen are refreshed fleet-wide on every
+		// tools/list, so under a user filter they would leak fleet timing into a
+		// per-user field: there they come from the filtered events only.
+		if user == "" {
+			if !it.FirstSeen.IsZero() {
+				v.FirstSeen = it.FirstSeen.Format(time.RFC3339)
+			}
+			if !it.LastSeen.IsZero() {
+				v.LastSeen = it.LastSeen.Format(time.RFC3339)
+			}
 		}
 	}
 
@@ -2548,6 +2558,9 @@ func (s *Server) computeMCP(proxyID, user string) ([]byte, error) {
 		v.Calls = a.calls
 		v.Allowed = a.allowed
 		v.Denied = a.denied
+		if user != "" && !a.firstSeen.IsZero() {
+			v.FirstSeen = a.firstSeen.Format(time.RFC3339)
+		}
 		if !a.lastSeen.IsZero() {
 			ls := a.lastSeen.Format(time.RFC3339)
 			// Prefer the most recent of inventory vs event last-seen.

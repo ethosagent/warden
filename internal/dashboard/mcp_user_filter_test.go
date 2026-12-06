@@ -22,6 +22,8 @@ type mcpUserView struct {
 		Allowed       int                               `json:"allowed"`
 		Denied        int                               `json:"denied"`
 		Present       bool                              `json:"present"`
+		FirstSeen     string                            `json:"firstSeen"`
+		LastSeen      string                            `json:"lastSeen"`
 		RequestSchema map[string]map[string]interface{} `json:"requestSchema"`
 	} `json:"tools"`
 }
@@ -32,7 +34,9 @@ func mcpUserServer(t *testing.T, events []analytics.Event) (http.Handler, *count
 	srv := NewServer(cds, config.Policy{}, &fakeSecretProvider{values: map[string]string{}})
 	srv.SetWriteGuard(AllowUngatedWritesForTests)
 	srv.SetMCPFleet(func(string) ([]gateway.InventoryItem, map[string]mcp.ToolProfileView) {
-		return []gateway.InventoryItem{{Name: "read_file"}, {Name: "write_file"}, {Name: "never_called"}},
+		return []gateway.InventoryItem{
+				{Name: "read_file", FirstSeen: mcpInvFirst, LastSeen: mcpInvLast},
+				{Name: "write_file"}, {Name: "never_called"}},
 			map[string]mcp.ToolProfileView{
 				"read_file\x00request":   {Fields: map[string]mcp.FieldProfileView{"path": {Types: []string{"string"}, SeenCount: 3}}},
 				"orphan_tool\x00request": {Fields: map[string]mcp.FieldProfileView{"x": {Types: []string{"string"}, SeenCount: 1}}},
@@ -54,13 +58,20 @@ func mcpUserGet(t *testing.T, h http.Handler, query string) mcpUserView {
 	return v
 }
 
+// Fixed event times; the fake inventory reports read_file as first seen long
+// before and last seen well after every event (fleet-wide refreshes).
+var (
+	mcpBase     = time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	mcpInvFirst = mcpBase.Add(-24 * time.Hour)
+	mcpInvLast  = mcpBase.Add(time.Hour)
+)
+
 func mcpUserEvents() []analytics.Event {
-	now := time.Now().UTC()
 	return []analytics.Event{
-		{Timestamp: now, Protocol: "mcp", Tool: "read_file", Decision: "allow", UserSub: "sub-alice", UserEmail: "alice@corp"},
-		{Timestamp: now, Protocol: "mcp", Tool: "read_file", Decision: "deny", UserSub: "sub-alice", UserEmail: "alice@corp"},
-		{Timestamp: now, Protocol: "mcp", Tool: "write_file", Decision: "allow", UserSub: "sub-bob", UserEmail: "bob@corp"},
-		{Timestamp: now, Protocol: "mcp", Tool: "read_file", Decision: "allow", UserSub: "sub-bob", UserEmail: "bob@corp"},
+		{Timestamp: mcpBase, Protocol: "mcp", Tool: "read_file", Decision: "allow", UserSub: "sub-alice", UserEmail: "alice@corp"},
+		{Timestamp: mcpBase.Add(time.Minute), Protocol: "mcp", Tool: "read_file", Decision: "deny", UserSub: "sub-alice", UserEmail: "alice@corp"},
+		{Timestamp: mcpBase.Add(2 * time.Minute), Protocol: "mcp", Tool: "write_file", Decision: "allow", UserSub: "sub-bob", UserEmail: "bob@corp"},
+		{Timestamp: mcpBase.Add(3 * time.Minute), Protocol: "mcp", Tool: "read_file", Decision: "allow", UserSub: "sub-bob", UserEmail: "bob@corp"},
 	}
 }
 
@@ -81,9 +92,23 @@ func TestMCPUserFilter(t *testing.T) {
 		if rf.Calls != 2 || rf.Allowed != 1 || rf.Denied != 1 {
 			t.Errorf("user=%s counts = %+v, want 2 calls 1 allowed 1 denied", who, rf)
 		}
+		// First/last seen come from her events only, never the fleet-wide
+		// inventory timestamps.
+		if rf.FirstSeen != mcpBase.Format(time.RFC3339) || rf.LastSeen != mcpBase.Add(time.Minute).Format(time.RFC3339) {
+			t.Errorf("user=%s first/last seen = %s / %s, want her events %s / %s", who, rf.FirstSeen, rf.LastSeen,
+				mcpBase.Format(time.RFC3339), mcpBase.Add(time.Minute).Format(time.RFC3339))
+		}
 		// Inventory/schema enrich the tool the user called; they are not filtered.
 		if !rf.Present || rf.RequestSchema["path"] == nil {
 			t.Errorf("user=%s read_file lost inventory/schema enrichment: %+v", who, rf)
+		}
+	}
+
+	// Unfiltered keeps the inventory timestamps (the latest of inventory and events).
+	for _, tl := range all.Tools {
+		if tl.Tool == "read_file" && (tl.FirstSeen != mcpInvFirst.Format(time.RFC3339) || tl.LastSeen != mcpInvLast.Format(time.RFC3339)) {
+			t.Errorf("unfiltered read_file first/last = %s / %s, want inventory %s / %s", tl.FirstSeen, tl.LastSeen,
+				mcpInvFirst.Format(time.RFC3339), mcpInvLast.Format(time.RFC3339))
 		}
 	}
 
