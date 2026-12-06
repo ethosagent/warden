@@ -203,8 +203,13 @@ func knownAlias(alias string) bool {
 	return false
 }
 
-// readyDeadline is the OnReady budget for one component (per the ticket: 10s).
-const readyDeadline = 10 * time.Second
+// readyDeadline is the one wall-clock budget of the harness: how long a
+// component may take to report OnReady and how long any Eventually wait may
+// poll. These waits cannot be driven by the fake clock (a boot or a request
+// round trip takes real time, not fake time), so the bound is generous: 10s
+// was exceeded on loaded CI runners (#800), and a healthy run returns as soon
+// as the condition holds, so a larger bound costs nothing when green.
+const readyDeadline = 30 * time.Second
 
 // stopDeadline is how long a component gets to return after cancellation.
 const stopDeadline = 10 * time.Second
