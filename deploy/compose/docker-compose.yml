@@ -18,7 +18,18 @@
 # This is the structural guarantee — the agent cannot reach the internet even if
 # it is fully compromised, because Docker's network namespaces deny it a route.
 #
-# Warden is pulled from Docker Hub (ethosagent/warden) — no local build.
+# Signed policy bundles (docs/control-plane.md "Signed policy bundles"): this stack is
+# signed by default. The control plane runs --policy-store=versioned with keys.enabled
+# (configs/config.cp-served.quickstart.yaml) and no --bundles flag, so it resolves to
+# `require`: it signs what it serves on GET /policy. The one-shot cp-pins service
+# waits for the control plane's first start (which creates the keys), exports the
+# PUBLIC bundle JWKS (never private material) into the cp-pins volume, and the proxy
+# starts only after it, pinning that file (controlPlane.bundleKeysFile in
+# configs/config.example-worker.yaml), so it applies only bundles that verify.
+# Rotating the bundle key later is the staged flow of docs/runbooks/key-rotation.md.
+#
+# Warden is built from this repo (the published image predates the signed-bundle
+# commands); the first `up` builds it, which takes a minute or two.
 #
 # Prereq: generate the bake-once CA into ./certs (this directory) first:
 #   OUT_DIR=deploy/compose/certs ./scripts/gen-certs.sh   # run from the repo root
@@ -36,13 +47,18 @@
 # Worker-local dashboard:          http://localhost:9090/dashboard/
 # See docs/docker-end-to-end.md for the full walkthrough.
 
+x-warden-build: &warden-build
+  context: ../..
+  dockerfile: Dockerfile
+
 services:
   # One-shot: registers the worker's per-worker token (--from-env, so the plaintext
   # never appears on a command line or in a log) on the control plane's state
   # volume as the image's warden user, then exits. Re-running is a no-op (same
   # name and value), so every `up` is safe. See docs/control-plane.md#worker-token-cli.
   cp-bootstrap:
-    image: ethosagent/warden:${WARDEN_VERSION:-0.3.0}
+    build: *warden-build
+    image: ${WARDEN_IMAGE:-warden-control-plane:local}
     restart: "no"
     network_mode: none
     environment:
@@ -57,7 +73,8 @@ services:
         warden control-plane token create --from-env WARDEN_WORKER_1_TOKEN --name w1 --proxy-id warden-worker --state-dir=/data
 
   control-plane:
-    image: ethosagent/warden:${WARDEN_VERSION:-0.3.0}
+    build: *warden-build
+    image: ${WARDEN_IMAGE:-warden-control-plane:local}
     depends_on:
       cp-bootstrap:
         condition: service_completed_successfully
@@ -68,7 +85,7 @@ services:
       # The CP's own bearer for dashboard writes (policy, secrets). Not a worker credential.
       - WARDEN_CP_ADMIN_TOKEN=${WARDEN_CP_ADMIN_TOKEN:-dev-cp-admin-token}
     volumes:
-      - ../../configs/config.cp-served.yaml:/etc/warden/config.yaml:ro   # served policy
+      - ../../configs/config.cp-served.quickstart.yaml:/etc/warden/config.yaml:ro   # served policy + keys.enabled (signed bundles)
       - ./certs:/etc/warden/certs:ro
       - warden-cp-data:/data         # writable state: fleet analytics DB + editable served config
     command:
@@ -81,13 +98,56 @@ services:
       - "--ca-cert=/etc/warden/certs/proxy-ca.crt"   # mint the CP server cert from the proxy CA
       - "--ca-key=/etc/warden/certs/proxy-ca.key"
       - "--tls-host=control-plane,localhost,127.0.0.1"
+      # Versioned store + keys.enabled (config above) = signed bundles; --bundles is
+      # left unset on purpose so it resolves to `require` (and logs `bundles mode=require`).
+      - "--policy-store=versioned"
+
+  # One-shot, as the image's warden user: waits for the control plane's first start
+  # (which creates the bundle signing key), then exports the PUBLIC bundle JWKS
+  # (active + next, never private material) into the cp-pins volume, which the proxy
+  # mounts read-only and pins. The volume is mounted at /data, which the image owns
+  # as warden, so a fresh volume inherits that ownership. No network.
+  cp-pins:
+    build: *warden-build
+    image: ${WARDEN_IMAGE:-warden-control-plane:local}
+    restart: "no"
+    network_mode: none
+    depends_on:
+      control-plane:
+        condition: service_started
+    volumes:
+      - ../../configs/config.cp-served.quickstart.yaml:/etc/warden/config.yaml:ro
+      - warden-cp-data:/state   # the control plane's state dir; the export only reads public metadata
+      - cp-pins:/data           # warden-owned in the image, so the fresh volume is writable
+    entrypoint:
+      - sh
+      - -c
+      - |
+        set -e
+        err=
+        for i in $$(seq 1 60); do
+          if err=$$(warden control-plane keys export --purpose bundle --state-dir /state \
+               --config /etc/warden/config.yaml 2>&1 >/data/bundle-keys.json.tmp); then
+            chmod 0644 /data/bundle-keys.json.tmp
+            mv /data/bundle-keys.json.tmp /data/bundle-keys.json
+            echo "pinned bundle keys:"
+            cat /data/bundle-keys.json
+            exit 0
+          fi
+          sleep 1
+        done
+        echo "the control plane never created its bundle keys; last error: $$err" >&2
+        exit 1
 
   proxy:
-    image: ethosagent/warden:${WARDEN_VERSION:-0.3.0}
+    build: *warden-build
+    image: ${WARDEN_IMAGE:-warden-control-plane:local}
     depends_on:
       control-plane:
         condition: service_started
       cp-bootstrap:
+        condition: service_completed_successfully
+      cp-pins:
         condition: service_completed_successfully
     networks:
       - agent-internal              # receives agent traffic
@@ -112,6 +172,8 @@ services:
     volumes:
       - ../../configs/config.example-worker.yaml:/etc/warden/config.yaml:ro   # managed: policy from the CP
       - ./certs:/etc/warden/certs:ro   # bake-once CA (see scripts/gen-certs.sh)
+      # The control plane's public bundle keys, exported by cp-pins (controlPlane.bundleKeysFile).
+      - cp-pins:/etc/warden/pins:ro
     command:
       - "run"
       - "--config=/etc/warden/config.yaml"
@@ -154,3 +216,5 @@ networks:
 volumes:
   # the control plane's writable state: fleet analytics db + editable served config.
   warden-cp-data:
+  # the control plane's PUBLIC bundle keys, written by cp-pins, read-only to the proxy.
+  cp-pins:

@@ -2,7 +2,8 @@
 #
 # Use with the base file (the proxy, control-plane and agent come from it):
 #   OUT_DIR=deploy/compose/certs ./scripts/gen-certs.sh   # once, from the repo root
-#   WARDEN_VERSION=<a release with audit.jsonLog> \
+#   (the base stack builds Warden from this checkout, which has audit.jsonLog;
+#   set WARDEN_IMAGE to use a prebuilt image that has it instead)
 #   docker compose -f deploy/compose/docker-compose.yml \
 #                  -f deploy/compose/docker-compose.siem.yml up
 #

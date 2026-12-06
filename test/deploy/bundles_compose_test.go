@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -151,5 +152,108 @@ func TestBundlesWorkerConfigOnlyAddsThePin(t *testing.T) {
 	}
 	if _, optedOut := doc.ControlPlane["requireSignedBundles"]; optedOut {
 		t.Error("the stock worker config must keep the require-signed-bundles default, not set requireSignedBundles")
+	}
+}
+
+// The quickstart stack (deploy/compose/docker-compose.yml) is signed by default
+// (#788), the same shape as the control-plane recipe: a versioned store with no
+// --bundles flag, a network-less cp-pins one-shot, and a proxy that depends on it
+// and mounts the pins read-only.
+func TestQuickstartComposeIsSignedByDefault(t *testing.T) {
+	root := repoRoot(t)
+	raw, err := os.ReadFile(filepath.Join(root, "deploy", "compose", "docker-compose.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var o bundlesRecipe
+	if err := yaml.Unmarshal(raw, &o); err != nil {
+		t.Fatal(err)
+	}
+	cp := strings.Join(o.Services["control-plane"].Command, " ")
+	for _, want := range []string{"--policy-store=versioned", "--state-dir=/data"} {
+		if !strings.Contains(cp, want) {
+			t.Errorf("control-plane command lacks %s", want)
+		}
+	}
+	if strings.Contains(cp, "--bundles") {
+		t.Errorf("control-plane command sets --bundles; the quickstart leaves it unset so it resolves to require: %s", cp)
+	}
+	if !strings.Contains(strings.Join(o.Services["control-plane"].Volumes, " "), "config.cp-served.quickstart.yaml:/etc/warden/config.yaml:ro") {
+		t.Errorf("control-plane does not mount the quickstart config: %v", o.Services["control-plane"].Volumes)
+	}
+	pins := o.Services["cp-pins"]
+	if pins.User != "" {
+		t.Errorf("cp-pins runs as %q; it must run as the image's warden user", pins.User)
+	}
+	if pins.NetworkMode != "none" {
+		t.Errorf("cp-pins network_mode = %q, want none", pins.NetworkMode)
+	}
+	if strings.Contains(strings.Join(pins.Entrypoint, " "), "chmod 0777") {
+		t.Error("cp-pins opens its volume to everyone")
+	}
+	if _, ok := o.Volumes["cp-pins"]; !ok {
+		t.Error("no cp-pins volume")
+	}
+	proxy := o.Services["proxy"]
+	if !strings.Contains(strings.Join(proxy.Volumes, " "), "cp-pins:/etc/warden/pins:ro") {
+		t.Errorf("proxy volumes = %v, want the read-only pin volume", proxy.Volumes)
+	}
+	if !strings.Contains(fmt.Sprint(proxy.DependsOn), "cp-pins") {
+		t.Errorf("proxy does not depend on cp-pins: %v", proxy.DependsOn)
+	}
+	if len(proxy.Entrypoint) != 0 {
+		t.Errorf("proxy overrides its entrypoint (%v)", proxy.Entrypoint)
+	}
+}
+
+// The quickstart control-plane config enables bundle keys (manual rotation) and
+// serves the same policy as config.cp-served.yaml; every worker config an overlay
+// can mount pins the exported keys and does not opt out of signed bundles.
+func TestQuickstartConfigsAreSigned(t *testing.T) {
+	root := repoRoot(t)
+	kc, err := config.LoadKeys(filepath.Join(root, "configs", "config.cp-served.quickstart.yaml"))
+	if err != nil {
+		t.Fatalf("quickstart control-plane config: %v", err)
+	}
+	if !kc.Enabled || kc.Bundle.RotationInterval != 0 {
+		t.Errorf("keys = %+v, want enabled with a manual bundle key", kc)
+	}
+	load := func(name string) map[string]any {
+		raw, err := os.ReadFile(filepath.Join(root, "configs", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc map[string]any
+		if err := yaml.Unmarshal(raw, &doc); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		return doc
+	}
+	quick := load("config.cp-served.quickstart.yaml")
+	delete(quick, "keys")
+	if !reflect.DeepEqual(quick, load("config.cp-served.yaml")) {
+		t.Error("config.cp-served.quickstart.yaml differs from config.cp-served.yaml beyond the keys block")
+	}
+	for _, rel := range []string{
+		"configs/config.example-worker.yaml",
+		"configs/config.openrouter-worker.yaml",
+		"deploy/compose/siem/worker.yaml",
+	} {
+		raw, err := os.ReadFile(filepath.Join(root, rel))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc struct {
+			ControlPlane map[string]any `yaml:"controlPlane"`
+		}
+		if err := yaml.Unmarshal(raw, &doc); err != nil {
+			t.Fatalf("%s: %v", rel, err)
+		}
+		if doc.ControlPlane["bundleKeysFile"] != "/etc/warden/pins/bundle-keys.json" {
+			t.Errorf("%s: controlPlane.bundleKeysFile = %v, want the mounted pin file", rel, doc.ControlPlane["bundleKeysFile"])
+		}
+		if _, optedOut := doc.ControlPlane["requireSignedBundles"]; optedOut {
+			t.Errorf("%s opts out of signed bundles", rel)
+		}
 	}
 }
