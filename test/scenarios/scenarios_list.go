@@ -500,6 +500,10 @@ var All = slices.Concat(
 		{Name: "bundles_off_legacy_wire", Opts: bundlesOffOpts(), Run: bundlesOffLegacyWire},
 		{Name: "bundles_offer_serves", Opts: bundlesOfferOpts(), Run: bundlesOfferServes},
 		{Name: "bundles_default_requires", Opts: bundlesDefaultOpts(), Run: bundlesDefaultRequires},
+		// An unsigned control plane asked for a signed bundle (#789): one
+		// bundle_unsigned_requested Finding per worker, a fleet flag that clears
+		// when the worker drops its pins. In-process only.
+		{Name: "bundle_unsigned_ask", Opts: bundlesUnsignedAskOpts(), Run: bundleUnsignedAsk},
 		// Agent binding, CP half (W-P2-WBND-06): the signed bundle names the token
 		// issuer (never cpID), the served jkt equals the minted token's cnf.jkt,
 		// and a registry change moves the bundle. In-process only.

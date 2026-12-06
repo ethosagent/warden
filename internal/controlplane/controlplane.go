@@ -368,6 +368,8 @@ type Server struct {
 	gp groupPolicyFlags
 	// cf is the fail-open guard state of identity challenge mode (challengeflags.go).
 	cf challengeFlags
+	// unsignedAsk bounds the unsigned-bundle Findings (bundle_unsigned_ask.go).
+	unsignedAsk unsignedBundleLimiter
 	// pipeline is the embeddable alert-delivery assembly (manager + engine + tick +
 	// bridge). Nil when no alert DB path is configured (or when its store/manager
 	// failed to build — fail-open: a broken alert config never stops policy
@@ -541,6 +543,7 @@ func New(cfg Config) *Server {
 	}
 	s.policy.auth = s.workerAuth
 	s.policy.now = cfg.Clock.Now
+	s.policy.onUnsignedAsk = s.noteUnsignedBundleAsk
 	s.workerAuth.LogMode()
 	// Register serve-time wire overlays (s.policy.addOverlay) here, before the
 	// initial load, so they apply to the first served wire. Versioned mode
@@ -960,6 +963,7 @@ func (s *Server) Handler() http.Handler {
 		FlagNoIdentityChallenge(views, s.challengeServed())
 		FlagNoIdentityRequire(views, s.servedSettings())
 		FlagNoUserSecrets(views, s.policy.servedPerUserAgents())
+		FlagNoSignedBundles(views, s.policy.bundles != nil)
 		for i := range views {
 			views[i].Behind = views[i].PolicyETag != "" && views[i].PolicyETag != cur
 		}
