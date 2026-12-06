@@ -13,7 +13,10 @@
 # ZeroClaw is a Rust binary; its HTTP client (reqwest) honors HTTP(S)_PROXY and
 # SSL_CERT_FILE natively, so NO Node fetch workaround is needed here.
 #
-# Warden is pulled from Docker Hub (ethosagent/warden) — no local build.
+# Warden is built from this repo (the published 0.3.0 image has no `token create
+# --from-env`); the first `up` builds it, which takes a minute or two. To run a
+# published image newer than 0.3.0 instead, skip the build:
+#   WARDEN_IMAGE=ethosagent/warden:<version> docker compose ... up --no-build
 #
 # Prereq (run from the repo root): generate the bake-once CA into ./certs:
 #   OUT_DIR=deploy/compose/certs ./scripts/gen-certs.sh
@@ -31,13 +34,18 @@
 # Fleet dashboard (control plane): https://localhost:7070/dashboard/  (proxy-CA cert — trust it)
 # Worker-local dashboard:          http://localhost:9090/dashboard/
 
+x-warden-build: &warden-build
+  context: ../..
+  dockerfile: Dockerfile
+
 services:
   # One-shot: registers the worker's per-worker token (--from-env, so the plaintext
   # never appears on a command line or in a log) on the control plane's state
   # volume as the image's warden user, then exits. Re-running is a no-op (same
   # name and value), so every `up` is safe. See docs/control-plane.md#worker-token-cli.
   cp-bootstrap:
-    image: ethosagent/warden:${WARDEN_VERSION:-0.3.0}
+    build: *warden-build
+    image: ${WARDEN_IMAGE:-warden-control-plane:local}
     restart: "no"
     network_mode: none
     environment:
@@ -52,7 +60,8 @@ services:
         warden control-plane token create --from-env WARDEN_WORKER_1_TOKEN --name w1 --proxy-id zeroclaw-worker --state-dir=/data
 
   control-plane:
-    image: ethosagent/warden:${WARDEN_VERSION:-0.3.0}
+    build: *warden-build
+    image: ${WARDEN_IMAGE:-warden-control-plane:local}
     depends_on:
       cp-bootstrap:
         condition: service_completed_successfully
@@ -78,7 +87,8 @@ services:
       - "--tls-host=control-plane,localhost,127.0.0.1"
 
   warden:
-    image: ethosagent/warden:${WARDEN_VERSION:-0.3.0}
+    build: *warden-build
+    image: ${WARDEN_IMAGE:-warden-control-plane:local}
     depends_on:
       control-plane:
         condition: service_started

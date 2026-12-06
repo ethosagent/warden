@@ -65,12 +65,9 @@ responseScan:
 # cert via the same proxy CA this worker already uses.
 controlPlane:
   endpoint: https://control-plane:7070/policy
-  # Signed policy bundles are required by default. This stack's control plane
-  # serves the unsigned policy (file policy store, no bundle keys), so this worker
-  # opts out EXPLICITLY and logs a WARN at boot. Temporary: for a signed path see the
-  # stock recipe deploy/compose/docker-compose.control-plane.yml (docs/control-plane.md, "Upgrading
-  # to required signed bundles").
-  requireSignedBundles: false
+  # Signed policy bundles are required (the default): the control plane signs what it
+  # serves and the cp-pins service exports its public keys, pinned here.
+  bundleKeysFile: /etc/warden/pins/bundle-keys.json   # public keys only
   tokenEnv: WARDEN_WORKER_TOKEN
   caCert: /etc/warden/certs/proxy-ca.crt
   longPollWait: 30s         # how long the CP holds /policy open before returning 304

@@ -471,7 +471,7 @@ reference Dex (`configs/config.ethos-sso.yaml`):
 
 ```sh
 OUT_DIR=deploy/compose/certs ./scripts/gen-certs.sh      # once
-docker build -t warden:local .                            # the published 0.3.0 image has no challenge mode
+# the first `up` builds Warden from this checkout (the published 0.3.0 image has no challenge mode)
 set -a; . deploy/compose/dex/.env.example; set +a
 WARDEN_SSO_IMAGE=warden:local docker compose \
   -f deploy/compose/docker-compose.ethos.yml \

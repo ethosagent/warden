@@ -26,3 +26,13 @@ observability:
   enabled: true
   metrics:
     enabled: true              # Prometheus /metrics on the admin listener
+
+# Signed policy bundles: keys.enabled creates the bundle signing key on first start;
+# the compose cp-pins service exports its PUBLIC half and the worker pins it
+# (controlPlane.bundleKeysFile in config.ethos-worker.yaml). The bundle key never
+# rotates on a schedule: workers pin it, so a rotation is the staged rollout in
+# docs/runbooks/key-rotation.md. Needs --policy-store=versioned and --state-dir.
+keys:
+  enabled: true
+  bundle:
+    rotationInterval: 0     # must be 0: bundle keys rotate only by hand

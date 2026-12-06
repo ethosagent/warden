@@ -18,9 +18,10 @@ OUT_DIR=deploy/compose/certs ./scripts/gen-certs.sh
 docker compose -f deploy/compose/docker-compose.openclaw.yml up
 ```
 
-> Warden is pulled from Docker Hub (`ethosagent/warden`) — no local build. Override
-> the version with `WARDEN_VERSION` (default `0.3.0`):
-> `WARDEN_VERSION=0.2.0 docker compose -f deploy/compose/docker-compose.openclaw.yml up`
+> Warden is built from this checkout (the published 0.3.0 image cannot start the
+> stack), so the first `up` takes a minute or two. To run a published image newer
+> than 0.3.0 instead, name it and skip the build:
+> `WARDEN_IMAGE=ethosagent/warden:<version> docker compose -f deploy/compose/docker-compose.openclaw.yml up --no-build`
 
 - **OpenClaw Control UI:** http://localhost:18789/#token=warden-dev-token (the `#token=` fragment auto-authenticates — see [First run & gateway auth](#first-run--gateway-auth))
 - **Warden dashboard:** http://localhost:9090/dashboard/ (+ `/metrics`)
