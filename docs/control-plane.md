@@ -2444,6 +2444,18 @@ warden control-plane agent disable --state-dir /var/lib/warden-cp --id claude-co
 warden control-plane agent enable --state-dir /var/lib/warden-cp --id claude-code --revision 2
 ```
 
+`agent register` and `agent update` also take `--headless` and `--service-owner svc:<name>`, which
+turn on [headless token issuance](token-service.md) for the agent (a machine with no human login).
+They are checked by the same validator as the admin API: `--headless` needs a service owner that
+matches `^svc:[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$`, stored or given in the same command. On `update`
+an omitted flag keeps the stored value, `--headless=false` turns it off, and a headless change is
+named in the audit row (`headless: enabled|disabled`).
+
+```sh
+warden control-plane agent update --state-dir /var/lib/warden-cp --id ci-bot --revision 2 \
+  --headless --service-owner svc:team-payments
+```
+
 `--revision` is the revision `agent list` shows; a stale one changes nothing and exits 1. Exit
 codes: 0 done, 1 refused with nothing changed (validation, conflict, key in use, unknown id),
 2 usage.

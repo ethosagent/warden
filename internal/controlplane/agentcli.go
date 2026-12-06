@@ -38,6 +38,11 @@ type AgentChange struct {
 	SetScopes bool
 	// Keys replaces the whole key set when non-nil.
 	Keys []agentreg.Key
+	// Headless and ServiceOwner set headless token issuance (#377); nil
+	// leaves the stored value. The validator (agentreg.Validate) is the one
+	// the admin API uses: a headless agent needs a svc:<name> owner.
+	Headless     *bool
+	ServiceOwner *string
 }
 
 // ReadAgentJWKFiles loads every --jwk-file: each is one public JWK object or a
@@ -153,6 +158,12 @@ func (h *agentCLI) update(ctx context.Context, id string, revision int64, change
 	}
 	if change.Keys != nil {
 		next.Keys = change.Keys
+	}
+	if change.Headless != nil {
+		next.HeadlessEnabled = *change.Headless
+	}
+	if change.ServiceOwner != nil {
+		next.ServiceOwner = *change.ServiceOwner
 	}
 	next.Revision = revision
 	got, err := h.store.Update(ctx, next, actor)

@@ -78,7 +78,8 @@ fails without them; items 5-6 are not checked but the service is not useful with
 5. **At least one registered agent** with a public key and `allowed_groups`:
    `warden control-plane agent register --state-dir D --id ID --jwk-file F --groups G`
    (`warden identity enroll --agent-id ID` creates the key and prints the public
-   JWK). An agent with no matching group gets `unauthorized_client`.
+   JWK). An agent with no matching group gets `unauthorized_client`. For headless
+   issuance add `--headless --service-owner svc:<name>` to `register`, or to `update --revision N`.
 6. **Bundles and require mode, if workers enforce.** Set `--bundles=offer|require`
    and pin the bundle keys, so workers get the token keys and `tokenIssuer` from
    the signed bundle. See [signed bundles](control-plane.md#signed-bundles---bundles)

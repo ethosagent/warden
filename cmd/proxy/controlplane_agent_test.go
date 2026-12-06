@@ -67,6 +67,8 @@ type listedAgent struct {
 	ID        string   `json:"id"`
 	Status    string   `json:"status"`
 	Revision  int64    `json:"revision"`
+	Headless  bool     `json:"headless"`
+	Owner     string   `json:"service_owner"`
 	Groups    []string `json:"groups"`
 	UpdatedBy string   `json:"updated_by"`
 	Keys      []struct {
@@ -415,5 +417,60 @@ func TestControlPlaneAgentNoDBNotCreated(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(stateDir, adminaudit.StateDBFileName)); !os.IsNotExist(err) {
 		t.Errorf("a database was created: %v", err)
+	}
+}
+
+// TestControlPlaneAgentHeadlessFlags: register and update set headlessEnabled
+// and serviceOwner through the admin API's validator; an omitted flag keeps
+// the stored value and the audit row names the headless change.
+func TestControlPlaneAgentHeadlessFlags(t *testing.T) {
+	stateDir := newStateDir(t)
+	jwk, _ := newJWKFile(t, nil)
+	if _, stderr, code := runAgent(t, "register", "--id", "bot", "--jwk-file", jwk, "--groups", "g",
+		"--headless", "--service-owner", "svc:team-payments", "--state-dir", stateDir); code != 0 {
+		t.Fatalf("register exit %d: %s", code, stderr)
+	}
+	rows := listAgents(t, stateDir)
+	if len(rows) != 1 || !rows[0].Headless || rows[0].Owner != "svc:team-payments" {
+		t.Fatalf("after register = %+v", rows)
+	}
+	if _, stderr, code := runAgent(t, "update", "--id", "bot", "--revision", "1", "--display-name", "Bot", "--state-dir", stateDir); code != 0 {
+		t.Fatalf("update exit %d: %s", code, stderr)
+	}
+	if r := listAgents(t, stateDir)[0]; !r.Headless || r.Owner != "svc:team-payments" {
+		t.Fatalf("display-name update lost headless fields: %+v", r)
+	}
+	if _, stderr, code := runAgent(t, "update", "--id", "bot", "--revision", "2", "--headless=false", "--state-dir", stateDir); code != 0 {
+		t.Fatalf("update exit %d: %s", code, stderr)
+	}
+	if r := listAgents(t, stateDir)[0]; r.Headless || r.Owner != "svc:team-payments" {
+		t.Fatalf("after headless=false = %+v", r)
+	}
+}
+
+// TestControlPlaneAgentHeadlessValidation: the admin API's rules apply, so a
+// headless agent without an owner and a malformed owner are refused (exit 1)
+// and change nothing.
+func TestControlPlaneAgentHeadlessValidation(t *testing.T) {
+	stateDir := newStateDir(t)
+	jwk, _ := newJWKFile(t, nil)
+	for _, args := range [][]string{
+		{"--headless"},
+		{"--service-owner", "payments"},
+		{"--headless", "--service-owner", "svc:"},
+	} {
+		full := append([]string{"register", "--id", "bad", "--jwk-file", jwk, "--groups", "g", "--state-dir", stateDir}, args...)
+		if _, stderr, code := runAgent(t, full...); code != 1 || !strings.Contains(stderr, "service_owner") {
+			t.Errorf("register %v: exit %d stderr %q, want 1 naming service_owner", args, code, stderr)
+		}
+	}
+	if _, stderr, code := runAgent(t, "register", "--id", "ok", "--jwk-file", jwk, "--groups", "g", "--state-dir", stateDir); code != 0 {
+		t.Fatalf("plain register exit %d: %s", code, stderr)
+	}
+	if _, _, code := runAgent(t, "update", "--id", "ok", "--revision", "1", "--headless", "--state-dir", stateDir); code != 1 {
+		t.Errorf("update --headless without owner exit %d, want 1", code)
+	}
+	if r := listAgents(t, stateDir); len(r) != 1 || r[0].Headless || r[0].Revision != 1 {
+		t.Errorf("refused writes changed state: %+v", r)
 	}
 }

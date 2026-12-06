@@ -63,6 +63,8 @@ func agentContentFlags(cmd *cobra.Command) {
 	cmd.Flags().StringSlice("groups", nil, "comma-separated user groups that may delegate to the agent")
 	cmd.Flags().StringSlice("scopes", nil, "comma-separated scopes a delegation may carry")
 	cmd.Flags().String("display-name", "", "human-readable name")
+	cmd.Flags().Bool("headless", false, "let the agent obtain Warden tokens with no human login (needs --service-owner)")
+	cmd.Flags().String("service-owner", "", "service principal svc:<name> that headless tokens carry as sub")
 }
 
 // agentOut prints the one-line result of a write.
@@ -87,12 +89,15 @@ func newAgentRegisterCmd() *cobra.Command {
 			groups, _ := f.GetStringSlice("groups")
 			scopes, _ := f.GetStringSlice("scopes")
 			name, _ := f.GetString("display-name")
+			headless, _ := f.GetBool("headless")
+			owner, _ := f.GetString("service-owner")
 			ks, err := controlplane.ReadAgentJWKFiles(files)
 			if err != nil {
 				return &exitError{code: 1, err: err}
 			}
 			a, err := controlplane.RunAgentRegister(cmd.Context(), stateDir, keyFile, agentreg.Agent{
 				ID: id, DisplayName: name, Keys: ks, AllowedGroups: groups, AllowedScopes: scopes,
+				HeadlessEnabled: headless, ServiceOwner: owner,
 			}, cmd.ErrOrStderr())
 			if err != nil {
 				return err
@@ -111,9 +116,11 @@ func newAgentRegisterCmd() *cobra.Command {
 func newAgentUpdateCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "update",
-		Short: "Change an agent's keys, groups, scopes or display name.",
+		Short: "Change an agent's keys, groups, scopes, display name or headless settings.",
 		Long: "Change the fields whose flags are given; the others keep their value. " +
 			"--jwk-file replaces the agent's whole key set (pass both keys during a rotation). " +
+			"--headless[=false] and --service-owner svc:<name> turn headless token issuance on or off " +
+			"(turning it on needs a service owner, stored or given); validation is the admin API's. " +
 			"--revision is the revision `agent list` showed: a stale one is refused.",
 		Args: usageArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -146,8 +153,16 @@ func newAgentUpdateCmd() *cobra.Command {
 				v, _ := f.GetString("display-name")
 				ch.DisplayName = &v
 			}
-			if ch.Keys == nil && !ch.SetGroups && !ch.SetScopes && ch.DisplayName == nil {
-				return usageErr(fmt.Errorf("nothing to update: give --jwk-file, --groups, --scopes or --display-name"))
+			if f.Changed("headless") {
+				v, _ := f.GetBool("headless")
+				ch.Headless = &v
+			}
+			if f.Changed("service-owner") {
+				v, _ := f.GetString("service-owner")
+				ch.ServiceOwner = &v
+			}
+			if ch.Keys == nil && !ch.SetGroups && !ch.SetScopes && ch.DisplayName == nil && ch.Headless == nil && ch.ServiceOwner == nil {
+				return usageErr(fmt.Errorf("nothing to update: give --jwk-file, --groups, --scopes, --display-name, --headless or --service-owner"))
 			}
 			a, err := controlplane.RunAgentUpdate(cmd.Context(), stateDir, keyFile, id, rev, ch, cmd.ErrOrStderr())
 			if err != nil {
@@ -205,15 +220,17 @@ type agentListKey struct {
 }
 
 type agentListJSON struct {
-	ID          string         `json:"id"`
-	DisplayName string         `json:"display_name,omitempty"`
-	Status      string         `json:"status"`
-	Revision    int64          `json:"revision"`
-	Groups      []string       `json:"groups"`
-	Scopes      []string       `json:"scopes"`
-	Keys        []agentListKey `json:"keys"`
-	UpdatedAt   string         `json:"updated_at"`
-	UpdatedBy   string         `json:"updated_by"`
+	ID           string         `json:"id"`
+	DisplayName  string         `json:"display_name,omitempty"`
+	Status       string         `json:"status"`
+	Revision     int64          `json:"revision"`
+	Headless     bool           `json:"headless,omitempty"`
+	ServiceOwner string         `json:"service_owner,omitempty"`
+	Groups       []string       `json:"groups"`
+	Scopes       []string       `json:"scopes"`
+	Keys         []agentListKey `json:"keys"`
+	UpdatedAt    string         `json:"updated_at"`
+	UpdatedBy    string         `json:"updated_by"`
 }
 
 func newAgentListCmd() *cobra.Command {
@@ -235,6 +252,7 @@ func newAgentListCmd() *cobra.Command {
 			for _, a := range agents {
 				r := agentListJSON{
 					ID: a.ID, DisplayName: a.DisplayName, Status: string(a.Status), Revision: a.Revision,
+					Headless: a.HeadlessEnabled, ServiceOwner: a.ServiceOwner,
 					Groups: nonNilStrings(a.AllowedGroups), Scopes: nonNilStrings(a.AllowedScopes),
 					Keys:      make([]agentListKey, 0, len(a.Keys)),
 					UpdatedAt: a.UpdatedAt.UTC().Format(time.RFC3339), UpdatedBy: a.UpdatedBy,
