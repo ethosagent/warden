@@ -3,7 +3,7 @@
 Source-IP zones attribute every connection to an agent by **where it comes
 from**, with no token and no certificate. They are the first rung of the identity
 ladder: source-IP zone (no client requirements), then per-machine client
-certificates, then agent-bound tokens. All three feed the same `agent_id` on
+certificates ([client-certificate identity](client-cert-identity.md)), then agent-bound tokens. All three feed the same `agent_id` on
 decisions, analytics events and signed receipts, so tightening later does not
 change what an audit record means.
 

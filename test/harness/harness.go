@@ -184,6 +184,9 @@ type H struct {
 	// and identity.unmappedSource distributed to the workers.
 	zoneMappings []config.SourceMapping
 	zoneUnmapped string
+	// certs (WithClientCerts) is the client-certificate identity of the
+	// workers' CONNECT listeners (#378); nil means off.
+	certs *clientCertState
 	// signIn (WithSignIn) is the identity.signIn block distributed with the
 	// identity block; nil means the defaults.
 	signIn *config.SignInSettings
@@ -1056,6 +1059,7 @@ func (h *H) workerParams(i int) worker.Params {
 			},
 		}
 	}
+	policy.Proxy.ClientCerts = h.clientCertConfig()
 	h.applyBundlePins(i, &policy)
 	h.applyBundleCache(i, &policy)
 	h.applyAuditLogs(i, &policy)

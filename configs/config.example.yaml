@@ -729,6 +729,32 @@ audit:
 #  logSourceIp: false                      # true adds the raw peer address to decision logs
 #                                          # (never to analytics); default: no raw IP anywhere
 
+# Per-machine client certificates (docs/client-cert-identity.md; OFF without a
+# block: the CONNECT listener stays plain TCP, byte-identical to before). LOCAL
+# only: it names key files and never travels over the control-plane wire. The
+# listener speaks TLS to machines (or per-machine sidecars) and identifies each by
+# the client certificate it presents, verified against your CA bundle and mapped
+# to an agent. This authenticates the MACHINE, not a user: it never allows a
+# destination and does not satisfy identity mode require. Needs proxy.mode
+# forward or both; transparent listeners are not covered. Each mapped agent must
+# be listed under agents: and not disabled in the registry.
+#proxy:
+#  clientCerts:
+#    mode: require                          # off (default) | attribute | require
+#                                           # attribute: attribute when a valid mapped cert is presented, refuse nothing
+#                                           # require: close any connection without one before policy or a dial
+#    serverCert: /etc/warden/listener.crt   # certificate the listener presents to machines
+#    serverKey: /etc/warden/listener.key
+#    caBundle: /etc/warden/machine-ca.pem   # CAs a client certificate must chain to (client-auth usage)
+#    mappings:                              # exactly one selector per entry
+#      - fingerprint: "<sha256 of the DER cert, 64 hex>"
+#        agent: build-7
+#      - uriSan: spiffe://corp.example/ns/ci/sa/runner   # exact match, e.g. a SPIFFE id
+#        agent: ci-runner
+#      - dnsSan: build-9.corp.example                    # exact, case-insensitive, no wildcards
+#        agent: build-9
+#    revoked: []                            # fingerprints refused although they chain to the bundle
+
 # Group-scoped policy (docs/group-policy.md). The block below is a complete,
 # standalone config: uncomment it as a whole in a file of its own, or copy the
 # parts into the sections above (do not repeat a top-level key). A scoped rule

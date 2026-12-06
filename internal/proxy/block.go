@@ -48,15 +48,15 @@ func (p *Proxy) blockStage(s *requestScope) (endSession bool) {
 		// Not blocked now: register the session under every identity this request
 		// carried, so a later block can cut it (an anonymous request binds nothing).
 		s.sess.bind(s.ci)
-		s.sess.bind(connIdentity{Claims: s.idClaims, Status: s.idStatus, zone: s.ci.zone})
+		s.sess.bind(connIdentity{Claims: s.idClaims, Status: s.idStatus, zone: s.ci.zone, cert: s.ci.cert})
 		// A Warden token that arrived only in X-Warden-Identity (a transparent leg)
 		// has no CONNECT to arm the session: arm it from the first request that
 		// resolves to one, before any WebSocket 101 or h2 stream body runs.
 		if s.idStatus == identity.StatusValid && s.idClaims.TokenType == identity.TokenWarden && s.sess != nil && !s.sess.armed.Load() {
-			p.armExpiry(s.sess, connIdentity{Claims: s.idClaims, Status: identity.StatusValid, Expiry: s.idClaims.Expiry, zone: s.ci.zone}, false)
+			p.armExpiry(s.sess, connIdentity{Claims: s.idClaims, Status: identity.StatusValid, Expiry: s.idClaims.Expiry, zone: s.ci.zone, cert: s.ci.cert}, false)
 		}
 		// idHeaderClaims is only ever set from a header that verified valid.
-		s.sess.bind(connIdentity{Claims: s.idHeaderClaims, Status: identity.StatusValid, zone: s.ci.zone})
+		s.sess.bind(connIdentity{Claims: s.idHeaderClaims, Status: identity.StatusValid, zone: s.ci.zone, cert: s.ci.cert})
 		return false
 	}
 	p.emitDeny(s, denyreason.UserBlocked, denyExtra{LatencyMs: s.latencyMs()})

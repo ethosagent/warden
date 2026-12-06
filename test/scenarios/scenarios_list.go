@@ -39,6 +39,13 @@ var All = slices.Concat(
 		{Name: "source_zone_attribution", Opts: sourceZoneAttributionOpts(), Run: sourceZoneAttribution},
 		{Name: "source_zone_strict_deny", Opts: sourceZoneStrictOpts(), Run: sourceZoneStrictDeny},
 
+		// Per-machine client certificates (#378): machines sharing one worker are
+		// told apart by the certificate they present to the TLS CONNECT listener.
+		// In-process only: proxy.clientCerts is local worker config.
+		{Name: "client_cert_require", Opts: clientCertRequireOpts(), Run: clientCertRequire},
+		{Name: "client_cert_attribute", Opts: clientCertAttributeOpts(), Run: clientCertAttribute},
+		{Name: "client_cert_disabled_agent", Opts: clientCertDisabledOpts(), Run: clientCertDisabledAgent},
+
 		// Fail closed: the control plane is down when the worker boots.
 		{Name: "fail_closed_at_boot", Opts: []harness.Option{harness.Fleet(1), harness.ControlPlaneDownAtBoot()}, Run: failClosedAtBoot},
 

@@ -3,11 +3,13 @@ package proxy
 import (
 	"context"
 	"encoding/base64"
+	"net/http"
 	"strings"
 	"time"
 
 	"github.com/ethosagent/warden/internal/analytics"
 	"github.com/ethosagent/warden/internal/config"
+	"github.com/ethosagent/warden/internal/denyreason"
 	"github.com/ethosagent/warden/internal/identity"
 )
 
@@ -190,6 +192,10 @@ type connIdentity struct {
 	// zone is the source-IP zone the connection was accepted from (zone.go);
 	// nil when no zone map is configured. It carries attribution only.
 	zone *zoneTag
+	// cert is the verified client certificate's identity, resolved at accept
+	// (clientcert.go); nil when client certificates are off. Like zone it
+	// carries attribution only.
+	cert *certTag
 }
 
 // status reads Status with the zero value meaning none.
@@ -476,7 +482,22 @@ func (p *Proxy) identityStage(s *requestScope) (endSession bool) {
 	default:
 		r = idResult{claims: ci.Claims, status: cs, reason: ci.Reason}
 	}
+	// A verified Warden token and a verified client certificate that name
+	// different agents are a conflict (#378): the machine and the workload on
+	// it disagree about who is calling. An IdP token names no agent.
+	certConflict := certTokenConflict(ci.cert, r.claims, r.status)
+	if certConflict {
+		r = idResult{status: identity.StatusConflict}
+		p.recordIdentity(identity.StatusConflict, "", string(identity.TokenWarden))
+	}
 	s.idStatus, s.idReason, s.idClaims = r.status, r.reason, r.claims
+	if certConflict {
+		// Refused in every identity mode, not only challenge and require: the
+		// certificate is authentication, so a disagreeing token is never served.
+		p.emitDeny(s, denyreason.IdentityConflict, denyExtra{LatencyMs: s.latencyMs()})
+		s.out.errorJSON(http.StatusForbidden, identityConflictBody)
+		return true
+	}
 	if r.status == identity.StatusValid {
 		// Binding already ran: a Warden token reaching here has act.sub equal to
 		// this worker's agent, so this stamp changes nothing for it and only
@@ -535,7 +556,7 @@ func (c connIdentity) stamp(ev *analytics.Event, on bool) {
 // else in the package fails TestAllEventsCarryIdentity.
 func (p *Proxy) recordEvent(ci connIdentity, ev analytics.Event) {
 	ci.stamp(&ev, p.identity() != nil)
-	ci.stampZone(&ev)
+	ci.stampSource(&ev)
 	if ev.AgentID == "" {
 		ev.AgentID = p.agentIDFor(ci)
 	}
@@ -547,10 +568,15 @@ func (p *Proxy) recordEvent(ci connIdentity, ev analytics.Event) {
 // matched to this worker), else the agent the connection's source-IP zone maps
 // to (#379), else the worker's resolved agent id. An unverified token's claims
 // are never used. This is the one precedence point of the connection-identity
-// ladder: token, then (later) client certificate, then source zone.
+// ladder: token, then verified client certificate (#378), then source zone,
+// then the worker's agent. A token and a certificate that name different agents
+// never reach here as equals: that is an identity_conflict, refused first.
 func (p *Proxy) agentIDFor(ci connIdentity) string {
-	if ci.status() == identity.StatusValid && ci.Claims.Act != "" {
+	if ci.status() == identity.StatusValid && ci.Claims.Act != "" && !certTokenConflict(ci.cert, ci.Claims, ci.Status) {
 		return ci.Claims.Act
+	}
+	if ci.cert != nil && ci.cert.agent != "" {
+		return ci.cert.agent
 	}
 	if ci.zone != nil && ci.zone.agent != "" {
 		return ci.zone.agent
@@ -565,5 +591,5 @@ func (s *requestScope) resolved() connIdentity {
 	if s.idStatus == "" {
 		return s.ci
 	}
-	return connIdentity{Claims: s.idClaims, Status: s.idStatus, Reason: s.idReason, zone: s.ci.zone}
+	return connIdentity{Claims: s.idClaims, Status: s.idStatus, Reason: s.idReason, zone: s.ci.zone, cert: s.ci.cert}
 }
