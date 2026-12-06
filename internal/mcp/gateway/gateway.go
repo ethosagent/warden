@@ -662,10 +662,21 @@ func (s *session) recordID(id, tool string) {
 }
 
 // RequestMeta carries per-request context that is not part of the JSON-RPC
-// body. Subject is the verified identity of the caller (nil unless the
-// identity stage found status valid, and always nil over stdio, where group-
-// gated tools are therefore denied). The gateway ignores it today; it is the
-// seam W-P1-GPOL-11 and the grant tickets build on.
+// body.
+//
+// The gateway reads Subject in exactly one place: when a tool the policy
+// allowed has an allowWhen condition with a groups and/or users scope, the
+// condition is matched against Subject (conditionDenies). A member is allowed
+// to continue; no Subject denies with detail "no verified identity"; a
+// non-member denies with "user not permitted"; and a non-member whose group
+// list was truncated denies with the identity_groups_truncated reason. Tools
+// without a scoped allowWhen never look at Subject. A condition can only
+// narrow what the policy allowed, never widen it.
+//
+// Subject is the verified identity of the caller. Callers pass nil unless the
+// identity stage found status valid, and stdio sessions always pass the zero
+// RequestMeta (no HTTP identity), so group- or user-scoped tools are denied
+// over stdio.
 type RequestMeta struct {
 	Subject *identity.Subject
 }
