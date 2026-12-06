@@ -68,7 +68,7 @@ func TestTrafficAPIReturnsDenyReason(t *testing.T) {
 // exportActivityCSV), or an exported deny loses the #409 reason.
 func TestActivityCSVIncludesReason(t *testing.T) {
 	index := string(indexHTML)
-	if !strings.Contains(index, "'Timestamp','ProxyID','Method','Domain','Protocol','Decision','Reason',") {
+	if !strings.Contains(index, "'Timestamp','ProxyID','user_sub','user_email','Method','Domain','Protocol','Decision','Reason',") {
 		t.Fatal("activity CSV export header is missing the Reason column")
 	}
 }
