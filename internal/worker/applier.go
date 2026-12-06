@@ -38,6 +38,7 @@ type SettingsApplier struct {
 	mcpStore   *gateway.SQLiteStore
 	agentID    string
 	logger     *slog.Logger
+	metrics    *observability.Metrics
 	logCtrl    *observability.LogControl
 	// identity owns the user-token verifier and this agent's identity mode. Nil
 	// leaves identity untouched (tests that build an applier without one).
@@ -126,7 +127,8 @@ func (a *SettingsApplier) applyMCP(settings *config.SettingsWire) {
 	var swapGW proxy.MCPGateway
 	if settings != nil && settings.MCP != nil && settings.MCP.Enabled {
 		newGW = gateway.New(config.MCPConfigFromSettings(settings.MCP), a.mcpScanner, a.logger,
-			gateway.WithStore(a.mcpStore), gateway.WithAgentID(a.agentID))
+			gateway.WithStore(a.mcpStore), gateway.WithAgentID(a.agentID),
+			gateway.WithFindingRecorder(a.metrics))
 		swapGW = newGW
 	}
 	a.mcpMu.Lock()

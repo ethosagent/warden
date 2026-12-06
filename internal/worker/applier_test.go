@@ -133,6 +133,101 @@ func TestApplier_MCPEnableThenDisable(t *testing.T) {
 	}
 }
 
+// TestApplier_MCPUnknownChainPatternKeepsLiveGateway keeps its original name
+// but its behaviour changed in review: an unknown chain pattern no longer
+// rejects the whole MCP block (which would also drop the tool allow/deny
+// lists, mode and enabled). The block is applied, the gateway is swapped and
+// every built-in chain pattern runs. See TestApplier_MCPUnknownChainPatternAppliesBlock.
+func TestApplier_MCPUnknownChainPatternKeepsLiveGateway(t *testing.T) {
+	a, fake, _ := newTestApplier(t)
+	fake.settings = &config.SettingsWire{MCP: &config.MCPSettings{Enabled: true, Mode: "monitor"}}
+	a.Apply()
+	live := *a.liveMCPGW
+	if live == nil {
+		t.Fatal("mcp.enabled settings should build a live gateway")
+	}
+	fake.settings = &config.SettingsWire{MCP: &config.MCPSettings{
+		Enabled: true, Mode: "monitor",
+		Chain: &config.MCPChainSettings{Enabled: true, WindowSize: 50, Patterns: []string{"read_then_snd"}},
+	}}
+	a.Apply()
+	if *a.liveMCPGW == nil || *a.liveMCPGW == live {
+		t.Error("an unknown chain pattern must not block the swap")
+	}
+}
+
+// chainReadThenSend drives read_file then send_email and reports whether the
+// read_then_send finding fired.
+func chainReadThenSend(gw *gateway.Gateway) bool {
+	call := func(id, tool string) gateway.Verdict {
+		body := []byte(`{"jsonrpc":"2.0","id":` + id + `,"method":"tools/call","params":{"name":"` + tool + `","arguments":{}}}`)
+		return gw.OnRequest("s", "tools/call", "", nil, body, gateway.RequestMeta{})
+	}
+	call("1", "read_file")
+	for _, f := range call("2", "send_email").Findings {
+		if f.Kind == "mcp_chain_read_then_send" {
+			return true
+		}
+	}
+	return false
+}
+
+// TestApplier_MCPUnknownChainPatternAppliesBlock: the rest of the block (here
+// enabled + mode enforce + an allow list) is applied, and all patterns run.
+func TestApplier_MCPUnknownChainPatternAppliesBlock(t *testing.T) {
+	a, fake, _ := newTestApplier(t)
+	fake.settings = &config.SettingsWire{MCP: &config.MCPSettings{
+		Enabled: true, Mode: "enforce",
+		Chain: &config.MCPChainSettings{Enabled: true, WindowSize: 50, Patterns: []string{"read_then_snd"}},
+	}}
+	a.Apply()
+	gw := *a.liveMCPGW
+	if gw == nil {
+		t.Fatal("block with an unknown chain pattern must still be applied")
+	}
+	if !chainReadThenSend(gw) {
+		t.Error("unknown name must fall back to all patterns (read_then_send should fire)")
+	}
+}
+
+// TestApplier_MCPChainPatternsSubsetSwapsGateway: a push of
+// patterns: [permission_probing] swaps in a gateway where read_then_send does
+// not fire.
+func TestApplier_MCPChainPatternsSubsetSwapsGateway(t *testing.T) {
+	a, fake, _ := newTestApplier(t)
+	fake.settings = &config.SettingsWire{MCP: &config.MCPSettings{
+		Enabled: true, Mode: "monitor",
+		Chain: &config.MCPChainSettings{Enabled: true, WindowSize: 50},
+	}}
+	a.Apply()
+	if !chainReadThenSend(*a.liveMCPGW) {
+		t.Fatal("default gateway should run read_then_send")
+	}
+	fake.settings = &config.SettingsWire{MCP: &config.MCPSettings{
+		Enabled: true, Mode: "monitor",
+		Chain: &config.MCPChainSettings{Enabled: true, WindowSize: 50, Patterns: []string{"permission_probing"}},
+	}}
+	a.Apply()
+	if chainReadThenSend(*a.liveMCPGW) {
+		t.Error("read_then_send must not fire after the subset push")
+	}
+}
+
+// TestBootMCPUnknownChainPatternRunsAll covers the managed boot path
+// (worker.go builds gateway.New(MCPConfigFromSettings(distributed.MCP))): an
+// unknown name from a newer control plane must not crash the worker.
+func TestBootMCPUnknownChainPatternRunsAll(t *testing.T) {
+	cfg := config.MCPConfigFromSettings(&config.MCPSettings{
+		Enabled: true, Mode: "monitor",
+		Chain: &config.MCPChainSettings{Enabled: true, WindowSize: 50, Patterns: []string{"from_the_future"}},
+	})
+	gw := gateway.New(cfg, scan.NewScanner(), nil)
+	t.Cleanup(func() { _ = gw.Close() })
+	if !chainReadThenSend(gw) {
+		t.Error("boot with an unknown pattern must run all built-in patterns")
+	}
+}
+
 // TestApplier_DLPEnableThenDisable drives the DLP scanner swap in both directions
 // over the applier: a distributed dlp block with an active mode + rules rebuilds
 // and swaps in a live scanner (observed via the proxy's live DLPMode), a later

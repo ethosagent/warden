@@ -197,7 +197,9 @@ type MCPChainConfig struct {
 	// WindowSize bounds the per-session sliding window. Default 50; must be > 0.
 	WindowSize int
 	// Patterns selects which built-in chain patterns are active. Default = all
-	// three (read_then_send, permission_probing, rapid_repeat).
+	// three (read_then_send, permission_probing, rapid_repeat). An empty list
+	// also means all: omitempty on the control-plane wire form means "none"
+	// cannot round-trip, so use Enabled=false to turn chain analysis off.
 	Patterns []string
 }
 

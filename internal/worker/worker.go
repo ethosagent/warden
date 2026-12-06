@@ -645,7 +645,8 @@ func Run(ctx context.Context, out io.Writer, p Params) error {
 		mcpCfg = config.MCPConfigFromSettings(distributed.MCP)
 	}
 	if mcpCfg.Enabled {
-		mcpGW = gateway.New(mcpCfg, mcpScanner, logger, gateway.WithStore(mcpStore), gateway.WithAgentID(agentID))
+		mcpGW = gateway.New(mcpCfg, mcpScanner, logger, gateway.WithStore(mcpStore), gateway.WithAgentID(agentID),
+			gateway.WithFindingRecorder(metrics))
 		bootGW = mcpGW
 		logger.Info("MCP egress gateway enabled", "mode", mcpCfg.Mode)
 	}
@@ -1220,6 +1221,7 @@ func Run(ctx context.Context, out io.Writer, p Params) error {
 			mcpStore:         mcpStore,
 			agentID:          agentID,
 			logger:           logger,
+			metrics:          metrics,
 			logCtrl:          logCtrl,
 			identity:         idWiring,
 			signedStore:      signedStore,

@@ -203,6 +203,17 @@ func WithStore(s Store) Option {
 	return func(g *Gateway) { g.store = s }
 }
 
+// FindingRecorder counts a bounded finding kind. *observability.Metrics
+// satisfies it and is nil-safe.
+type FindingRecorder interface{ RecordScanFinding(kind string) }
+
+// WithFindingRecorder attaches a recorder for gateway-level findings, so an
+// unknown mcp.chain.patterns name that fell back to every pattern is counted
+// as mcp_config_chain_pattern_unknown.
+func WithFindingRecorder(r FindingRecorder) Option {
+	return func(g *Gateway) { g.findings = r }
+}
+
 // WithAgentID sets the agent id this gateway fronts. Per-tool AllowWhen
 // conditions whose agentId is set are matched against it; with no WithAgentID
 // the id is empty and any agent-scoped condition denies.
@@ -221,6 +232,13 @@ type Gateway struct {
 	policy   *mcp.ToolPolicy
 	profiler *mcp.SchemaProfiler
 	log      *slog.Logger
+
+	// chainPatterns is mcp.chain.patterns resolved once at New and shared by
+	// every session's analyzer. Read-only after construction.
+	chainPatterns []mcp.ChainPattern
+	// findings, when set, counts gateway-level findings that belong to no
+	// request (an unknown chain pattern name falling back to all patterns).
+	findings FindingRecorder
 
 	// constraints holds the per-tool argument constraints precompiled at New,
 	// keyed by tool name. Read-only after construction; no lock needed.
@@ -275,6 +293,17 @@ func New(cfg config.MCPConfig, scanner scan.Scanner, log *slog.Logger, opts ...O
 	if cfg.Scan.ProfileSchema {
 		profiler = mcp.NewSchemaProfiler(0)
 	}
+	chainFallback := false
+	chainPatterns, err := mcp.SelectChainPatterns(cfg.Chain.Patterns)
+	if err != nil {
+		// Local config load rejects unknown names, but a newer control plane
+		// may distribute one this build lacks. Never crash on wire settings:
+		// run every built-in pattern (chain analysis only records, so a
+		// superset never weakens detection) and say so loudly.
+		log.Error("mcp.chain.patterns names an unknown pattern; running all built-in patterns", "error", err)
+		chainFallback = true
+		chainPatterns = mcp.BuiltinChainPatterns()
+	}
 	g := &Gateway{
 		cfg:         cfg,
 		scanner:     scanner,
@@ -288,8 +317,12 @@ func New(cfg config.MCPConfig, scanner scan.Scanner, log *slog.Logger, opts ...O
 		inventory:   make(map[string]*InventoryItem),
 		now:         time.Now,
 	}
+	g.chainPatterns = chainPatterns
 	for _, opt := range opts {
 		opt(g)
+	}
+	if chainFallback && g.findings != nil {
+		g.findings.RecordScanFinding(mcp.FindingChainPatternUnknown)
 	}
 	if g.store != nil {
 		g.loadFromStore()
@@ -605,12 +638,17 @@ func (g *Gateway) sessionLocked(key string, now time.Time) *session {
 	g.pruneLocked(now)
 	s := &session{
 		schema:   mcp.NewSchemaStore(g.cfg.Schema.Pin),
-		chain:    mcp.NewCallChainAnalyzer(g.chainWindow()),
+		chain:    g.newChain(),
 		idToTool: make(map[string]string),
 		lastSeen: now,
 	}
 	g.sessions[key] = s
 	return s
+}
+
+// newChain builds a session's analyzer from the resolved pattern selection.
+func (g *Gateway) newChain() *mcp.CallChainAnalyzer {
+	return mcp.NewCallChainAnalyzerWithPatterns(g.chainWindow(), g.chainPatterns)
 }
 
 func (g *Gateway) chainWindow() int {

@@ -158,3 +158,58 @@ func TestChainDetectionsUseListedPatternNames(t *testing.T) {
 		}
 	}
 }
+
+func TestSelectChainPatterns_Subset(t *testing.T) {
+	ps, err := SelectChainPatterns([]string{PatternPermissionProbing, PatternPermissionProbing})
+	if err != nil {
+		t.Fatalf("SelectChainPatterns: %v", err)
+	}
+	if len(ps) != 1 || ps[0].Name != PatternPermissionProbing {
+		t.Fatalf("want only permission_probing (deduplicated), got %+v", ps)
+	}
+}
+
+func TestSelectChainPatterns_EmptyIsAll(t *testing.T) {
+	for _, in := range [][]string{nil, {}} {
+		ps, err := SelectChainPatterns(in)
+		if err != nil {
+			t.Fatalf("SelectChainPatterns(%v): %v", in, err)
+		}
+		if len(ps) != len(ChainPatternNames()) {
+			t.Fatalf("empty selection must run every built-in pattern, got %d", len(ps))
+		}
+	}
+}
+
+func TestSelectChainPatterns_UnknownFailsClosed(t *testing.T) {
+	ps, err := SelectChainPatterns([]string{PatternRapidRepeat, "read_then_snd"})
+	if err == nil || ps != nil {
+		t.Fatalf("unknown name must error with no patterns, got %v, %v", ps, err)
+	}
+}
+
+func TestCallChain_NarrowedListRunsOnlySelected(t *testing.T) {
+	ps, err := SelectChainPatterns([]string{PatternReadThenSend})
+	if err != nil {
+		t.Fatal(err)
+	}
+	analyzer := NewCallChainAnalyzerWithPatterns(20, ps)
+	now := time.Now()
+	var got []ChainDetection
+	// Would fire rapid_repeat (11 calls in 1s) and permission_probing (3
+	// distinct denied tools) on a full analyzer; only read_then_send is on.
+	for i := 0; i < 11; i++ {
+		got = append(got, analyzer.Record(CallRecord{ToolName: "web_search", Timestamp: now.Add(time.Duration(i) * 100 * time.Millisecond), Allowed: true})...)
+	}
+	for i, tool := range []string{"exec_cmd", "write_file", "delete_file"} {
+		got = append(got, analyzer.Record(CallRecord{ToolName: tool, Timestamp: now.Add(time.Second + time.Duration(i)*time.Millisecond), Allowed: false})...)
+	}
+	if len(got) != 0 {
+		t.Fatalf("excluded patterns must not fire, got %+v", got)
+	}
+	analyzer.Record(CallRecord{ToolName: "read_file", Timestamp: now.Add(2 * time.Second), Allowed: true})
+	dets := analyzer.Record(CallRecord{ToolName: "send_email", Timestamp: now.Add(3 * time.Second), Allowed: true})
+	if len(dets) != 1 || dets[0].Pattern != PatternReadThenSend {
+		t.Fatalf("selected pattern must still fire, got %+v", dets)
+	}
+}

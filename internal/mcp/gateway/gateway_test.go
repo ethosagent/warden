@@ -890,3 +890,63 @@ func TestOnRequest_SubjectDoesNotChangeVerdict(t *testing.T) {
 		}
 	}
 }
+
+func TestChainPatternsConfigNarrowsAnalyzer(t *testing.T) {
+	cfg := baseCfg(modeEnforce)
+	cfg.Chain.Patterns = []string{"permission_probing"}
+	gw := newGW(t, cfg)
+	gw.OnRequest("s1", "tools/call", "", nil, toolCall(`"1"`, "read_file", `{"path":"/x"}`), RequestMeta{})
+	v := gw.OnRequest("s1", "tools/call", "", nil, toolCall(`"2"`, "send_email", `{"to":"x@y.com"}`), RequestMeta{})
+	if _, ok := hasFinding(v.Findings, "mcp_chain_read_then_send"); ok {
+		t.Fatalf("read_then_send is not selected and must not fire: %v", v.Findings)
+	}
+	var last Verdict
+	for i, tool := range []string{"exec_a", "exec_b", "exec_c"} {
+		last = gw.OnRequest("s1", "tools/call", "", nil, toolCall(`"`+string(rune('a'+i))+`"`, tool, ""), RequestMeta{})
+	}
+	if _, ok := hasFinding(last.Findings, "mcp_chain_permission_probing"); !ok {
+		t.Fatalf("selected permission_probing must fire: %v", last.Findings)
+	}
+}
+
+func TestChainPatternsUnsetRunsAll(t *testing.T) {
+	gw := newGW(t, baseCfg(modeEnforce)) // Patterns nil: default is every pattern
+	gw.OnRequest("s1", "tools/call", "", nil, toolCall(`"1"`, "read_file", `{"path":"/x"}`), RequestMeta{})
+	v := gw.OnRequest("s1", "tools/call", "", nil, toolCall(`"2"`, "send_email", `{"to":"x@y.com"}`), RequestMeta{})
+	if _, ok := hasFinding(v.Findings, "mcp_chain_read_then_send"); !ok {
+		t.Fatalf("unset patterns must keep the default (all): %v", v.Findings)
+	}
+}
+
+// TestChainPatternsUnknownNamePanicsAtBuild keeps its original name, but the
+// behaviour changed in review: a name this build lacks (a newer control plane
+// may distribute one) must never crash New. It logs the name, counts
+// mcp_config_chain_pattern_unknown and runs ALL built-in patterns, which never
+// weakens detection because chain analysis only records.
+func TestChainPatternsUnknownNamePanicsAtBuild(t *testing.T) {
+	cfg := baseCfg(modeEnforce)
+	cfg.Chain.Patterns = []string{"permission_probing", "read_then_snd"}
+	rec := &countingRecorder{}
+	var logs strings.Builder
+	gw := New(cfg, scan.NewScanner(), slog.New(slog.NewTextHandler(&logs, nil)), WithFindingRecorder(rec))
+	if !strings.Contains(logs.String(), "read_then_snd") {
+		t.Fatalf("error log must name the unknown pattern: %q", logs.String())
+	}
+	if rec.kinds["mcp_config_chain_pattern_unknown"] != 1 {
+		t.Fatalf("want one mcp_config_chain_pattern_unknown count, got %v", rec.kinds)
+	}
+	gw.OnRequest("s1", "tools/call", "", nil, toolCall(`"1"`, "read_file", `{"path":"/x"}`), RequestMeta{})
+	v := gw.OnRequest("s1", "tools/call", "", nil, toolCall(`"2"`, "send_email", `{"to":"x@y.com"}`), RequestMeta{})
+	if _, ok := hasFinding(v.Findings, "mcp_chain_read_then_send"); !ok {
+		t.Fatalf("fallback must run every pattern: %v", v.Findings)
+	}
+}
+
+type countingRecorder struct{ kinds map[string]int }
+
+func (c *countingRecorder) RecordScanFinding(kind string) {
+	if c.kinds == nil {
+		c.kinds = map[string]int{}
+	}
+	c.kinds[kind]++
+}
