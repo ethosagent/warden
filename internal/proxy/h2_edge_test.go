@@ -13,8 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"golang.org/x/net/http2"
-
 	"github.com/ethosagent/warden/internal/analytics"
 	"github.com/ethosagent/warden/internal/auth"
 	"github.com/ethosagent/warden/internal/config"
@@ -169,7 +167,7 @@ func TestH2_ExtendedConnectRefused(t *testing.T) {
 	r.Host = parityHost
 	r.Header.Set(":protocol", "websocket")
 	w := httptest.NewRecorder()
-	p.serveGRPCStream(w, r, &http2.Transport{}, parityHost, 443, deferNone, connIdentity{}, nil) //nolint:staticcheck // SA1019: same transport type the production path uses
+	p.serveGRPCStream(w, r, newH2Upstream(p, parityHost, 443), parityHost, 443, deferNone, connIdentity{}, nil)
 
 	if w.Code != http.StatusNotImplemented {
 		t.Fatalf("status = %d, want 501", w.Code)

@@ -2,7 +2,6 @@ package proxy
 
 import (
 	"context"
-	"crypto/tls"
 	"io"
 	"net"
 	"net/http"
@@ -36,22 +35,14 @@ func (fw *flushWriter) Write(b []byte) (int, error) {
 // same controls as an HTTP/1.1 request, including the per-request judge when
 // deferJudge (a NoMatch destination).
 //
-// One *http2.Transport is built per client connection so all of that
-// connection's streams multiplex over a single upstream HTTP/2 connection.
+// One h2Upstream is built per client connection so all of that connection's
+// streams multiplex over a single upstream HTTP/2 connection (see h2upstream.go).
 func (p *Proxy) handleGRPC(clientConn net.Conn, domain string, port int, d deferred, ci connIdentity) {
-	// DialTLSContext ignores the addr the transport would derive from the request
-	// URL and always dials the CONNECT-gated destination through the SSRF-safe
-	// dialer. The tls.Config comes from upstreamTLSConfig so the assembly-only
-	// UpstreamRootCAs override applies here like on every other upstream TLS
-	// dial, plus ALPN h2 (required for the upstream to speak HTTP/2).
-	rt := &http2.Transport{
-		DialTLSContext: func(ctx context.Context, network, addr string, cfg *tls.Config) (net.Conn, error) {
-			upstreamCfg := p.upstreamTLSConfig(domain)
-			upstreamCfg.NextProtos = []string{"h2"}
-			return p.dialTLS(network, net.JoinHostPort(domain, strconv.Itoa(port)), upstreamCfg)
-		},
-	}
-	defer rt.CloseIdleConnections()
+	// The upstream h2 connection is owned here, not by an http2.Transport that
+	// dials inside RoundTrip: forwardH2 must reserve a stream (dialing through the
+	// SSRF-safe dialer) before it charges the per-user limit (#759).
+	rt := newH2Upstream(p, domain, port)
+	defer rt.close()
 
 	sess := p.sessions.newSession("http2", domain, port, true, clientConn)
 	sess.bindForRequests(ci)
@@ -93,7 +84,7 @@ func (p *Proxy) handleGRPC(clientConn net.Conn, domain string, port int, d defer
 // body. The scope's quiescence-tracker slot is entered/exited by the shared
 // pipeline (runRequestStages), so an h2 stream is tracked exactly like an h1
 // request: one unit from stream start until its terminal bookkeeping.
-func (p *Proxy) serveGRPCStream(w http.ResponseWriter, r *http.Request, rt *http2.Transport, domain string, port int, d deferred, ci connIdentity, sess *session) {
+func (p *Proxy) serveGRPCStream(w http.ResponseWriter, r *http.Request, rt *h2Upstream, domain string, port int, d deferred, ci connIdentity, sess *session) {
 	isGRPC := strings.HasPrefix(r.Header.Get("Content-Type"), "application/grpc")
 	proto := "http2"
 	path := PathH2
@@ -195,12 +186,6 @@ func (p *Proxy) forwardH2(s *requestScope) (endSession bool) {
 	if ref, ok := s.grpcGuard.Refusal(); ok {
 		return p.answerGRPCRefusal(s, ref)
 	}
-	// The per-user limit is charged here, before the round trip. The h2
-	// transport dials inside RoundTrip, so unlike HTTP/1.1 a stream whose dial
-	// the SSRF dialer refuses has already been charged.
-	if p.chargeUserLimitNow(s) {
-		return true
-	}
 	outReq, err := http.NewRequestWithContext(s.req.Context(), s.req.Method, outURL.String(), s.req.Body)
 	if err != nil {
 		return p.badGateway(s)
@@ -214,15 +199,27 @@ func (p *Proxy) forwardH2(s *requestScope) (endSession bool) {
 	}
 	outReq.Host = s.domain
 
-	resp, err := s.rt.RoundTrip(outReq)
+	// Reserve an upstream stream (dialing if needed), THEN charge the per-user
+	// limit, THEN send: a stream whose dial the SSRF dialer refuses is never
+	// charged (#759), and a charge that denies writes nothing upstream (no HEADERS
+	// frame, so no swapped secret) and gives the reservation back.
+	cc, err := s.rt.reserve(outURL.Host)
+	if err != nil {
+		// The dialer's error comes back unwrapped, so a dial the SSRF-safe dialer
+		// refused is audited here (#391); ordinary failures remain a plain 502
+		// with no event.
+		p.recordSSRFDeny(s, err)
+		return p.badGateway(s)
+	}
+	if p.chargeUserLimitNow(s) {
+		s.rt.release(cc)
+		return true
+	}
+	resp, err := cc.RoundTrip(outReq)
 	if err != nil {
 		if ref, ok := s.grpcGuard.Refusal(); ok {
 			return p.answerGRPCRefusal(s, ref)
 		}
-		// The transport surfaces the DialTLSContext error unwrapped, so a dial
-		// the SSRF-safe dialer refused is audited here (#391); ordinary
-		// failures remain a plain 502 with no event.
-		p.recordSSRFDeny(s, err)
 		return p.badGateway(s)
 	}
 	s.resp = resp
