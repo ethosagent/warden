@@ -421,17 +421,3 @@ func classifyDeny(base, draft []config.DenylistEntry) []Reason {
 	}
 	return reasons
 }
-
-func sortedReasons(rs []Reason) []Reason {
-	sort.Slice(rs, func(i, j int) bool {
-		a, b := rs[i], rs[j]
-		if a.Code != b.Code {
-			return a.Code < b.Code
-		}
-		if a.Path != b.Path {
-			return a.Path < b.Path
-		}
-		return a.Detail < b.Detail
-	})
-	return rs
-}
