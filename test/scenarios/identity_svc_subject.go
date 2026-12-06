@@ -62,13 +62,13 @@ func identitySvcSubjectChallenge(t *testing.T, h *harness.H) {
 	if n := len(up.Requests()); n != 0 {
 		t.Errorf("upstream saw %d requests after a refused svc: token, want 0", n)
 	}
+	h.Eventually("the refused svc: token is recorded as one identity_required deny", func() bool {
+		return len(identityRequiredEvents(h)) == 1
+	})
 	for _, e := range identityRequiredEvents(h) {
 		if e.IdentityReason != "reserved_subject" || e.UserSub != "" {
 			t.Errorf("deny event identity_reason %q user_sub %q, want reserved_subject and no user", e.IdentityReason, e.UserSub)
 		}
-	}
-	if n := len(identityRequiredEvents(h)); n != 1 {
-		t.Errorf("%d identity_required denies, want 1", n)
 	}
 	ok := connectChallenge(t, h, basicAuth("session", h.MintUserToken(fakes.Valid("alice", "alice@example.com", "eng"))))
 	if ok.status != http.StatusOK {
