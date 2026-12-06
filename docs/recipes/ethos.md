@@ -19,9 +19,20 @@ OUT_DIR=deploy/compose/certs ./scripts/gen-certs.sh
 docker compose -f deploy/compose/docker-compose.ethos.yml up
 ```
 
-> Warden is pulled from Docker Hub (`ethosagent/warden`) — no local build. Override
-> the version with `WARDEN_VERSION` (default `0.3.0`):
-> `WARDEN_VERSION=0.2.0 docker compose -f deploy/compose/docker-compose.ethos.yml up`
+> The stack needs a Warden image **newer than 0.3.0**. The default tag
+> (`WARDEN_VERSION`, default `0.3.0`) does not work: its `warden control-plane token
+> create` has no `--from-env`, and it rejects `configs/config.ethos-worker.yaml`. Build
+> the image from this checkout and point the stack at it, as the SSO recipe does
+> (`docs/docker-end-to-end.md`, "Ethos with sign-in in the chat"):
+>
+> ```sh
+> docker build -t ethosagent/warden:local .
+> WARDEN_VERSION=local docker compose -f deploy/compose/docker-compose.ethos.yml up
+> ```
+>
+> The worker runs `requireSignedBundles: false` against a control plane that serves
+> unsigned policy, so this is a demo setup, not for production. See
+> `docs/control-plane.md`, "Upgrading to required signed bundles".
 
 - **Ethos web UI:** http://localhost:3000
 - **Ethos API:** http://localhost:3001 (the authenticated JSON API the UI calls)

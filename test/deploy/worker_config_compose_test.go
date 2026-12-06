@@ -1,6 +1,7 @@
 package deploy
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,6 +12,10 @@ import (
 	"testing"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/ethosagent/warden/internal/config"
+	"github.com/ethosagent/warden/internal/keys"
+	"github.com/ethosagent/warden/internal/keys/adapters/signer"
 )
 
 // Static check that a worker config a compose stack mounts can actually be
@@ -351,5 +356,49 @@ func TestSIEMWorkerConfigIsExampleWorkerPlusJSONLog(t *testing.T) {
 	}
 	if !reflect.DeepEqual(siem, example) {
 		t.Errorf("siem/worker.yaml differs from configs/config.example-worker.yaml beyond audit.jsonLog:\nsiem:    %v\nexample: %v", siem, example)
+	}
+}
+
+var bundleKeysFileLine = regexp.MustCompile(`(?m)^(\s*bundleKeysFile:\s*)\S+`)
+
+// Every worker config under configs/ must parse with the real loader; strict
+// decoding rejects a key the loader does not know, which would otherwise show
+// only when the stack starts. A pinned bundle-keys file points at a real JWKS in
+// a temp dir, standing in for the file the stack mounts.
+func TestWorkerConfigsLoad(t *testing.T) {
+	root := repoRoot(t)
+	files, err := filepath.Glob(filepath.Join(root, "configs", "config.*worker*.yaml"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no worker configs found: %v", err)
+	}
+	sg, err := signer.GenerateLocal(keys.AlgEdDSA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jwk, err := keys.PublicJWK(sg.Public(), sg.Alg())
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, _ := json.Marshal(keys.JWKS{Keys: []keys.JWK{jwk}})
+	pin := filepath.Join(t.TempDir(), "bundle-keys.json")
+	if err := os.WriteFile(pin, doc, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("WARDEN_PROXY_ID", "test-worker")
+	for _, f := range files {
+		t.Run(filepath.Base(f), func(t *testing.T) {
+			raw, err := os.ReadFile(f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			local := filepath.Join(t.TempDir(), "worker.yaml")
+			body := bundleKeysFileLine.ReplaceAll(raw, []byte("${1}"+pin))
+			if err := os.WriteFile(local, body, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := config.NewLocalYAMLProvider(local); err != nil {
+				t.Errorf("does not load: %v", err)
+			}
+		})
 	}
 }

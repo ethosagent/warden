@@ -55,12 +55,15 @@ responseScan:
 # cert via the same proxy CA this worker already uses.
 controlPlane:
   endpoint: https://control-plane:7070/policy
-  # Differs from config.worker.yaml in two ways. This stack runs the published
-  # image against a control plane that serves unsigned policy and exports no bundle
-  # keys, so signed bundles are the explicit, temporary opt-out (docs/control-plane.md,
-  # "Upgrading to required signed bundles"). And the worker authenticates with its
-  # per-worker wwt_ token (WARDEN_WORKER_TOKEN, also under central) instead of a wet_
-  # enrollment token.
+  # Differs from config.worker.yaml in two ways. docker-compose.ethos.yml's control
+  # plane (configs/config.ethos.yaml, no --policy-store=versioned, no keys.enabled)
+  # serves legacy UNSIGNED policy and exports no bundle keys, so signed bundles are
+  # the explicit, temporary opt-out (docs/control-plane.md, "Upgrading to required
+  # signed bundles"): a demo setup, not for production. And the worker authenticates
+  # with its per-worker wwt_ token (WARDEN_WORKER_TOKEN, also under central) instead
+  # of a wet_ enrollment token.
+  # This file needs a Warden image NEWER than 0.3.0: the published 0.3.0 image
+  # rejects it (strict decoding: "field requireSignedBundles not found").
   requireSignedBundles: false
   tokenEnv: WARDEN_WORKER_TOKEN
   caCert: /etc/warden/certs/proxy-ca.crt

@@ -92,8 +92,8 @@ services:
       - WARDEN_WORKER_TOKEN=${WARDEN_WORKER_1_TOKEN:-wwt_devonlyworkeronetokennotarealsecretxxxxxxxxxxxxxxxxx}
       - WARDEN_ADMIN_TOKEN=${WARDEN_ADMIN_TOKEN:-dev-admin-token}
       - WARDEN_PROXY_ID=ethos-worker # labels this worker in the fleet view
-      # config.ethos-worker.yaml carries a demo secret mapping; this satisfies it. The
-      # real value stays on the worker and never reaches the control plane.
+      # config.ethos-worker.yaml declares no secrets, so nothing reads this; kept so a
+      # secret mapping added later resolves node-locally and never reaches the control plane.
       - EXAMPLE_SECRET=demo-local-secret-not-a-real-key
       # API key env for the llmProviders registry (Explore NL→SQL / judge) — resolves node-locally, never rides the wire.
       - OPENROUTER_API_KEY=${OPENROUTER_API_KEY:-}
