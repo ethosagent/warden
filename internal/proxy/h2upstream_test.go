@@ -863,6 +863,10 @@ func TestUserLimit_H2RefusedStreamWithLiveBodyIsNotRetried(t *testing.T) {
 					t.Fatalf("refused stream = %d, %v; want 502", r.status, r.err)
 				}
 				if r.status == http.StatusOK {
+					// The legitimate retry: the origin processed it exactly once.
+					if n := o.streams.Load(); n != 1 {
+						t.Errorf("retried stream: origin processed %d requests, want exactly 1", n)
+					}
 					return
 				}
 			case <-time.After(5 * time.Second):
