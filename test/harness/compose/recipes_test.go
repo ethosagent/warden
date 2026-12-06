@@ -208,8 +208,24 @@ var enrollVar = regexp.MustCompile(`^\$\{(WARDEN_WORKER_\d_ENROLL):-(wet_[a-z2-7
 // enrolls its workers instead of registering tokens, creates the worker CA in a
 // volume of its own, and runs strict-certs with no wwt_ or shared token anywhere.
 func TestControlPlaneRecipeUsesWorkerCerts(t *testing.T) {
-	const file = "docker-compose.control-plane.yml"
-	workers := []string{"worker-1", "worker-2"}
+	// The Ethos recipe (#809) follows the same pattern with one worker.
+	for _, tc := range []struct {
+		file    string
+		workers []string // service names; the proxy id is the service name unless proxyID is set
+		proxyID map[string]string
+		volume  func(w string) string // the worker's state volume mounted at /data
+	}{
+		{"docker-compose.control-plane.yml", []string{"worker-1", "worker-2"}, nil,
+			func(w string) string { return "worker" + strings.TrimPrefix(w, "worker-") + "-data:/data" }},
+		{"docker-compose.ethos.yml", []string{"worker"}, map[string]string{"worker": "ethos-worker"},
+			func(string) string { return "worker-data:/data" }},
+	} {
+		t.Run(tc.file, func(t *testing.T) { checkWorkerCertRecipe(t, tc.file, tc.workers, tc.proxyID, tc.volume) })
+	}
+}
+
+func checkWorkerCertRecipe(t *testing.T, file string, workers []string, proxyID map[string]string, volume func(string) string) {
+	t.Helper()
 	f, text := loadCompose(t, file)
 	for _, banned := range []string{"WARDEN_CP_TOKEN", "--token-env", "wwt_", "WARDEN_WORKER_TOKEN", "--require-worker-tokens"} {
 		if strings.Contains(text, banned) {
@@ -218,6 +234,7 @@ func TestControlPlaneRecipeUsesWorkerCerts(t *testing.T) {
 	}
 
 	seen := map[string]string{}
+	proxyOf := map[string]string{}
 	for _, w := range workers {
 		svc, ok := f.Services[w]
 		if !ok {
@@ -238,10 +255,15 @@ func TestControlPlaneRecipeUsesWorkerCerts(t *testing.T) {
 			t.Errorf("%s and %s share %s", prev, w, m[1])
 		}
 		seen[m[1]] = w
-		if got := env(t, svc.Environment)["WARDEN_PROXY_ID"]; got != w {
-			t.Errorf("%s WARDEN_PROXY_ID = %q", w, got)
+		wantID := w
+		if id := proxyID[w]; id != "" {
+			wantID = id
 		}
-		if !slices.Contains(svc.Volumes, "worker"+strings.TrimPrefix(w, "worker-")+"-data:/data") {
+		if got := env(t, svc.Environment)["WARDEN_PROXY_ID"]; got != wantID {
+			t.Errorf("%s WARDEN_PROXY_ID = %q, want %q", w, got, wantID)
+		}
+		proxyOf[w] = wantID
+		if !slices.Contains(svc.Volumes, volume(w)) {
 			t.Errorf("%s has no named state volume at /data: %v", w, svc.Volumes)
 		}
 	}
@@ -263,8 +285,10 @@ func TestControlPlaneRecipeUsesWorkerCerts(t *testing.T) {
 	for v, w := range seen {
 		if got := env(t, boot.Environment)[v]; got == "" {
 			t.Errorf("cp-bootstrap has no %s for %s", v, w)
+		} else if got != env(t, f.Services[w].Environment)["WARDEN_WORKER_ENROLL_TOKEN"] {
+			t.Errorf("cp-bootstrap and %s disagree on the enrollment token default (%q vs %q)", w, got, env(t, f.Services[w].Environment)["WARDEN_WORKER_ENROLL_TOKEN"])
 		}
-		if !strings.Contains(cmd, "--from-env "+v) || !strings.Contains(cmd, "--worker-id "+w) {
+		if !strings.Contains(cmd, "--from-env "+v) || !strings.Contains(cmd, "--worker-id "+proxyOf[w]) {
 			t.Errorf("cp-bootstrap does not enroll-token create %s from %s", w, v)
 		}
 	}
@@ -288,6 +312,12 @@ func TestControlPlaneRecipeUsesWorkerCerts(t *testing.T) {
 			}
 		}
 		return ""
+	}
+	if boot.NetworkMode != "none" {
+		t.Errorf("cp-bootstrap network_mode = %q, want none", boot.NetworkMode)
+	}
+	if vol := dataVolume(t, f.Services["control-plane"].Volumes); vol == "" || !strings.Contains(strings.Join(boot.Volumes, " "), vol+":/data") {
+		t.Errorf("cp-bootstrap does not mount the control plane's state volume %q at /data: %v", vol, boot.Volumes)
 	}
 	if caVol(boot.Volumes) == "" {
 		t.Errorf("cp-bootstrap does not mount the cp-ca volume at /ca: %v", boot.Volumes)

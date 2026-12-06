@@ -40,6 +40,9 @@ docker compose -f deploy/compose/docker-compose.ethos.yml up
 > (stack stopped overnight, token older than an hour), `down -v` and start again
 > (`docs/runbooks/worker-certs.md`). See `docs/control-plane.md`, "Signed policy
 > bundles" and "Worker CA".
+>
+> The worker now enrolls with `WARDEN_WORKER_1_ENROLL` (a `wet_` token). A
+> `WARDEN_WORKER_1_TOKEN` left over in your `.env` is ignored.
 
 - **Ethos web UI:** http://localhost:3000
 - **Ethos API:** http://localhost:3001 (the authenticated JSON API the UI calls)

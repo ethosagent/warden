@@ -31,7 +31,7 @@
 # the same recipe as docker-compose.control-plane.yml: the worker enrolls once with
 # its OWN one-time wet_ enrollment token, receives a short-lived mTLS client
 # certificate (24h, renewed at 50% of its life) and authenticates with it; the
-# control plane runs strict-certs (--require-worker-certs), so a wwt_ token, a shared
+# control plane runs strict-certs (--require-worker-certs), so a per-worker bearer token, a shared
 # token or an anonymous caller gets 401. The one-shot cp-bootstrap service creates the
 # worker CA into its own volume (cp-ca, never the state volume) and registers the
 # enrollment token before the control plane and the worker start.

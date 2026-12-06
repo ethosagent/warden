@@ -61,8 +61,11 @@ services:
       # header of that file); same container target as the recipe's mount.
       - ../../configs/config.ethos-sso-worker.yaml:/etc/warden/config.yaml:ro
 
+  # Reads the SSO control plane's config (workerCA) when it registers the enrollment token.
   cp-bootstrap:
     image: ${WARDEN_SSO_IMAGE:-warden:local}
+    volumes:
+      - ../../configs/config.ethos-sso.yaml:/etc/warden/config.yaml:ro
 
   # Exports the bundle keys of the SSO control plane's config (same keys block as the
   # Ethos recipe's, so the pinned keys are the ones this control plane signs with).
