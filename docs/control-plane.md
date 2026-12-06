@@ -364,6 +364,48 @@ A pinned worker reports its bundle state three ways.
   `worker bundle rejected` (proxy id, `applied_seq` — the bundle the worker
   still enforces, not the rejected one — and reason) once per change of reason.
 
+## Control plane metrics (`observability:`)
+
+The control plane reads the same `observability:` block as the worker (see
+`configs/config.example.yaml`): `enabled`, `serviceName`, `metrics.enabled`,
+`metrics.otlpEndpoint` and `resourceAttributes`. It is off by default. A control
+plane with no `observability:` block builds no emitter and opens no extra
+listener.
+
+The block comes from the served policy file: with `--state-dir`, the served copy
+that the dashboard settings writer owns, otherwise `--config` itself. The same
+block is distributed to the fleet's workers, so one switch turns on worker
+metrics and control plane metrics together. It is read at start, so a change
+needs a restart. To keep the fleet's metrics but not serve the control plane's,
+start it with `--metrics-listen=""`.
+
+Give the control plane its own identity when you push OTLP: set `OTEL_SERVICE_NAME`
+(or a `resourceAttributes` entry) on the control plane process. Otherwise its
+series carry the same `service.name` as workers that run the central aggregator,
+and the two cannot be told apart.
+
+When it is on, the control plane serves Prometheus `/metrics` on its own
+listener, `--metrics-listen` (default `127.0.0.1:9464`). It is never served on
+`--listen`, the address workers and browsers reach, and every other path on it
+answers 404. Like the worker's admin listener, `/metrics` carries no credential,
+so keep the listener on loopback or a private network; the control plane logs a
+WARN when the bound address is not loopback. An empty `--metrics-listen` serves
+nothing (an OTLP push, if `metrics.otlpEndpoint` is set, still runs). A bind
+failure is not fatal: the control plane logs an error and keeps serving without
+`/metrics`, so a port conflict cannot take it down. The meter provider is flushed
+and closed on shutdown.
+
+What the control plane records:
+
+- `warden_analytics_ingest_clamped_total{kind}`: list items the central ingest
+  dropped (`evidence`, `data_classes`, `swapped_refs`). A steady non-zero rate means a
+  worker sends events the bounds refuse.
+- `warden_cp_user_token_refresh_total{provider,outcome}` and
+  `warden_cp_user_token_writeback_failures_total`: the user-token refresh engine.
+  The engine has no HTTP route yet, so these stay at zero until it is wired.
+
+No label holds a user, agent, proxy id or value.
+
 ## Run it
 
 ```sh
@@ -2655,8 +2697,8 @@ A violation exits non-zero before the control plane listens, with an error that 
 4. **Confirm no legacy badge.** `GET /dashboard/api/workers` shows `authKind` per worker (`token`,
    `legacy` or `none`) and, for `legacy` workers, `legacyRequests`. While any worker still
    presents the shared token the control plane logs `legacy worker token in use` once per proxy id
-   per hour (never the token). The control plane has no metrics endpoint in P1, so the fleet view and
-   this warning are the signals. Move on only when every worker shows `authKind: token`.
+   per hour (never the token). The fleet view and
+   this warning are the signals (control plane metrics do not count worker auth kinds). Move on only when every worker shows `authKind: token`.
 5. **Restart with `--require-worker-tokens`** and without `--legacy-token-env`. The startup line now
    says `auth_mode=strict`. The shared token, an anonymous caller or any non-`wwt_` bearer gets
    `401` on `/policy`, `/control/heartbeat` and `/central/ingest`.

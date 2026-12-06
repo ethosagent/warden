@@ -36,6 +36,7 @@ func controlPlaneParams(cmd *cobra.Command) (controlplane.Params, error) {
 	auditKeyFile, _ := cmd.Flags().GetString("admin-audit-key-file")
 	auditNewSegment, _ := cmd.Flags().GetString("admin-audit-new-segment")
 	dev, _ := cmd.Flags().GetBool("dev")
+	metricsListen, _ := cmd.Flags().GetString("metrics-listen")
 	backup, err := backupConfig(cmd)
 	if err != nil {
 		return controlplane.Params{}, err
@@ -55,7 +56,7 @@ func controlPlaneParams(cmd *cobra.Command) (controlplane.Params, error) {
 		PolicyStore:        policyStore,
 		Bundles:            bundles, BundleMaxAge: bundleMaxAge, BundleSeqFloor: bundleSeqFloor,
 		AdminAuditKeyFile: auditKeyFile, AdminAuditNewSegment: auditNewSegment,
-		Dev: dev,
+		Dev: dev, MetricsListen: metricsListen,
 	}, nil
 }
 
@@ -107,6 +108,7 @@ func newControlPlaneCmd() *cobra.Command {
 	cmd.Flags().Bool("require-worker-certs", false, "strict worker auth: accept worker certificates issued by the worker CA only (needs workerCA.enabled, --state-dir and TLS; cannot be combined with --require-worker-tokens or --legacy-token-env)")
 	cmd.Flags().Bool("allow-insecure-worker-auth", false, "let --require-worker-tokens run without TLS (development only: tokens travel in clear text)")
 	cmd.Flags().String("admin-token-env", "", "env var holding the control plane's own admin bearer for dashboard writes and /central/secrets (unset = they fall back to --legacy-token-env)")
+	cmd.Flags().String("metrics-listen", "127.0.0.1:9464", "address of the control plane's own Prometheus /metrics listener, bound only when observability.enabled and observability.metrics.enabled are on (empty = not served; keep it on loopback or a private network: it is unauthenticated)")
 	cmd.Flags().String("ca-cert", "", "CA cert to mint the server TLS cert from (enables HTTPS)")
 	cmd.Flags().String("ca-key", "", "CA key to mint the server TLS cert from")
 	cmd.Flags().String("tls-host", "localhost,127.0.0.1", "comma-separated SANs for the minted server cert")

@@ -18,6 +18,8 @@ import (
 	"syscall"
 	"time"
 
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+
 	_ "github.com/ethosagent/warden/internal/integration/webhook" // register the webhook sink
 
 	"github.com/ethosagent/warden/internal/adminaudit"
@@ -188,8 +190,24 @@ type Params struct {
 	Findings FindingPublisher
 	// BackupReporter receives each backup run's outcome (nil = none).
 	BackupReporter BackupReporter
-	// Version is the warden version recorded in backup manifests.
+	// Version is the warden version recorded in backup manifests and the OTel
+	// resource.
 	Version string
+
+	// MetricsListen (--metrics-listen) is the address of the control plane's
+	// own Prometheus /metrics listener. It is bound only when observability is
+	// enabled with metrics on; with an empty value the endpoint is not served
+	// (the OTLP push, if configured, still runs). It is never the --listen
+	// address, which workers and browsers reach.
+	MetricsListen string
+	// MetricsListener, when set, replaces MetricsListen (tests pass a loopback
+	// listener on port 0). Run closes it when it is not used.
+	MetricsListener net.Listener
+	// MetricsReader, when set, is attached to the control plane's OTel meter
+	// provider as an extra reader so a test can collect its metrics in-process
+	// (an sdk/metric ManualReader). Assembly-only, like worker.Overrides: no
+	// flag or config key sets it.
+	MetricsReader sdkmetric.Reader
 }
 
 // activeTestHooks names the key-store seams set on p.
@@ -226,6 +244,9 @@ func Run(ctx context.Context, out io.Writer, p Params) error {
 	fail := func(err error) error {
 		if p.Listener != nil {
 			_ = p.Listener.Close()
+		}
+		if p.MetricsListener != nil {
+			_ = p.MetricsListener.Close()
 		}
 		return err
 	}
@@ -736,7 +757,36 @@ func Run(ctx context.Context, out io.Writer, p Params) error {
 		}
 	}
 
+	// OTel metrics (off by default), built the way the worker builds them. New
+	// returns a nil *Metrics and handler when observability is off; the
+	// interface fields below then stay a true nil.
+	metrics, metricsHandler, shutdownObs, err := observability.New(observability.Config{
+		Enabled:            pol.Observability.Enabled,
+		ServiceName:        pol.Observability.ServiceName,
+		ServiceVersion:     p.Version,
+		MetricsEnabled:     pol.Observability.MetricsEnabled,
+		OTLPEndpoint:       pol.Observability.OTLPEndpoint,
+		ResourceAttributes: pol.Observability.ResourceAttributes,
+		Reader:             p.MetricsReader,
+	})
+	if err != nil {
+		return fail(err)
+	}
+	defer func() {
+		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = shutdownObs(sctx)
+	}()
+	var userTokenMetrics oauthbroker.EngineMetrics
+	var ingestMetrics interface{ RecordIngestClamped(kind string, n int) }
+	if metrics != nil {
+		userTokenMetrics, ingestMetrics = metrics, metrics
+	}
+
 	srv := New(Config{
+		UserTokenMetrics: userTokenMetrics,
+		IngestMetrics:    ingestMetrics,
+
 		AgentStore:  agentStore,
 		State:       state,
 		PolicyStore: policyStore,
@@ -1101,6 +1151,14 @@ func Run(ctx context.Context, out io.Writer, p Params) error {
 		}()
 	}
 
+	// Prometheus /metrics: its own listener, never the --listen address that
+	// workers and browsers reach. Loopback by default (--metrics-listen).
+	if metricsHandler != nil {
+		defer serveMetrics(p, metricsHandler, logger)()
+	} else if p.MetricsListener != nil {
+		_ = p.MetricsListener.Close()
+	}
+
 	errCh := make(chan error, 1)
 	go func() {
 		scheme := "http"
@@ -1143,6 +1201,38 @@ func Run(ctx context.Context, out io.Writer, p Params) error {
 			return nil
 		}
 		return err
+	}
+}
+
+// serveMetrics serves h at /metrics on the metrics listener (the injected
+// MetricsListener, else MetricsListen) and returns the stop func. It never
+// fails the control plane: with no address it warns and serves nothing (an OTLP
+// push keeps working), and a bind failure logs an error and carries on, so a
+// port conflict on the metrics port cannot take the control plane down.
+func serveMetrics(p Params, h http.Handler, logger *slog.Logger) func() {
+	ln := p.MetricsListener
+	if ln == nil {
+		if p.MetricsListen == "" {
+			logger.Warn("control-plane: observability metrics are on but --metrics-listen is empty; /metrics is not served")
+			return func() {}
+		}
+		var err error
+		if ln, err = net.Listen("tcp", p.MetricsListen); err != nil {
+			logger.Error("control-plane: metrics listener failed; /metrics is not served", "addr", p.MetricsListen, "error", err)
+			return func() {}
+		}
+	}
+	if ta, ok := ln.Addr().(*net.TCPAddr); ok && !ta.IP.IsLoopback() {
+		logger.Warn("control-plane: /metrics carries no credential and is bound to a non-loopback address; restrict it to a private network",
+			"addr", ln.Addr().String())
+	}
+	ms := &http.Server{Handler: newMetricsMux(h), ReadHeaderTimeout: 10 * time.Second}
+	go func() { _ = ms.Serve(ln) }()
+	logger.Info("metrics endpoint enabled", "path", "/metrics", "addr", ln.Addr().String())
+	return func() {
+		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = ms.Shutdown(sctx)
 	}
 }
 
