@@ -184,10 +184,8 @@ often one allow entry admits requests. It is a fixed window, counted per worker.
   two rated entries both admit gets the sum of their limits: `{1/minute}` next
   to `{3/minute}` admits 4 per minute, whichever comes first in the list. Order
   decides only which entry's budget a request spends first.
-- **Policy changes.** A policy change (any `Replace`, including a block-list
-  edit) starts fresh windows for every entry, as before. Bucket keys are the
-  entry's index in the list plus its destination, which is stable because the
-  buckets are rebuilt with each policy.
+- **Policy changes.** Any policy update applied by a worker starts fresh
+  windows for every entry, as before, so budgets never carry over a reorder.
 
 **Behaviour change (#648).** Before this change, all unscoped rate-limited
 entries for one host and port shared a single bucket. The entry that opened it
@@ -202,12 +200,21 @@ with a single rate-limited entry per host, and every scoped entry, behave as
 before. Policies with two or more rate-limited entries on one host can admit
 more or fewer requests than they did: review them when you upgrade. Rate
 limiting runs on the worker, so each worker changes behaviour when it is
-upgraded; the control plane and the policy format are unchanged.
+upgraded; the policy format is unchanged.
+
+**Version skew.** The control plane, which runs the approvals classifier, is
+upgraded before the workers, and a worker older than this change still shares
+buckets. For this release the classifier therefore stays fail-closed for two
+edits that current workers treat as no-ops or narrowing: reordering rate-limited
+unscoped entries on one host and port, and an unscoped rated entry gaining a
+scope. Both are still reported as `allow.rate_relaxed`. They can be relaxed
+once workers older than this change are unsupported.
 
 The approvals classifier follows the same model: a change that relaxes one
 entry's own limit or window is `allow.rate_relaxed`, and a rate-limited entry
 added next to existing ones (or one split off an existing entry) adds a bucket
-and is classified as widening. Reordering entries is not widening.
+and is classified as widening. Reordering entries is not widening for
+current workers (but see the version skew note above).
 
 ## Rolling out
 

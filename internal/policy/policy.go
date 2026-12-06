@@ -663,10 +663,11 @@ func rateBucketKey(pattern string, port int) string {
 }
 
 // rateLimitPattern returns the pattern that names an allowlist entry's
-// rate-limit bucket: non-regex patterns are normalised so "api.example.com" and
-// "api.example.com." share ONE bucket (#397), while a "~regex" pattern is used
-// raw — normalising it would merge two regexes that differ only by a trailing
-// '.' metacharacter onto one bucket.
+// rate-limit bucket: non-regex patterns are normalised so the name does not
+// depend on case or trailing dots (#397), while a "~regex" pattern is used raw
+// — normalising it would give two regexes that differ only by a trailing '.'
+// metacharacter the same name. It only names the bucket: every entry has its
+// own bucket (#648).
 func rateLimitPattern(pattern string) string {
 	if strings.HasPrefix(pattern, "~") {
 		return pattern

@@ -57,10 +57,12 @@ type Classification struct {
 
 // Classify decides whether going from base to draft widens access or changes
 // where credentials go. It is pure and deterministic: no I/O. The order of
-// entries in either doc does not change the result: every rate-limited entry
-// owns its own bucket (#648), so the most any class of request can be admitted
-// is the sum of the limits of the entries that admit it, whatever their order.
-// There is no regex or wildcard containment
+// entries in either doc does not change the result, except that two edits stay
+// widening for old workers (#648 version skew, see sharedBucketReasons): a
+// reorder of rate-limited unscoped entries on one host and port, and an
+// unscoped rated entry gaining a scope. Current workers give every rated entry
+// its own bucket, so there the sum of the limits of the entries that admit a
+// class of request bounds it whatever the order. There is no regex or wildcard containment
 // analysis: an allow key that is new is widening however narrow it looks.
 // Anything it does not recognise counts as widening.
 func Classify(base, draft Doc) Classification {
@@ -218,7 +220,7 @@ func classifyAllow(base, draft []config.AllowlistEntry) []Reason {
 			removed[k] = append(removed[k], sigEntry{sig, g.e})
 		}
 	}
-	var reasons []Reason
+	reasons := sharedBucketReasons(base, draft)
 	inDraft := make(map[string]bool, len(draft))
 	for _, e := range draft {
 		inDraft[e.Domain+"|"+strconv.Itoa(e.Port)] = true
@@ -305,6 +307,13 @@ func constrained(e config.AllowlistEntry) bool {
 // the removed entry r on the same domain and port; none means a is no wider.
 func widenedBy(a, r config.AllowlistEntry) []string {
 	var codes []string
+	// Version skew (#648): on a worker older than the per-entry buckets, a
+	// rate-limited entry that gains a scope gets a bucket of its own, so a new
+	// scope can multiply the effective rate. Current workers do not, but keep
+	// this until workers older than #648 are unsupported (fail closed).
+	if a.RateLimit != "" && r.RateLimit != "" && scoped(a) && !scoped(r) {
+		codes = append(codes, CodeAllowRateRelaxed)
+	}
 	if !scopeNoWider(a, r) {
 		codes = append(codes, CodeAllowScopeWide)
 	}
@@ -420,4 +429,115 @@ func classifyDeny(base, draft []config.DenylistEntry) []Reason {
 		}
 	}
 	return reasons
+}
+
+// sharedBucketReasons is a VERSION-SKEW guard for #648, not current evaluator
+// semantics. The control plane (which runs this classifier) is upgraded before
+// the workers, and a worker older than #648 still shares one bucket among
+// unscoped rated entries with the same normalised domain and effective port.
+// Current workers give every rated entry its own bucket, but until workers
+// older than that change are unsupported the classifier must not be looser
+// than the old evaluator, so it keeps the old rule (fail closed). It may be
+// removed, with the scope-gain rule in widenedBy, once those workers are gone.
+// On an old worker, unscoped entries with
+// the same normalised domain and effective port (port 0 draws on both 443 and
+// 80; "D.com" and "d.com" are one) share ONE bucket: whichever entry opens it
+// sets the window, and a request that fails one entry and falls through to
+// the next is charged again. So when such a bucket holds two or more
+// rate-limited entries on either side, any change to the bucket's set of
+// entries can change every member's effective rate, and entries cannot be
+// judged one at a time: report allow.rate_relaxed. This errs on the side of a
+// second person.
+func sharedBucketReasons(base, draft []config.AllowlistEntry) []Reason {
+	group := func(es []config.AllowlistEntry) map[string][]string {
+		m := map[string][]string{}
+		for _, e := range es {
+			if e.RateLimit == "" || scoped(e) {
+				continue
+			}
+			for _, k := range policy.RateBucketKeys(e.Domain, e.Port) {
+				m[k] = append(m[k], allowSig(e))
+			}
+		}
+		for k := range m {
+			slices.Sort(m[k])
+		}
+		return m
+	}
+	bg, dg := group(base), group(draft)
+	var reasons []Reason
+	emit := func(k string) {
+		i := strings.LastIndex(k, ":")
+		port, _ := strconv.Atoi(k[i+1:])
+		reasons = append(reasons, Reason{CodeAllowRateRelaxed, destPath("allowlist", k[:i], port), destDetail(k[:i], port)})
+	}
+	for k := range union(bg, dg) {
+		b, d := bg[k], dg[k]
+		if (len(b) < 2 && len(d) < 2) || slices.Equal(b, d) {
+			continue
+		}
+		emit(k)
+	}
+	// The evaluator walks entries in order: a request that fails one entry
+	// falls through (and is charged) to the next, and the entry that opens a
+	// shared bucket sets its window. So for a host and port with a shared
+	// bucket the ordered sequence of every entry that could match it must be
+	// unchanged. Not modelled: any difference, including a reorder, is
+	// reported (old workers only).
+	for k := range union(bg, dg) {
+		if len(bg[k]) < 2 && len(dg[k]) < 2 {
+			continue
+		}
+		if !slices.Equal(candidateSeq(base, k), candidateSeq(draft, k)) {
+			emit(k)
+		}
+	}
+	return slices.Compact(sortedReasons(reasons))
+}
+
+// candidateSeq returns, in doc order, the signature of every allow entry that
+// could match the bucket key k: same literal key, or a regex or wildcard entry
+// on that port (treated as possibly matching), or anything when k itself is a
+// regex or wildcard pattern.
+func candidateSeq(es []config.AllowlistEntry, k string) []string {
+	i := strings.LastIndex(k, ":")
+	host := k[:i]
+	port, _ := strconv.Atoi(k[i+1:])
+	patternKey := strings.HasPrefix(host, "~") || strings.HasPrefix(host, "*.")
+	var out []string
+	for _, e := range es {
+		if e.Port != 0 && e.Port != port {
+			continue
+		}
+		pattern := strings.HasPrefix(e.Domain, "~") || strings.HasPrefix(e.Domain, "*.")
+		if patternKey || pattern || slices.Contains(policy.RateBucketKeys(e.Domain, e.Port), k) {
+			out = append(out, allowSig(e))
+		}
+	}
+	return out
+}
+
+func sortedReasons(rs []Reason) []Reason {
+	sort.Slice(rs, func(i, j int) bool {
+		a, b := rs[i], rs[j]
+		if a.Code != b.Code {
+			return a.Code < b.Code
+		}
+		if a.Path != b.Path {
+			return a.Path < b.Path
+		}
+		return a.Detail < b.Detail
+	})
+	return rs
+}
+
+func union(a, b map[string][]string) map[string]struct{} {
+	out := make(map[string]struct{}, len(a)+len(b))
+	for k := range a {
+		out[k] = struct{}{}
+	}
+	for k := range b {
+		out[k] = struct{}{}
+	}
+	return out
 }
