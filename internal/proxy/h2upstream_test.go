@@ -60,7 +60,7 @@ func startH2Origin(t *testing.T) *h2Origin {
 			o.conns.Add(1)
 			o.open.Add(1)
 			srv := &http.Server{Handler: handler, ReadHeaderTimeout: time.Minute}
-			h2s := &http2.Server{} //nolint:staticcheck // SA1019: the supported way to own an h2 conn with a custom dialer (#759)
+			h2s := &http2.Server{}                      //nolint:staticcheck // SA1019: the supported way to own an h2 conn with a custom dialer (#759)
 			if http2.ConfigureServer(srv, h2s) != nil { //nolint:staticcheck // SA1019: the supported way to own an h2 conn with a custom dialer (#759)
 				_ = c.Close()
 				continue
