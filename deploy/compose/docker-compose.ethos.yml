@@ -228,15 +228,12 @@ services:
       - REQUESTS_CA_BUNDLE=/etc/warden/certs/proxy-ca.crt
       - CURL_CA_BUNDLE=/etc/warden/certs/proxy-ca.crt
     volumes:
-      # Ethos state persists in ~/.ethos on the host (inspectable, survives `down`).
-      # Create it yourself first (`mkdir -p ~/.ethos`, as a host user with uid 1000, the
-      # container's ethos user): if Docker creates it, it is root-owned and ethos cannot
-      # write it. create_host_path: false makes compose fail clearly instead.
-      - type: bind
-        source: ${HOME}/.ethos
-        target: /home/ethos/.ethos
-        bind:
-          create_host_path: false
+      # Ethos state lives in a named volume, not the host's ~/.ethos: a host bind is
+      # created root-owned by Docker when missing (the uid 1000 ethos user then cannot
+      # write it) and would hand the host's real Ethos config, which can hold provider
+      # keys, to the agent container. The image owns the directory as uid 1000, so the
+      # fresh volume is writable for any host uid. `down` keeps it; `down -v` wipes it.
+      - ethos-state:/home/ethos/.ethos
       - ./certs/proxy-ca.crt:/etc/warden/certs/proxy-ca.crt:ro
 
   # UI forwarder: an `internal: true` network blocks host port-publishing, so the
@@ -267,6 +264,7 @@ networks:
     driver: bridge
 
 volumes:
+  ethos-state:   # the Ethos agent's own state (~/.ethos inside the container), never the host's
   worker-data:   # the worker's local analytics db (a forwarding buffer in managed mode)
   cp-data:       # the control plane's writable state: fleet analytics db + editable served config
   cp-ca:         # the worker CA (intermediate chain + dev key), written by cp-bootstrap, read-only to the control plane

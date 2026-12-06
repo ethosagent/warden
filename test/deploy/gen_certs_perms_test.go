@@ -227,13 +227,13 @@ func TestGenCertsImagePinMatchesDockerfile(t *testing.T) {
 	}
 }
 
-func TestEthosStateMountDoesNotAutoCreate(t *testing.T) {
+func TestEthosStateIsANamedVolume(t *testing.T) {
 	b, err := os.ReadFile(filepath.Join(repoRoot(t), "deploy", "compose", "docker-compose.ethos.yml"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	s := string(b)
-	if strings.Contains(s, "- ${HOME}/.ethos:") || !strings.Contains(s, "create_host_path: false") {
-		t.Error("the ~/.ethos bind must be long-form with create_host_path: false (a root-created dir breaks the ethos user)")
+	if strings.Contains(s, "${HOME}") || !strings.Contains(s, "- ethos-state:/home/ethos/.ethos") {
+		t.Error("the ethos service must keep its state in the ethos-state named volume, not a host bind (a root-created ~/.ethos breaks the uid 1000 user and leaks host config)")
 	}
 }

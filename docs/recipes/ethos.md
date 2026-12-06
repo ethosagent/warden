@@ -17,19 +17,12 @@ On Linux the script also lets the image's `warden` user (uid 100, gid 101) read 
 
 ## 2. Bring it up
 
-Ethos keeps its state in `~/.ethos` on the host (inspectable, survives `down`), so
-create the directory yourself first:
-
-```sh
-mkdir -p ~/.ethos
-```
-
-The container runs Ethos as uid 1000, so the directory must be writable by it: that
-is your own account when your host uid is 1000. With another uid, run
-`chown 1000:1000 ~/.ethos` (needs sudo) or point the bind at a directory you own with
-mode 0777 for a throwaway run. If the directory is missing, compose now stops with a
-clear "bind source path does not exist" error rather than letting Docker create it
-root-owned (which makes Ethos exit with "state dir ... not writable").
+Ethos keeps its own state in the named volume `ethos-state` (the container's
+`~/.ethos`), not in your host `~/.ethos`: Docker would create a missing host directory
+root-owned, which the container's uid-1000 `ethos` user cannot write, and mounting your
+real Ethos config would hand its provider keys to the agent container. `down` keeps the
+volume and `down -v` wipes it. To look inside:
+`docker compose -f deploy/compose/docker-compose.ethos.yml cp ethos:/home/ethos/.ethos ./ethos-state`.
 
 ```sh
 docker compose -f deploy/compose/docker-compose.ethos.yml up
