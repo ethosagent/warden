@@ -367,7 +367,7 @@ func (e *Evaluator) load(p config.Policy) {
 	// Carry rate-limit counters (#820). Checks hold swapMu.RLock (or run before
 	// the evaluator is shared); e.mu orders the counter map itself.
 	e.mu.Lock()
-	e.counters = carryCounters(e.counters, allowlist, bucketIDs, rateLimits)
+	e.counters = carryCounters(e.counters, allowlist, bucketIDs, rateLimits, e.now())
 	e.bucketIDs = bucketIDs
 	e.mu.Unlock()
 }
@@ -887,16 +887,18 @@ func (m *HostMatcher) Matches(host string) bool {
 //
 // An entry whose bucket id (fingerprint plus occurrence ordinal) also existed
 // before keeps its state as is. Any other rated entry (its rate, methods,
-// paths, scope or time window changed) takes a COPY of the most-spent old
-// bucket on the same destination key, so a single-approver edit of an entry
-// (tightening, narrowing, a spelling change that means the same) never refills
-// its budget. The carried count is then judged against the NEW limit, and the
-// window ends windowStart plus the NEW window length. An entry with no old
-// bucket on its destination starts fresh: a new destination is a widening that
-// needs a second approver. A new rated entry on a host that already had a
-// spent bucket may therefore start spent, for at most one window (fail
-// closed). Buckets of removed entries are dropped.
-func carryCounters(old map[string]*rateState, allowlist []config.AllowlistEntry, ids map[int]string, limits map[int]RateLimit) map[string]*rateState {
+// paths, scope or time window changed) takes ONE merged COPY of the old
+// buckets on the same destination key whose window is still running (count =
+// the highest, windowStart = the latest), so a single-approver edit of an entry
+// (tightening, narrowing, a respelling) never refills its budget. Expired
+// buckets are ignored: they carry nothing, and a stale start would end the new
+// window in the past. The carried count is judged against the NEW limit, and
+// the window ends at the merged start plus the NEW window length. An entry
+// with no live old bucket on its destination starts fresh (a new destination
+// is a widening that needs a second approver). A new rated entry on a host
+// that already had a spent bucket may therefore start spent, for at most one
+// window (fail closed). Buckets of removed entries are dropped.
+func carryCounters(old map[string]*rateState, allowlist []config.AllowlistEntry, ids map[int]string, limits map[int]RateLimit, now time.Time) map[string]*rateState {
 	kept := make(map[string]*rateState, len(old))
 	if len(old) == 0 {
 		return kept
@@ -922,21 +924,30 @@ func carryCounters(old map[string]*rateState, allowlist []config.AllowlistEntry,
 		}
 		en := allowlist[i]
 		for _, dest := range RateBucketKeys(en.Domain, en.Port) {
-			var best *rateState
+			// Merge the buckets on this destination whose window is still
+			// running, conservatively: the highest count and the latest start.
+			// An expired bucket carries nothing (it would refill anyway, and
+			// its stale start would end the new window in the past).
+			var c *rateState
 			for k, st := range old {
-				if _, d, ok := strings.Cut(k, "|"); !ok || d != dest {
+				if _, d, ok := strings.Cut(k, "|"); !ok || d != dest || now.After(st.windowEnd) {
 					continue
 				}
-				if best == nil || st.count > best.count || (st.count == best.count && st.windowEnd.After(best.windowEnd)) {
-					best = st
+				if c == nil {
+					cp := *st
+					c = &cp
+					continue
+				}
+				c.count = max(c.count, st.count)
+				if st.windowStart.After(c.windowStart) {
+					c.windowStart = st.windowStart
 				}
 			}
-			if best == nil {
+			if c == nil {
 				continue
 			}
-			c := *best
 			c.windowEnd = c.windowStart.Add(limits[i].Window)
-			kept[id+"|"+dest] = &c
+			kept[id+"|"+dest] = c
 		}
 	}
 	return kept

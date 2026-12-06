@@ -19,6 +19,9 @@ import (
 const (
 	carryRatedHost = "carry-rated.example.com"
 	carryOtherHost = "carry-other.example.com"
+	// carryProbeHost is allowed until the second publish denies it: the
+	// observable marker that the worker applied that publish.
+	carryProbeHost = "carry-probe.example.com"
 )
 
 func rateCountersSurvivePublishOpts() []harness.Option {
@@ -26,7 +29,7 @@ func rateCountersSurvivePublishOpts() []harness.Option {
 		harness.WithVersionedPolicyStore(),
 		harness.WithControlPlaneAdminToken(),
 		harness.WithAdminAudit(),
-		harness.Allow(carryOtherHost),
+		harness.Allow(carryOtherHost, carryProbeHost),
 		harness.WithRatedAllow(carryRatedHost, "2/hour"),
 	}
 }
@@ -34,6 +37,7 @@ func rateCountersSurvivePublishOpts() []harness.Option {
 func rateCountersSurvivePublish(t *testing.T, h *harness.H) {
 	h.Upstream(carryRatedHost)
 	h.Upstream(carryOtherHost)
+	h.Upstream(carryProbeHost)
 	get := func() int {
 		t.Helper()
 		resp, err := h.Agent().Get("https://" + carryRatedHost + "/x")
@@ -117,10 +121,24 @@ func rateCountersSurvivePublish(t *testing.T, h *harness.H) {
 			tight[i]["rateLimit"] = "1/hour"
 		}
 	}
-	if c := approvals.Classify(approvals.Doc{Allowlist: toEntries(kept)}, approvals.Doc{Allowlist: toEntries(tight)}); c.Widening {
+	denyAfter := append(append([]map[string]any{}, cur.Denylist...), map[string]any{"domain": carryProbeHost})
+	toDeny := func(m []map[string]any) []config.DenylistEntry {
+		var out []config.DenylistEntry
+		raw, err := json.Marshal(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(raw, &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	base := approvals.Doc{Allowlist: toEntries(kept), Denylist: toDeny(cur.Denylist)}
+	draft := approvals.Doc{Allowlist: toEntries(tight), Denylist: toDeny(denyAfter)}
+	if c := approvals.Classify(base, draft); c.Widening {
 		t.Fatalf("tightening the rate classified as widening: %+v", c.Reasons)
 	}
-	body, err = json.Marshal(map[string]any{"allowlist": tight, "denylist": cur.Denylist})
+	body, err = json.Marshal(map[string]any{"allowlist": tight, "denylist": denyAfter})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,11 +148,13 @@ func rateCountersSurvivePublish(t *testing.T, h *harness.H) {
 	if err != nil || r.Status != http.StatusOK {
 		t.Fatalf("second publish = %d %s, %v; want 200", r.Status, r.Body, err)
 	}
-	// Let the worker pick the new version up, then probe repeatedly: the
-	// budget must never reopen at any point.
-	for i := 0; i < 5; i++ {
-		if got := get(); got == http.StatusOK {
-			t.Fatal("budget refilled by tightening the rated entry's own rate")
-		}
+	// The deny entry for the probe host shows the worker applied this publish;
+	// only then is the rated host probed.
+	h.Eventually("worker to enforce the second publish", func() bool {
+		status, _ := h.ConnectReplyAt(0, carryProbeHost+":443", "")
+		return status == http.StatusForbidden
+	})
+	if got := get(); got == http.StatusOK {
+		t.Fatal("budget refilled by tightening the rated entry's own rate")
 	}
 }

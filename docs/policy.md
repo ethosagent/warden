@@ -193,14 +193,16 @@ often one allow entry admits requests. It is a fixed window, counted per worker.
   - an entry whose identity is unchanged keeps its count and window, wherever
     it moves in the list and whatever else is edited;
   - an entry that was edited (its rate, methods, paths, scope or time window)
-    takes a copy of the most-spent bucket on the same destination (host
-    pattern and effective port). Tightening, narrowing or scoping an entry
-    therefore never refills it. The carried count is judged against the new
-    limit (3 used, then a change to `2/hour`, denies), and the window ends at
-    its original start plus the new window length, so a longer window extends
-    it and a shorter one shortens it. A widening edit (`1/hour` to `3/hour`)
-    keeps the count and gains only the headroom;
-  - an entry on a destination that had no rated bucket starts fresh (a new
+    inherits from the buckets on the same destination (host pattern and
+    effective port) whose window is still running: the highest count and the
+    latest window start among them. Buckets whose window already ended are
+    not inherited. Tightening, narrowing or scoping an entry therefore never
+    refills it. The carried count is judged against the new limit (3 used,
+    then a change to `2/hour`, denies), and the window ends at the latest
+    start plus the new window length, so a longer window extends it. A
+    widening edit (`1/hour` to `3/hour`) keeps the count and gains only the
+    headroom;
+  - an entry on a destination with no running bucket starts fresh (a new
     destination is a widening change, which needs a second approver);
   - buckets of removed entries are dropped.
 

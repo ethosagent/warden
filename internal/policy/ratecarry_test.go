@@ -90,16 +90,21 @@ func TestRateCarry_EditsOfTheEntryNeverRefill(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			c := &rateClock{time.Date(2024, 1, 1, 10, 0, 0, 0, time.UTC)}
 			e := newCarryEval(c, tc.from)
-			spend(t, e, "d.com", 3)
+			// Probe as a member of group eng, so a scoped entry admits the
+			// request and only the carried count can deny it.
+			eng := func() Decision { return e.EvaluateFor(ctx("d.com", "GET", subj("eng"))).Decision }
+			for i := 0; i < 3; i++ {
+				if eng() != Allow {
+					t.Fatalf("request %d denied before the edit", i+1)
+				}
+			}
 			e.Replace(config.Policy{Allowlist: []config.AllowlistEntry{tc.to}})
-			// A scoped entry admits nobody anonymous: Deny either way; the
-			// others must be Deny because the carried count is 3.
-			if carryReq(e, "d.com", "GET") == Allow {
+			if eng() == Allow {
 				t.Fatal("budget refilled by an edit of the entry itself")
 			}
 			// Repeating the edit must not refill either.
 			e.Replace(config.Policy{Allowlist: []config.AllowlistEntry{tc.to, carryEntry("x.com", nil, "")}})
-			if carryReq(e, "d.com", "GET") == Allow {
+			if eng() == Allow {
 				t.Fatal("budget refilled on a second publish")
 			}
 		})
@@ -142,7 +147,8 @@ func TestRateCarry_NewDestinationStartsFresh(t *testing.T) {
 
 func TestRateCarry_CarriedStateIsACopy(t *testing.T) {
 	c := &rateClock{time.Date(2024, 1, 1, 10, 0, 0, 0, time.UTC)}
-	// Two entries on one host; one is edited to match neither id.
+	// One spent entry is edited into two entries that match no old id: each
+	// gets its own copy of the old count, never the same pointer.
 	e := newCarryEval(c, carryEntry("d.com", []string{"GET"}, "5/hour"))
 	spend(t, e, "d.com", 2)
 	e.Replace(config.Policy{Allowlist: []config.AllowlistEntry{carryEntry("d.com", []string{"GET"}, "4/hour"), carryEntry("d.com", []string{"GET"}, "6/hour")}})
@@ -154,6 +160,40 @@ func TestRateCarry_CarriedStateIsACopy(t *testing.T) {
 	}
 	if len(states) != 2 || states[0] == states[1] {
 		t.Fatalf("carried buckets share state: %d states", len(states))
+	}
+	for _, st := range states {
+		if st.count != 2 {
+			t.Fatalf("carried count = %d, want 2", st.count)
+		}
+	}
+}
+
+// A stale high-count bucket of another entry must not win the merge: it
+// expired, so it carries nothing, and its old start would end the tightened
+// entry's window in the past (a full refill).
+func TestRateCarry_ExpiredBucketDoesNotRefillTightenedEntry(t *testing.T) {
+	c := &rateClock{time.Date(2024, 1, 1, 9, 0, 0, 0, time.UTC)}
+	short := carryEntry("d.com", []string{"POST"}, "100/minute")
+	hourly := carryEntry("d.com", []string{"GET"}, "10/hour")
+	e := newCarryEval(c, short, hourly)
+	for i := 0; i < 50; i++ {
+		if e.EvaluateRequest("d.com", 443, SchemeHTTPS, "POST", "/a").Decision != Allow {
+			t.Fatalf("POST %d denied", i)
+		}
+	}
+	c.t = time.Date(2024, 1, 1, 10, 0, 0, 0, time.UTC) // the minute window is long over
+	spend(t, e, "d.com", 10)
+	c.t = c.t.Add(30 * time.Minute)
+	tight := carryEntry("d.com", []string{"GET"}, "9/hour")
+	e.Replace(config.Policy{Allowlist: []config.AllowlistEntry{short, tight}})
+	if carryReq(e, "d.com", "GET") == Allow {
+		t.Fatal("tightening the hourly entry refilled it via a stale bucket")
+	}
+	// Widening instead: the carried count is the live bucket's 10, not the
+	// expired bucket's 50, so 10 of the new 20 remain.
+	e.Replace(config.Policy{Allowlist: []config.AllowlistEntry{short, carryEntry("d.com", []string{"GET"}, "20/hour")}})
+	if carryReq(e, "d.com", "GET") != Allow {
+		t.Fatal("an expired bucket's count was carried into the widened entry")
 	}
 }
 
