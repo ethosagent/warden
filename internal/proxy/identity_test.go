@@ -159,10 +159,7 @@ func newIDEnvCfg(t *testing.T, mode IdentityMode, edit func(*Config)) *idEnv {
 		return tls.Dial("tcp", backendAddr, &tls.Config{InsecureSkipVerify: true, NextProtos: c.NextProtos})
 	}
 	e.p = p
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	go func() { _ = p.Serve(ctx) }()
-	waitForAddr(t, p)
+	serveProxy(t, p)
 	return e
 }
 

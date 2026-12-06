@@ -3,7 +3,6 @@ package proxy
 import (
 	"bufio"
 	"bytes"
-	"context"
 	"crypto/tls"
 	"encoding/binary"
 	"fmt"
@@ -85,10 +84,7 @@ func startWSFrameEchoProxy(t *testing.T, gwFn func() MCPGateway, push []byte, tu
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	go func() { _ = p.Serve(ctx) }()
-	waitForAddr(t, p)
+	serveProxy(t, p)
 	p.dialTLS = dialBackend(backendLn)
 	return p, store, caCertPEM
 }
@@ -773,10 +769,7 @@ func TestEchoGuard_WSExtensionOfferStrippedWhenArmed(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			ctx, cancel := context.WithCancel(context.Background())
-			t.Cleanup(cancel)
-			go func() { _ = p.Serve(ctx) }()
-			waitForAddr(t, p)
+			serveProxy(t, p)
 			p.dialTLS = dialBackend(backendLn)
 
 			conn := dialProxyAndConnect(t, p.Addr().String(), "backend.test", caCertPEM)

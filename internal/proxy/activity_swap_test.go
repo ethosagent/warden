@@ -1,7 +1,6 @@
 package proxy
 
 import (
-	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -63,10 +62,7 @@ func TestActivity_SwapAndDLP_PopulatesMetadataOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	go func() { _ = p.Serve(ctx) }()
-	waitForAddr(t, p)
+	serveProxy(t, p)
 	p.dialTLS = dialBackend(backendLn)
 
 	// The body carries BOTH the placeholder (swapped to the real secret AFTER the

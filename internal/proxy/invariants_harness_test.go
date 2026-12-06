@@ -493,20 +493,7 @@ func newInvEnv(t *testing.T, o invOpts) *invEnv {
 	// returns: the kernel backlog holds the connection until Serve's accept
 	// loops start, and Serve installs the loop guard before accepting. Serve's
 	// error is not swallowed — an early exit or a non-nil return fails the test.
-	ctx, cancel := context.WithCancel(context.Background())
-	serveErr := make(chan error, 1)
-	go func() { serveErr <- p.Serve(ctx) }()
-	t.Cleanup(func() {
-		cancel()
-		select {
-		case err := <-serveErr:
-			if err != nil {
-				t.Errorf("proxy Serve: %v", err)
-			}
-		case <-time.After(10 * time.Second):
-			t.Error("proxy Serve did not return after cancel")
-		}
-	})
+	serveProxy(t, p)
 	return e
 }
 

@@ -99,10 +99,7 @@ func startWSSeamProxy(t *testing.T, caCertPEM, caKeyPEM []byte, gw MCPGateway, l
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	go func() { _ = p.Serve(ctx) }()
-	waitForAddr(t, p)
+	serveProxy(t, p)
 	return p, store
 }
 

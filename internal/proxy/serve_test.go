@@ -120,18 +120,7 @@ func startTestProxy(t *testing.T, allowedDomains []string, caCertPEM, caKeyPEM [
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	go func() { _ = p.Serve(ctx) }()
-	for i := 0; i < 100; i++ {
-		if p.Addr() != nil {
-			break
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	if p.Addr() == nil {
-		t.Fatal("proxy did not start")
-	}
+	serveProxy(t, p)
 	return p, store
 }
 
@@ -147,18 +136,7 @@ func TestServe_DenyUnknownDomain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	go func() { _ = p.Serve(ctx) }()
-	for i := 0; i < 100; i++ {
-		if p.Addr() != nil {
-			break
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	if p.Addr() == nil {
-		t.Fatal("proxy did not start")
-	}
+	serveProxy(t, p)
 
 	conn, err := net.Dial("tcp", p.Addr().String())
 	if err != nil {
@@ -283,18 +261,7 @@ func TestServe_NonConnectLoggedDeny(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	go func() { _ = p.Serve(ctx) }()
-	for i := 0; i < 100; i++ {
-		if p.Addr() != nil {
-			break
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	if p.Addr() == nil {
-		t.Fatal("proxy did not start")
-	}
+	serveProxy(t, p)
 
 	conn, err := net.Dial("tcp", p.Addr().String())
 	if err != nil {
@@ -382,18 +349,7 @@ func TestServe_AnalyticsOnAllow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	go func() { _ = p.Serve(ctx) }()
-	for i := 0; i < 100; i++ {
-		if p.Addr() != nil {
-			break
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	if p.Addr() == nil {
-		t.Fatal("proxy did not start")
-	}
+	serveProxy(t, p)
 
 	p.dialFunc = func(network, addr string) (net.Conn, error) {
 		return net.Dial("tcp", discardLn.Addr().String())
@@ -652,18 +608,7 @@ func TestTLS_NonTLSFallback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	go func() { _ = p.Serve(ctx) }()
-	for i := 0; i < 100; i++ {
-		if p.Addr() != nil {
-			break
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	if p.Addr() == nil {
-		t.Fatal("proxy did not start")
-	}
+	serveProxy(t, p)
 
 	p.dialFunc = func(network, addr string) (net.Conn, error) {
 		return net.Dial("tcp", echoLn.Addr().String())
@@ -839,18 +784,7 @@ func TestTLS_UnknownProtocolForwarding(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	go func() { _ = p.Serve(ctx) }()
-	for i := 0; i < 100; i++ {
-		if p.Addr() != nil {
-			break
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	if p.Addr() == nil {
-		t.Fatal("proxy did not start")
-	}
+	serveProxy(t, p)
 
 	p.dialTLS = func(network, addr string, cfg *tls.Config) (*tls.Conn, error) {
 		return tls.Dial("tcp", backendLn.Addr().String(), &tls.Config{InsecureSkipVerify: true})
