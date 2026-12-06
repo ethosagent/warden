@@ -188,8 +188,19 @@ type Params struct {
 	Findings FindingPublisher
 	// BackupReporter receives each backup run's outcome (nil = none).
 	BackupReporter BackupReporter
-	// Version is the warden version recorded in backup manifests.
+	// Version is the warden version recorded in backup manifests and the OTel
+	// resource.
 	Version string
+
+	// MetricsListen (--metrics-listen) is the address of the control plane's
+	// own Prometheus /metrics listener. It is bound only when observability is
+	// enabled with metrics on; with an empty value the endpoint is not served
+	// (the OTLP push, if configured, still runs). It is never the --listen
+	// address, which workers and browsers reach.
+	MetricsListen string
+	// MetricsListener, when set, replaces MetricsListen (tests pass a loopback
+	// listener on port 0). Run closes it when it is not used.
+	MetricsListener net.Listener
 }
 
 // activeTestHooks names the key-store seams set on p.
@@ -226,6 +237,9 @@ func Run(ctx context.Context, out io.Writer, p Params) error {
 	fail := func(err error) error {
 		if p.Listener != nil {
 			_ = p.Listener.Close()
+		}
+		if p.MetricsListener != nil {
+			_ = p.MetricsListener.Close()
 		}
 		return err
 	}
@@ -736,7 +750,35 @@ func Run(ctx context.Context, out io.Writer, p Params) error {
 		}
 	}
 
+	// OTel metrics (off by default), built the way the worker builds them. New
+	// returns a nil *Metrics and handler when observability is off; the
+	// interface fields below then stay a true nil.
+	metrics, metricsHandler, shutdownObs, err := observability.New(observability.Config{
+		Enabled:            pol.Observability.Enabled,
+		ServiceName:        pol.Observability.ServiceName,
+		ServiceVersion:     p.Version,
+		MetricsEnabled:     pol.Observability.MetricsEnabled,
+		OTLPEndpoint:       pol.Observability.OTLPEndpoint,
+		ResourceAttributes: pol.Observability.ResourceAttributes,
+	})
+	if err != nil {
+		return fail(err)
+	}
+	defer func() {
+		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = shutdownObs(sctx)
+	}()
+	var userTokenMetrics oauthbroker.EngineMetrics
+	var ingestMetrics interface{ RecordIngestClamped(kind string, n int) }
+	if metrics != nil {
+		userTokenMetrics, ingestMetrics = metrics, metrics
+	}
+
 	srv := New(Config{
+		UserTokenMetrics: userTokenMetrics,
+		IngestMetrics:    ingestMetrics,
+
 		AgentStore:  agentStore,
 		State:       state,
 		PolicyStore: policyStore,
@@ -1101,6 +1143,18 @@ func Run(ctx context.Context, out io.Writer, p Params) error {
 		}()
 	}
 
+	// Prometheus /metrics: its own listener, never the --listen address that
+	// workers and browsers reach. Loopback by default (--metrics-listen).
+	if metricsHandler != nil {
+		stopMetrics, merr := serveMetrics(p, metricsHandler, logger)
+		if merr != nil {
+			return fail(merr)
+		}
+		defer stopMetrics()
+	} else if p.MetricsListener != nil {
+		_ = p.MetricsListener.Close()
+	}
+
 	errCh := make(chan error, 1)
 	go func() {
 		scheme := "http"
@@ -1144,6 +1198,33 @@ func Run(ctx context.Context, out io.Writer, p Params) error {
 		}
 		return err
 	}
+}
+
+// serveMetrics serves h at /metrics on the metrics listener (the injected
+// MetricsListener, else MetricsListen) and returns the stop func. With neither
+// set the endpoint is not served and stop is a no-op: OTLP push keeps working.
+func serveMetrics(p Params, h http.Handler, logger *slog.Logger) (func(), error) {
+	ln := p.MetricsListener
+	if ln == nil {
+		if p.MetricsListen == "" {
+			logger.Warn("control-plane: observability metrics are on but --metrics-listen is empty; /metrics is not served")
+			return func() {}, nil
+		}
+		var err error
+		if ln, err = net.Listen("tcp", p.MetricsListen); err != nil {
+			return nil, fmt.Errorf("control-plane: metrics listener: %w", err)
+		}
+	}
+	mux := http.NewServeMux()
+	mux.Handle("/metrics", h)
+	ms := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	go func() { _ = ms.Serve(ln) }()
+	logger.Info("metrics endpoint enabled", "path", "/metrics", "addr", ln.Addr().String())
+	return func() {
+		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = ms.Shutdown(sctx)
+	}, nil
 }
 
 // seedServedConfig ensures servedPath exists, seeding it once from seedPath when

@@ -204,6 +204,8 @@ logging:
 # never a secret value, never a body. Traces (Phase 2) and collector recipes
 # (Phase 3) are deferred. Standard OTEL_* env vars override this block:
 # OTEL_SERVICE_NAME -> serviceName, OTEL_EXPORTER_OTLP_ENDPOINT -> otlpEndpoint.
+# The control plane reads this same block (restart to apply) and serves /metrics
+# on its own --metrics-listen address (default 127.0.0.1:9464), not on --listen.
 observability:
   enabled: false                        # master switch for the OTel emission seam
   serviceName: warden                   # OTel resource service.name
