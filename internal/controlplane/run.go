@@ -1215,9 +1215,14 @@ func serveMetrics(p Params, h http.Handler, logger *slog.Logger) (func(), error)
 			return nil, fmt.Errorf("control-plane: metrics listener: %w", err)
 		}
 	}
-	mux := http.NewServeMux()
-	mux.Handle("/metrics", h)
-	ms := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	only := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/metrics" {
+			http.NotFound(w, r)
+			return
+		}
+		h.ServeHTTP(w, r)
+	})
+	ms := &http.Server{Handler: only, ReadHeaderTimeout: 10 * time.Second}
 	go func() { _ = ms.Serve(ln) }()
 	logger.Info("metrics endpoint enabled", "path", "/metrics", "addr", ln.Addr().String())
 	return func() {
