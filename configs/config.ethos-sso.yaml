@@ -45,3 +45,11 @@ keys:
   enabled: true
   bundle:
     rotationInterval: 0     # must be 0: bundle keys rotate only by hand
+
+# Worker certificates, as in config.ethos.yaml (cp-bootstrap creates the CA in /ca).
+workerCA:
+  enabled: true
+  trustDomain: warden.local
+  certFile: /ca/intermediate-chain.pem
+  keySource: file
+  keyFile: /ca/intermediate.key

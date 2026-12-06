@@ -471,13 +471,17 @@ reference Dex (`configs/config.ethos-sso.yaml`):
 
 ```sh
 OUT_DIR=deploy/compose/certs ./scripts/gen-certs.sh      # once
-# the first `up` builds Warden from this checkout (the published 0.3.0 image has no challenge mode)
 set -a; . deploy/compose/dex/.env.example; set +a
 WARDEN_SSO_IMAGE=warden:local docker compose \
   -f deploy/compose/docker-compose.ethos.yml \
   -f deploy/compose/docker-compose.identity.yml \
-  -f deploy/compose/docker-compose.ethos-sso.yml up
+  -f deploy/compose/docker-compose.ethos-sso.yml up --build
 ```
+
+`--build` builds Warden from this checkout (the published 0.3.0 image has no challenge
+mode); run it again after a `git pull` so the stack does not reuse a stale `warden:local`.
+The stack also runs signed policy bundles and worker certificates, as the
+[Ethos recipe](recipes/ethos.md) does.
 
 The flow, with Ethos at http://localhost:3000 and Dex at http://localhost:5556:
 

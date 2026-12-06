@@ -22,6 +22,13 @@ docker compose -f deploy/compose/docker-compose.openclaw.yml up
 > stack), so the first `up` takes a minute or two. To run a published image newer
 > than 0.3.0 instead, name it and skip the build:
 > `WARDEN_IMAGE=ethosagent/warden:<version> docker compose -f deploy/compose/docker-compose.openclaw.yml up --no-build`
+>
+> The stack runs **signed policy bundles**, like the quickstart: the control plane
+> runs `--policy-store=versioned` with `keys.enabled`
+> (`configs/config.cp-served.quickstart.yaml`), the one-shot `cp-pins` service exports
+> the public bundle keys, and the worker pins them (`controlPlane.bundleKeysFile` in
+> `configs/config.recipe-worker.yaml`). The worker keeps its per-worker `wwt_` token,
+> as in the quickstart. Rotation: `docs/runbooks/key-rotation.md`.
 
 - **OpenClaw Control UI:** http://localhost:18789/#token=warden-dev-token (the `#token=` fragment auto-authenticates — see [First run & gateway auth](#first-run--gateway-auth))
 - **Warden dashboard:** http://localhost:9090/dashboard/ (+ `/metrics`)

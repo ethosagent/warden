@@ -317,7 +317,7 @@ func TestControlPlaneRecipeUsesWorkerCerts(t *testing.T) {
 // The shared worker configs name the in-container variable, so two workers can
 // share one file and still hold different tokens.
 func TestWorkerConfigsUseWorkerTokenEnv(t *testing.T) {
-	for _, name := range []string{"config.e2e-worker.yaml", "config.e2e-worker-transparent.yaml", "config.e2e-identity-worker.yaml", "config.ethos-worker.yaml"} {
+	for _, name := range []string{"config.e2e-worker.yaml", "config.e2e-worker-transparent.yaml", "config.e2e-identity-worker.yaml"} {
 		raw, err := os.ReadFile("../../../configs/" + name)
 		if err != nil {
 			t.Fatal(err)
@@ -334,7 +334,7 @@ func TestWorkerConfigsUseWorkerTokenEnv(t *testing.T) {
 // The control-plane recipe's worker configs enroll instead (W-P2-WCA-06): an
 // enrollment variable, a state directory, and no bearer variable at all.
 func TestWorkerConfigsEnroll(t *testing.T) {
-	for _, name := range []string{"config.worker.yaml"} {
+	for _, name := range []string{"config.worker.yaml", "config.ethos-worker.yaml", "config.ethos-sso-worker.yaml"} {
 		raw, err := os.ReadFile("../../../configs/" + name)
 		if err != nil {
 			t.Fatal(err)
@@ -369,7 +369,7 @@ func TestWorkerConfigsEnroll(t *testing.T) {
 // The control-plane configs the recipe mounts carry a workerCA block that loads
 // and keeps its chain and key in the cp-ca volume (/ca).
 func TestControlPlaneConfigsWorkerCA(t *testing.T) {
-	for _, name := range []string{"config.control-plane.yaml"} {
+	for _, name := range []string{"config.control-plane.yaml", "config.ethos.yaml", "config.ethos-sso.yaml"} {
 		wc, err := config.LoadWorkerCA("../../../configs/" + name)
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
@@ -428,6 +428,15 @@ func TestComposeEnvExampleMatchesDefaults(t *testing.T) {
 			t.Errorf(".env.example %s = %q, compose default %q", m[1], got[m[1]], m[2])
 		}
 	}
+	// The Ethos recipe enrolls one worker for a certificate (#809).
+	ethos, _ := loadCompose(t, "docker-compose.ethos.yml")
+	m := enrollVar.FindStringSubmatch(env(t, ethos.Services["worker"].Environment)["WARDEN_WORKER_ENROLL_TOKEN"])
+	if m == nil || got[m[1]] != m[2] {
+		t.Errorf("docker-compose.ethos.yml: worker enrollment default does not match .env.example")
+	}
+	if a := env(t, ethos.Services["control-plane"].Environment)["WARDEN_CP_ADMIN_TOKEN"]; a != "${WARDEN_CP_ADMIN_TOKEN:-"+got["WARDEN_CP_ADMIN_TOKEN"]+"}" {
+		t.Errorf("docker-compose.ethos.yml: WARDEN_CP_ADMIN_TOKEN default %q does not match .env.example", a)
+	}
 	for _, tc := range singleWorkerRecipes {
 		f, _ := loadCompose(t, tc.file)
 		m := tokenVar.FindStringSubmatch(env(t, f.Services[tc.worker].Environment)["WARDEN_WORKER_TOKEN"])
@@ -452,7 +461,6 @@ var singleWorkerRecipes = []struct {
 	{"docker-compose.hermes.yml", "control-plane", "warden", "hermes-worker"},
 	{"docker-compose.openclaw.yml", "control-plane", "warden", "openclaw-worker"},
 	{"docker-compose.zeroclaw.yml", "control-plane", "warden", "zeroclaw-worker"},
-	{"docker-compose.ethos.yml", "control-plane", "worker", "ethos-worker"},
 }
 
 func TestRecipesUsePerWorkerTokens(t *testing.T) {

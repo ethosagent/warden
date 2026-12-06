@@ -236,6 +236,9 @@ func TestQuickstartConfigsAreSigned(t *testing.T) {
 	}
 	for _, rel := range []string{
 		"configs/config.example-worker.yaml",
+		"configs/config.recipe-worker.yaml",
+		"configs/config.ethos-worker.yaml",
+		"configs/config.ethos-sso-worker.yaml",
 		"configs/config.openrouter-worker.yaml",
 		"deploy/compose/siem/worker.yaml",
 	} {

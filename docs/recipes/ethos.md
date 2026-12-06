@@ -31,8 +31,15 @@ docker compose -f deploy/compose/docker-compose.ethos.yml up
 > signs what it serves. The one-shot `cp-pins` service exports the public bundle
 > keys into the `cp-pins` volume, and the worker starts after it and pins them
 > (`controlPlane.bundleKeysFile`), so it applies only bundles that verify. The worker
-> authenticates with its per-worker `wwt_` token. To rotate the bundle key, follow
-> `docs/runbooks/key-rotation.md`. See `docs/control-plane.md`, "Signed policy bundles".
+> enrolls once with its own one-time `wet_` token, gets a short-lived client
+> certificate from the worker CA that `cp-bootstrap` creates, and the control plane
+> runs strict-certs (`--require-worker-certs`), exactly like
+> `deploy/compose/docker-compose.control-plane.yml`. This is a development setup: the
+> CA's intermediate key is a plain file in the `cp-ca` volume. To rotate the bundle
+> key, follow `docs/runbooks/key-rotation.md`; if the worker cannot enroll any more
+> (stack stopped overnight, token older than an hour), `down -v` and start again
+> (`docs/runbooks/worker-certs.md`). See `docs/control-plane.md`, "Signed policy
+> bundles" and "Worker CA".
 
 - **Ethos web UI:** http://localhost:3000
 - **Ethos API:** http://localhost:3001 (the authenticated JSON API the UI calls)

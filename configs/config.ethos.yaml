@@ -36,3 +36,14 @@ keys:
   enabled: true
   bundle:
     rotationInterval: 0     # must be 0: bundle keys rotate only by hand
+
+# Worker certificates: the compose cp-bootstrap service creates the worker CA in /ca (the
+# cp-ca volume) and the workers enroll for short-lived client certificates
+# (docs/control-plane.md "Worker CA"). DEVELOPMENT ONLY: the intermediate key is a plain
+# file; in production keep it in the key manager (keySource: keys).
+workerCA:
+  enabled: true
+  trustDomain: warden.local
+  certFile: /ca/intermediate-chain.pem
+  keySource: file
+  keyFile: /ca/intermediate.key

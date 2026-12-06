@@ -55,9 +55,10 @@ var documentedComposeStacks = [][]string{
 var knownUnsatisfiable = map[string]string{}
 
 type composeSvc struct {
-	Env     map[string]bool // names of environment variables set
-	Targets []string        // container mount targets
-	Config  string          // host path of the file mounted at /etc/warden/config.yaml
+	Env     map[string]bool   // names of environment variables set
+	Targets []string          // container mount targets
+	Config  string            // host path of the file mounted at /etc/warden/config.yaml
+	Sources map[string]string // mount target -> source (host path or named volume)
 }
 
 func loadComposeStack(t *testing.T, root string, files []string) map[string]*composeSvc {
@@ -132,7 +133,7 @@ func mergeComposeDocs(t *testing.T, dir string, docs [][]byte) map[string]*compo
 	}
 	out := map[string]*composeSvc{}
 	for name, m := range vols {
-		s := &composeSvc{Env: envs[name]}
+		s := &composeSvc{Env: envs[name], Sources: m}
 		for target, src := range m {
 			s.Targets = append(s.Targets, target)
 			if target == "/etc/warden/config.yaml" {

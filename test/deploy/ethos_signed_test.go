@@ -24,7 +24,6 @@ var optOutConfigs = map[string]string{
 	"config.e2e-worker.yaml":             "e2e lab: its control plane serves unsigned policy on purpose",
 	"config.e2e-worker-transparent.yaml": "e2e lab: its control plane serves unsigned policy on purpose",
 	"config.e2e-identity-worker.yaml":    "e2e lab: its control plane serves unsigned policy on purpose",
-	"config.recipe-worker.yaml":          "hermes/openclaw/zeroclaw recipes: not yet moved to signed bundles (follow-up to #809)",
 }
 
 type ethosSvc struct {
@@ -72,9 +71,9 @@ func TestNoComposeStackDefaultsToAPublishedWardenImage(t *testing.T) {
 func TestRecipeWardenServicesBuildLocally(t *testing.T) {
 	for file, names := range map[string][]string{
 		"docker-compose.ethos.yml":    {"cp-bootstrap", "control-plane", "cp-pins", "worker"},
-		"docker-compose.openclaw.yml": {"cp-bootstrap", "control-plane", "warden"},
-		"docker-compose.zeroclaw.yml": {"cp-bootstrap", "control-plane", "warden"},
-		"docker-compose.hermes.yml":   {"cp-bootstrap", "control-plane", "warden"},
+		"docker-compose.openclaw.yml": {"cp-bootstrap", "control-plane", "cp-pins", "warden"},
+		"docker-compose.zeroclaw.yml": {"cp-bootstrap", "control-plane", "cp-pins", "warden"},
+		"docker-compose.hermes.yml":   {"cp-bootstrap", "control-plane", "cp-pins", "warden"},
 	} {
 		svcs, _ := loadEthosCompose(t, file)
 		for _, n := range names {
@@ -144,11 +143,132 @@ func TestEthosConfigsAreSigned(t *testing.T) {
 }
 
 // The SSO overlay swaps the control-plane config, so its cp-pins must export the
-// keys of that config, not the Ethos one.
+// keys of that config, not the Ethos one, from the control plane's own state
+// volume. Checked on the merged stack.
 func TestEthosSSOPinsExportTheSSOControlPlaneKeys(t *testing.T) {
-	svcs, _ := loadEthosCompose(t, "docker-compose.ethos-sso.yml")
-	if got := strings.Join(svcs["cp-pins"].Volumes, " "); !strings.Contains(got, "config.ethos-sso.yaml:/etc/warden/config.yaml:ro") {
-		t.Errorf("cp-pins volumes = %v, want the SSO control-plane config", svcs["cp-pins"].Volumes)
+	root := repoRoot(t)
+	stack := loadComposeStack(t, root, []string{"docker-compose.ethos.yml", "docker-compose.ethos-sso.yml"})
+	cpCfg, pins := stack["control-plane"], stack["cp-pins"]
+	if !strings.HasSuffix(cpCfg.Config, "configs/config.ethos-sso.yaml") {
+		t.Fatalf("control-plane config = %s, want the SSO config", cpCfg.Config)
+	}
+	if pins.Config != cpCfg.Config {
+		t.Errorf("cp-pins exports from %s, but the control plane serves %s", pins.Config, cpCfg.Config)
+	}
+	if pins.Sources["/state"] == "" || pins.Sources["/state"] != cpCfg.Sources["/data"] {
+		t.Errorf("cp-pins /state source = %q, control-plane /data source = %q; they must be the same volume", pins.Sources["/state"], cpCfg.Sources["/data"])
+	}
+}
+
+// The Ethos stack enrolls its worker for a certificate, like the control-plane
+// recipe: a worker CA made by cp-bootstrap, strict-certs on the control plane,
+// and a wet_ enrollment token (not a wwt_ token) on the worker.
+func TestEthosComposeEnrollsWorkerCertificates(t *testing.T) {
+	root := repoRoot(t)
+	raw, err := os.ReadFile(filepath.Join(root, "deploy", "compose", "docker-compose.ethos.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var f struct {
+		Services map[string]struct {
+			Entrypoint  []string `yaml:"entrypoint"`
+			Command     []string `yaml:"command"`
+			Environment []string `yaml:"environment"`
+			Volumes     []string `yaml:"volumes"`
+		} `yaml:"services"`
+		Volumes map[string]any `yaml:"volumes"`
+	}
+	if err := yaml.Unmarshal(raw, &f); err != nil {
+		t.Fatal(err)
+	}
+	boot := strings.Join(f.Services["cp-bootstrap"].Entrypoint, " ")
+	for _, want := range []string{"control-plane ca init", "--key-source file", "enroll-token create --from-env WARDEN_WORKER_1_ENROLL", "--worker-id ethos-worker"} {
+		if !strings.Contains(boot, want) {
+			t.Errorf("cp-bootstrap lacks %q", want)
+		}
+	}
+	if strings.Contains(boot, "token create --from-env WARDEN_WORKER_1_TOKEN") {
+		t.Error("cp-bootstrap still registers a wwt_ token")
+	}
+	cp := strings.Join(f.Services["control-plane"].Command, " ")
+	if !strings.Contains(cp, "--require-worker-certs") || strings.Contains(cp, "--require-worker-tokens") {
+		t.Errorf("control-plane must run strict-certs only: %s", cp)
+	}
+	if !strings.Contains(strings.Join(f.Services["control-plane"].Volumes, " "), "cp-ca:/ca:ro") {
+		t.Errorf("control-plane does not mount the worker CA read-only: %v", f.Services["control-plane"].Volumes)
+	}
+	if _, ok := f.Volumes["cp-ca"]; !ok {
+		t.Error("no cp-ca volume")
+	}
+	var enroll bool
+	for _, e := range f.Services["worker"].Environment {
+		if strings.HasPrefix(e, "WARDEN_WORKER_ENROLL_TOKEN=${WARDEN_WORKER_1_ENROLL:-wet_") {
+			enroll = true
+		}
+		if strings.HasPrefix(e, "WARDEN_WORKER_TOKEN=") {
+			t.Errorf("worker still sets %s", e)
+		}
+	}
+	if !enroll {
+		t.Errorf("worker environment lacks the wet_ enrollment token: %v", f.Services["worker"].Environment)
+	}
+	for _, name := range []string{"config.ethos-worker.yaml", "config.ethos-sso-worker.yaml"} {
+		doc := readYAMLMap(t, filepath.Join(root, "configs", name))
+		if v, _ := yamlPath(doc, "controlPlane", "enrollment", "tokenEnv"); v != "WARDEN_WORKER_ENROLL_TOKEN" {
+			t.Errorf("%s: enrollment.tokenEnv = %v", name, v)
+		}
+		if v, _ := yamlPath(doc, "controlPlane", "stateDir"); v != "/data/cp" {
+			t.Errorf("%s: controlPlane.stateDir = %v, want /data/cp", name, v)
+		}
+		if _, ok := yamlPath(doc, "controlPlane", "tokenEnv"); ok {
+			t.Errorf("%s still sets controlPlane.tokenEnv", name)
+		}
+		if _, ok := yamlPath(doc, "central", "tokenEnv"); ok {
+			t.Errorf("%s still sets central.tokenEnv", name)
+		}
+	}
+	for _, name := range []string{"config.ethos.yaml", "config.ethos-sso.yaml"} {
+		wc, err := config.LoadWorkerCA(filepath.Join(root, "configs", name))
+		if err != nil || !wc.Enabled || wc.KeySource != config.WorkerCAKeySourceFile {
+			t.Errorf("%s: workerCA = %+v, err %v; want enabled with keySource file", name, wc, err)
+		}
+	}
+}
+
+// hermes, openclaw and zeroclaw share config.recipe-worker.yaml and have the
+// quickstart's signed-bundle shape, each pinning from its own control-plane
+// state volume.
+func TestSharedRecipesAreSignedByDefault(t *testing.T) {
+	root := repoRoot(t)
+	for _, file := range []string{"docker-compose.hermes.yml", "docker-compose.openclaw.yml", "docker-compose.zeroclaw.yml"} {
+		stack := loadComposeStack(t, root, []string{file})
+		cp, pins, w := stack["control-plane"], stack["cp-pins"], stack["warden"]
+		if !strings.HasSuffix(cp.Config, "configs/config.cp-served.quickstart.yaml") {
+			t.Errorf("%s: control-plane config = %s, want the quickstart config with keys.enabled", file, cp.Config)
+		}
+		if pins.Config != cp.Config {
+			t.Errorf("%s: cp-pins config %s != control-plane config %s", file, pins.Config, cp.Config)
+		}
+		if pins.Sources["/state"] == "" || pins.Sources["/state"] != cp.Sources["/data"] {
+			t.Errorf("%s: cp-pins /state = %q, control-plane /data = %q", file, pins.Sources["/state"], cp.Sources["/data"])
+		}
+		if w.Sources["/etc/warden/pins"] != pins.Sources["/data"] || w.Sources["/etc/warden/pins"] == "" {
+			t.Errorf("%s: worker pins volume %q != cp-pins export volume %q", file, w.Sources["/etc/warden/pins"], pins.Sources["/data"])
+		}
+		svcs, vols := loadEthosCompose(t, file)
+		cmd := strings.Join(svcs["control-plane"].Command, " ")
+		if !strings.Contains(cmd, "--policy-store=versioned") || strings.Contains(cmd, "--bundles") {
+			t.Errorf("%s: control-plane command = %s", file, cmd)
+		}
+		if _, ok := vols["cp-pins"]; !ok {
+			t.Errorf("%s: no cp-pins volume", file)
+		}
+		if !strings.Contains(fmt.Sprint(svcs["warden"].DependsOn), "cp-pins") {
+			t.Errorf("%s: worker does not depend on cp-pins", file)
+		}
+		if !strings.Contains(strings.Join(svcs["warden"].Volumes, " "), "cp-pins:/etc/warden/pins:ro") {
+			t.Errorf("%s: worker does not mount the pins read-only", file)
+		}
 	}
 }
 
