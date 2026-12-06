@@ -127,3 +127,32 @@ func TestControlPlaneAdminTokenFlag(t *testing.T) {
 		}
 	}
 }
+
+// TestControlPlaneMetricsListenFlag: --metrics-listen defaults to loopback, an
+// explicit value reaches controlplane.Params.MetricsListen, and an empty value
+// (the opt-out) stays empty rather than falling back to the default.
+func TestControlPlaneMetricsListenFlag(t *testing.T) {
+	for name, tc := range map[string]struct {
+		argv []string
+		want string
+	}{
+		"default":  {nil, "127.0.0.1:9464"},
+		"explicit": {[]string{"--metrics-listen", "10.0.0.5:9100"}, "10.0.0.5:9100"},
+		"opt-out":  {[]string{"--metrics-listen", ""}, ""},
+	} {
+		root := &cobra.Command{Use: "warden"}
+		root.PersistentFlags().String("config", "x.yaml", "")
+		cp := newControlPlaneCmd()
+		root.AddCommand(cp)
+		if err := cp.ParseFlags(tc.argv); err != nil {
+			t.Fatal(err)
+		}
+		p, err := controlPlaneParams(cp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.MetricsListen != tc.want {
+			t.Errorf("%s: MetricsListen = %q, want %q", name, p.MetricsListen, tc.want)
+		}
+	}
+}

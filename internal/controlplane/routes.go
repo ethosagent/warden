@@ -192,3 +192,12 @@ func (s *Server) authMode() string {
 	}
 	return config.ConsoleAuthNone
 }
+
+// newMetricsMux is the mux of the control plane's own --metrics-listen
+// listener: /metrics only, everything else 404. It is never mounted on the
+// --listen mux that workers and browsers reach (cpRouteTable: "/metrics").
+func newMetricsMux(metrics http.Handler) http.Handler {
+	mux := http.NewServeMux()
+	mux.Handle("/metrics", metrics)
+	return mux
+}

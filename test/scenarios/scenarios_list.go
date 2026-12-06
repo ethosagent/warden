@@ -256,6 +256,9 @@ var All = slices.Concat(
 		// token-less request uses the anonymous rule, and only the user over the
 		// limit gets 429 user_rate_limited; events carry agent_id and limit_rule.
 		{Name: "user_rate_limit", Opts: userRateLimitOpts(), Run: userRateLimit},
+		// The control plane's own OTel metrics (#830): a clamped central ingest is
+		// counted on the control plane meter, with no identity in any key.
+		{Name: "cp_metrics_ingest_clamped", Opts: cpMetricsOpts(), Run: cpMetricsIngestClamped},
 		// Per-user daily cost caps (W-P3-PUL-04): a streamed LLM answer is
 		// priced from the relayed bytes; over the cap the user gets 403
 		// user_cost_limited, another user keeps his budget, and a worker

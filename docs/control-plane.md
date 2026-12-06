@@ -370,15 +370,30 @@ The control plane reads the same `observability:` block as the worker (see
 `configs/config.example.yaml`): `enabled`, `serviceName`, `metrics.enabled`,
 `metrics.otlpEndpoint` and `resourceAttributes`. It is off by default. A control
 plane with no `observability:` block builds no emitter and opens no extra
-listener. The block is read from `--config` at start, so a change needs a restart.
+listener.
+
+The block comes from the served policy file: with `--state-dir`, the served copy
+that the dashboard settings writer owns, otherwise `--config` itself. The same
+block is distributed to the fleet's workers, so one switch turns on worker
+metrics and control plane metrics together. It is read at start, so a change
+needs a restart. To keep the fleet's metrics but not serve the control plane's,
+start it with `--metrics-listen=""`.
+
+Give the control plane its own identity when you push OTLP: set `OTEL_SERVICE_NAME`
+(or a `resourceAttributes` entry) on the control plane process. Otherwise its
+series carry the same `service.name` as workers that run the central aggregator,
+and the two cannot be told apart.
 
 When it is on, the control plane serves Prometheus `/metrics` on its own
 listener, `--metrics-listen` (default `127.0.0.1:9464`). It is never served on
-`--listen`, the address workers and browsers reach. Like the worker's admin
-listener, `/metrics` carries no credential, so keep the listener on loopback or a
-private network. An empty `--metrics-listen` serves nothing (an OTLP push, if
-`metrics.otlpEndpoint` is set, still runs). A bind failure stops the control plane
-at start. The meter provider is flushed and closed on shutdown.
+`--listen`, the address workers and browsers reach, and every other path on it
+answers 404. Like the worker's admin listener, `/metrics` carries no credential,
+so keep the listener on loopback or a private network; the control plane logs a
+WARN when the bound address is not loopback. An empty `--metrics-listen` serves
+nothing (an OTLP push, if `metrics.otlpEndpoint` is set, still runs). A bind
+failure is not fatal: the control plane logs an error and keeps serving without
+`/metrics`, so a port conflict cannot take it down. The meter provider is flushed
+and closed on shutdown.
 
 What the control plane records:
 

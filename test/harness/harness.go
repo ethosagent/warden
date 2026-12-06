@@ -344,6 +344,10 @@ type H struct {
 	// attached to exactly one meter provider, so a fleet needs one each); the
 	// target's Metrics() merges them into the fleet-wide view.
 	metricReaders []*sdkmetric.ManualReader
+	// wantCPMetrics (WithCPMetrics) boots the control plane with observability
+	// on; cpMetricsReader is the in-process reader h.CPMetrics collects.
+	wantCPMetrics   bool
+	cpMetricsReader *sdkmetric.ManualReader
 
 	mu        sync.Mutex
 	upstreams map[string]*Upstream
@@ -922,6 +926,10 @@ func (h *H) buildInprocessTarget() *inprocess {
 		caPool:   h.proxyCA.pool(),
 		tokenEnv: cpTokenEnv,
 	}
+	if h.wantCPMetrics {
+		h.cpMetricsReader = sdkmetric.NewManualReader()
+		ip.cp.params.MetricsReader = h.cpMetricsReader
+	}
 	h.applyConsole(&ip.cp.params, &ip.cp.addr)
 	h.applyPolicyStore(&ip.cp.params)
 	h.applyApprovals(&ip.cp.params)
@@ -968,6 +976,7 @@ func (h *H) writeCPConfig() string {
 	b.WriteString(h.workerCAYAML())
 	b.WriteString(h.fakeJudgeYAML())
 	b.WriteString(h.auditJSONLogYAML())
+	b.WriteString(h.cpMetricsYAML())
 	b.WriteString(h.strictYAML())
 	path := filepath.Join(h.root, "cp-config.yaml")
 	if err := os.WriteFile(path, []byte(b.String()), 0o600); err != nil {

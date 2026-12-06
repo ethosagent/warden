@@ -287,6 +287,10 @@ func cpRouteTable() map[routeKey]authzRow {
 		method, path string
 		row          authzRow
 	}{
+		// Public by design and mounted only on the control plane's own
+		// --metrics-listen listener (loopback by default), never on --listen:
+		// the Prometheus scrape carries no credential (newMetricsMux).
+		{get, "/metrics", worker},
 		{get, "/healthz", worker},
 		// Public by design: a verifier fetches the JWKS and a load balancer
 		// probes /readyz with no credential (W-P2-KEYS-04). The JWKS is mounted
