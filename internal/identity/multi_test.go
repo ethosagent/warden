@@ -221,7 +221,7 @@ func (s subIdP) Verify(context.Context, string, ...identity.VerifyOption) (ident
 
 // TestMultiVerifierRefusesServicePrincipalSub: a worker that accepts raw IdP
 // tokens refuses a valid one whose sub starts with svc: (the namespace the
-// token service owns), drops its claims, and still accepts every other sub.
+// token service owns), builds no subject from it, and still accepts every other sub.
 func TestMultiVerifierRefusesServicePrincipalSub(t *testing.T) {
 	warden := newWarden(t, nil)
 	build := func(sub string) *identity.MultiVerifier {
@@ -235,8 +235,10 @@ func TestMultiVerifierRefusesServicePrincipalSub(t *testing.T) {
 		if st != identity.StatusInvalid || r != identity.ReasonReservedSubject {
 			t.Errorf("sub %q: got %s/%s, want invalid/reserved_subject", sub, st, r)
 		}
-		if c.Sub != "" || c.Email != "" || len(c.Groups) != 0 || c.TokenType != identity.TokenIdP {
-			t.Errorf("sub %q: refused token leaked claims: %+v", sub, c)
+		// The claims stay (the block list may still deny on them); nothing
+		// is attributed from an invalid result.
+		if c.Sub != sub || c.TokenType != identity.TokenIdP {
+			t.Errorf("sub %q: refused token claims = %+v, want the sub kept for the block list", sub, c)
 		}
 		if identity.SubjectFrom(c, st) != nil {
 			t.Errorf("sub %q: a refused token produced a subject", sub)

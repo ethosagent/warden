@@ -2,6 +2,7 @@ package scenarios
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/ethosagent/warden/test/fakes"
@@ -73,5 +74,32 @@ func identitySvcSubjectChallenge(t *testing.T, h *harness.H) {
 	ok := connectChallenge(t, h, basicAuth("session", h.MintUserToken(fakes.Valid("alice", "alice@example.com", "eng"))))
 	if ok.status != http.StatusOK {
 		t.Errorf("ordinary subject: status %d, want 200", ok.status)
+	}
+}
+
+// identitySvcSubjectBlocked: a refused svc: token keeps its claims for the
+// block list, so a user blocked by email who presents an IdP token with a svc:
+// sub is denied user_blocked, not let through unattributed. The event still
+// carries no user fields (stamp writes them only for a valid identity).
+func identitySvcSubjectBlocked(t *testing.T, h *harness.H) {
+	h.Upstream(identityHost)
+	const email = "mallory@example.com"
+	tok := h.MintUserToken(fakes.Valid("svc:team-payments", email, "eng"))
+	h.BlockUser("", email)
+	h.Eventually("the worker denies the blocked user's svc: token", func() bool {
+		st, _ := h.ConnectReplyAt(0, challengeTarget, basicAuth("session", tok))
+		return st == http.StatusForbidden
+	})
+	if st, body := h.ConnectReplyAt(0, challengeTarget, basicAuth("session", tok)); st != http.StatusForbidden || !strings.Contains(body, "user_blocked") {
+		t.Errorf("blocked user with a svc: sub = %d %q, want 403 user_blocked", st, body)
+	}
+	other := h.MintUserToken(fakes.Valid("svc:team-payments", "nobody@example.com", "eng"))
+	if st, _ := h.ConnectReplyAt(0, challengeTarget, basicAuth("session", other)); st != http.StatusOK {
+		t.Errorf("an unblocked svc: token in attribute mode = %d, want 200 (unattributed)", st)
+	}
+	for _, e := range h.Events() {
+		if e.UserSub != "" || e.UserEmail != "" {
+			t.Errorf("event for %q carries user fields sub %q email %q, want none for an invalid identity", e.URL, e.UserSub, e.UserEmail)
+		}
 	}
 }

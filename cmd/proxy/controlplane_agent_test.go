@@ -424,7 +424,7 @@ func TestControlPlaneAgentNoDBNotCreated(t *testing.T) {
 // and serviceOwner through the admin API's validator; an omitted flag keeps
 // the stored value and the audit row names the headless change.
 func TestControlPlaneAgentHeadlessFlags(t *testing.T) {
-	stateDir := newStateDir(t)
+	stateDir := seedStateDir(t, importBaseConfig+auditConfig)
 	jwk, _ := newJWKFile(t, nil)
 	if _, stderr, code := runAgent(t, "register", "--id", "bot", "--jwk-file", jwk, "--groups", "g",
 		"--headless", "--service-owner", "svc:team-payments", "--state-dir", stateDir); code != 0 {
@@ -445,6 +445,21 @@ func TestControlPlaneAgentHeadlessFlags(t *testing.T) {
 	}
 	if r := listAgents(t, stateDir)[0]; r.Headless || r.Owner != "svc:team-payments" {
 		t.Fatalf("after headless=false = %+v", r)
+	}
+	// The audit rows name the headless change: enabled on create, then
+	// nothing on the display-name update, then disabled.
+	rows2 := agentAuditRows(t, stateDir)
+	if len(rows2) != 3 {
+		t.Fatalf("audit rows = %v, want create, update, update", rows2)
+	}
+	for i, want := range []string{`"headless":"enabled"`, "", `"headless":"disabled"`} {
+		has := strings.Contains(rows2[i][2], `"headless"`)
+		switch {
+		case want == "" && has:
+			t.Errorf("row %d names a headless change it did not make: %s", i, rows2[i][2])
+		case want != "" && !strings.Contains(rows2[i][2], want):
+			t.Errorf("row %d details %s lack %s", i, rows2[i][2], want)
+		}
 	}
 }
 
