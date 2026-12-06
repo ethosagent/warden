@@ -430,6 +430,9 @@ type Proxy struct {
 	certCacheCap int
 	dialFunc     func(network, addr string) (net.Conn, error)
 	dialTLS      func(network, addr string, cfg *tls.Config) (*tls.Conn, error)
+	// h2AfterReserve, when set by a white-box test, runs in forwardH2 after the
+	// upstream stream is reserved and before the charge (production: nil).
+	h2AfterReserve func(*http.ClientConn)
 	// safeDial is the dialer behind dialFunc/dialTLS when production built it
 	// (nil under an injected cfg.Dialer). Serve uses it to install the
 	// transparent-mode loop-guard set (#376).

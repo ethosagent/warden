@@ -169,9 +169,9 @@ func setGRPCStatus(h http.Header, prefix string, r grpcRefusal) {
 }
 
 // forwardH2 is forward's HTTP/2 leg: it sends the (stage-mutated) request over
-// the per-connection http2.Transport and installs the response on the scope. An
-// upstream failure is not a policy decision: like the h1 path it is a 502 with no
-// analytics event.
+// the owned upstream connection (h2Upstream) and installs the response on the
+// scope. An upstream failure is not a policy decision: like the h1 path it is a
+// 502 with no analytics event.
 func (p *Proxy) forwardH2(s *requestScope) (endSession bool) {
 	outURL := &url.URL{
 		Scheme:   "https",
@@ -194,8 +194,12 @@ func (p *Proxy) forwardH2(s *requestScope) (endSession bool) {
 	// A stage that buffered or rewrote the body left an exact length; otherwise the
 	// client body streams full-duplex with unknown length.
 	outReq.ContentLength = s.req.ContentLength
+	var rb *h2RetryBody
 	if s.req.Body == nil || s.req.Body == http.NoBody {
 		outReq.Body = http.NoBody
+	} else {
+		rb = &h2RetryBody{rc: s.req.Body}
+		outReq.Body = rb
 	}
 	outReq.Host = s.domain
 
@@ -203,20 +207,40 @@ func (p *Proxy) forwardH2(s *requestScope) (endSession bool) {
 	// limit, THEN send: a stream whose dial the SSRF dialer refuses is never
 	// charged (#759), and a charge that denies writes nothing upstream (no HEADERS
 	// frame, so no swapped secret) and gives the reservation back.
-	cc, err := s.rt.reserve(outURL.Host)
-	if err != nil {
-		// The dialer's error comes back unwrapped, so a dial the SSRF-safe dialer
-		// refused is audited here (#391); ordinary failures remain a plain 502
-		// with no event.
-		p.recordSSRFDeny(s, err)
-		return p.badGateway(s)
-	}
-	if p.chargeUserLimitNow(s) {
-		s.rt.release(cc)
-		return true
-	}
-	resp, err := cc.RoundTrip(outReq)
-	if err != nil {
+	//
+	// A conn can fail between the reserve and the send (GOAWAY, closed by the
+	// upstream's max-requests or max-age; the window includes the charge) or
+	// refuse the stream. net/http's pooled transport retries those; a conn we
+	// own must too, once, and only when the upstream cannot have processed the
+	// request and none of the body was read. chargeUserLimitNow is a no-op the
+	// second time (it clears s.chargeLimit), so a retry is never charged twice.
+	// If the retry's redial is then SSRF-refused the stream was already charged:
+	// the same rare gap as the h1 stale-conn redial in forward.
+	var resp *http.Response
+	for attempt := 0; ; attempt++ {
+		cc, err := s.rt.reserve(s.req.Context(), outURL.Host)
+		if err != nil {
+			// A dial the SSRF-safe dialer refused is audited here (#391);
+			// ordinary failures remain a plain 502 with no event.
+			p.recordSSRFDeny(s, err)
+			rb.closeNow()
+			return p.badGateway(s)
+		}
+		if p.h2AfterReserve != nil {
+			p.h2AfterReserve(cc)
+		}
+		if p.chargeUserLimitNow(s) {
+			s.rt.release(cc)
+			return true
+		}
+		resp, err = cc.RoundTrip(outReq)
+		if err == nil {
+			break
+		}
+		if attempt == 0 && h2NeverProcessed(err) && (rb == nil || rb.unread()) {
+			continue
+		}
+		rb.closeNow()
 		if ref, ok := s.grpcGuard.Refusal(); ok {
 			return p.answerGRPCRefusal(s, ref)
 		}

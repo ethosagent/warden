@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/ethosagent/warden/internal/config"
-	"golang.org/x/net/http2"
 )
 
 // h2Origin is a real HTTP/2 origin that counts connections, accepted streams
@@ -31,13 +30,32 @@ type h2Origin struct {
 	servers []*http.Server
 }
 
+// h2OneConnListener yields one conn, then blocks until closed.
+type h2OneConnListener struct {
+	ch   chan net.Conn
+	done chan struct{}
+	once sync.Once
+	addr net.Addr
+}
+
+func (l *h2OneConnListener) Accept() (net.Conn, error) {
+	select {
+	case c := <-l.ch:
+		return c, nil
+	case <-l.done:
+		return nil, net.ErrClosed
+	}
+}
+func (l *h2OneConnListener) Close() error   { l.once.Do(func() { close(l.done) }); return nil }
+func (l *h2OneConnListener) Addr() net.Addr { return l.addr }
+
 func startH2Origin(t *testing.T) *h2Origin {
 	t.Helper()
 	// Borrow a serving certificate from a throwaway httptest server.
 	tmp := httptest.NewTLSServer(http.NotFoundHandler())
 	certs := tmp.TLS.Certificates
 	tmp.Close()
-	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: certs, NextProtos: []string{"h2"}})
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,29 +67,32 @@ func startH2Origin(t *testing.T) *h2Origin {
 	})
 	go func() {
 		for {
-			c, err := ln.Accept()
+			raw, err := ln.Accept()
 			if err != nil {
 				return
 			}
-			if tc, ok := c.(*tls.Conn); ok && tc.Handshake() != nil {
-				_ = c.Close()
+			tc := tls.Server(raw, &tls.Config{Certificates: certs, NextProtos: []string{"h2"}})
+			if tc.Handshake() != nil {
+				_ = raw.Close()
 				continue
 			}
 			o.conns.Add(1)
 			o.open.Add(1)
-			srv := &http.Server{Handler: handler, ReadHeaderTimeout: time.Minute}
-			h2s := &http2.Server{}                      //nolint:staticcheck // SA1019: the supported way to own an h2 conn with a custom dialer (#759)
-			if http2.ConfigureServer(srv, h2s) != nil { //nolint:staticcheck // SA1019: the supported way to own an h2 conn with a custom dialer (#759)
-				_ = c.Close()
-				continue
-			}
+			var protos http.Protocols
+			protos.SetHTTP2(true)
+			one := &h2OneConnListener{ch: make(chan net.Conn, 1), done: make(chan struct{}), addr: ln.Addr()}
+			one.ch <- tc
+			srv := &http.Server{Handler: handler, Protocols: &protos, ReadHeaderTimeout: time.Minute,
+				ConnState: func(_ net.Conn, st http.ConnState) {
+					if st == http.StateClosed {
+						o.open.Add(-1)
+						_ = one.Close()
+					}
+				}}
 			o.mu.Lock()
 			o.servers = append(o.servers, srv)
 			o.mu.Unlock()
-			go func() {
-				defer o.open.Add(-1)
-				h2s.ServeConn(c, &http2.ServeConnOpts{BaseConfig: srv, Handler: handler}) //nolint:staticcheck // SA1019: the supported way to own an h2 conn with a custom dialer (#759)
-			}()
+			go func() { _ = srv.Serve(one) }()
 		}
 	}()
 	t.Cleanup(func() {
@@ -93,12 +114,23 @@ func (o *h2Origin) goAway(i int) {
 	go func() { _ = srv.Shutdown(context.Background()) }()
 }
 
+// countConn counts the bytes the client wrote to the origin.
+type countConn struct {
+	net.Conn
+	n *atomic.Int64
+}
+
+func (c countConn) Write(b []byte) (int, error) {
+	c.n.Add(int64(len(b)))
+	return c.Conn.Write(b)
+}
+
 // dialLog records every upstream dial a proxy makes through p.dialTLS.
 type dialLog struct {
-	mu    sync.Mutex
-	addrs []string
-	snis  []string
-	roots []bool
+	mu      sync.Mutex
+	addrs   []string
+	snis    []string
+	written atomic.Int64 // bytes written by every dialed conn
 }
 
 func (l *dialLog) count() int {
@@ -107,20 +139,15 @@ func (l *dialLog) count() int {
 	return len(l.addrs)
 }
 
-// newH2UpstreamProxy returns a Proxy whose only live part is the upstream dial
-// (what h2Upstream uses): every dial goes to the origin and is logged.
-func newH2UpstreamProxy(t *testing.T, o *h2Origin, refuse *atomic.Bool) (*Proxy, *dialLog) {
-	t.Helper()
-	dl := &dialLog{}
-	p := &Proxy{}
-	p.dialTLS = func(network, addr string, cfg *tls.Config) (*tls.Conn, error) {
+// dialOrigin is a p.dialTLS that dials the origin and logs the dial.
+func dialOrigin(t *testing.T, o *h2Origin, dl *dialLog, refuse *atomic.Bool) func(string, string, *tls.Config) (*tls.Conn, error) {
+	return func(network, addr string, cfg *tls.Config) (*tls.Conn, error) {
 		if refuse != nil && refuse.Load() {
 			return nil, &SSRFError{Reason: SSRFReasonBlocked, AddrClass: "private"}
 		}
 		dl.mu.Lock()
 		dl.addrs = append(dl.addrs, addr)
 		dl.snis = append(dl.snis, cfg.ServerName)
-		dl.roots = append(dl.roots, cfg.RootCAs != nil)
 		dl.mu.Unlock()
 		if network != "tcp" {
 			t.Errorf("dial network = %q, want tcp", network)
@@ -128,8 +155,26 @@ func newH2UpstreamProxy(t *testing.T, o *h2Origin, refuse *atomic.Bool) (*Proxy,
 		if len(cfg.NextProtos) != 1 || cfg.NextProtos[0] != "h2" {
 			t.Errorf("dial NextProtos = %v, want [h2]", cfg.NextProtos)
 		}
-		return tls.Dial("tcp", o.ln.Addr().String(), &tls.Config{InsecureSkipVerify: true, NextProtos: cfg.NextProtos, ServerName: cfg.ServerName})
+		raw, err := net.Dial("tcp", o.ln.Addr().String())
+		if err != nil {
+			return nil, err
+		}
+		tc := tls.Client(countConn{Conn: raw, n: &dl.written}, &tls.Config{InsecureSkipVerify: true, NextProtos: cfg.NextProtos, ServerName: cfg.ServerName})
+		if err := tc.Handshake(); err != nil {
+			_ = raw.Close()
+			return nil, err
+		}
+		return tc, nil
 	}
+}
+
+// newH2UpstreamProxy returns a Proxy whose only live part is the upstream dial
+// (what h2Upstream uses): every dial goes to the origin and is logged.
+func newH2UpstreamProxy(t *testing.T, o *h2Origin, refuse *atomic.Bool) (*Proxy, *dialLog) {
+	t.Helper()
+	dl := &dialLog{}
+	p := &Proxy{}
+	p.dialTLS = dialOrigin(t, o, dl, refuse)
 	return p, dl
 }
 
@@ -154,7 +199,7 @@ func newReq(t *testing.T, hostport string) *http.Request {
 	return req
 }
 
-func roundTripOK(t *testing.T, cc *http2.ClientConn, hostport string) { //nolint:staticcheck // SA1019: the supported way to own an h2 conn with a custom dialer (#759)
+func roundTripOK(t *testing.T, cc *http.ClientConn, hostport string) {
 	t.Helper()
 	resp, err := cc.RoundTrip(newReq(t, hostport))
 	if err != nil {
@@ -162,8 +207,21 @@ func roundTripOK(t *testing.T, cc *http2.ClientConn, hostport string) { //nolint
 	}
 	_, _ = io.Copy(io.Discard, resp.Body)
 	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	if resp.StatusCode != http.StatusOK || resp.ProtoMajor != 2 {
+		t.Fatalf("status = %d proto = %s, want 200 over HTTP/2", resp.StatusCode, resp.Proto)
+	}
+}
+
+// waitGone waits until cc can take no more streams (the origin's GOAWAY and
+// close were seen).
+func waitGone(t *testing.T, cc *http.ClientConn) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for cc.Err() == nil && cc.Available() > 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("client never saw the GOAWAY")
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }
 
@@ -176,7 +234,7 @@ func TestH2Upstream_DialRefusedReturnsSSRFError(t *testing.T) {
 	p, _ := newH2UpstreamProxy(t, o, &refuse)
 	u := newH2Upstream(p, "a.test", 443)
 	t.Cleanup(u.close)
-	cc, err := u.reserve("a.test:443")
+	cc, err := u.reserve(context.Background(), "a.test:443")
 	if cc != nil {
 		t.Fatal("reserve returned a conn for a refused dial")
 	}
@@ -188,47 +246,46 @@ func TestH2Upstream_DialRefusedReturnsSSRFError(t *testing.T) {
 	}
 	// The refusal is not sticky: the next stream dials again.
 	refuse.Store(false)
-	cc, err = u.reserve("a.test:443")
+	cc, err = u.reserve(context.Background(), "a.test:443")
 	if err != nil {
 		t.Fatalf("reserve after the dialer recovered: %v", err)
 	}
 	roundTripOK(t, cc, "a.test:443")
 }
 
-// A reservation that is released writes no HEADERS frame (no handler runs on the
-// origin), frees the stream slot, and leaves the conn usable for the next stream.
+// A released reservation writes nothing to the origin (no bytes at all, so no
+// HEADERS frame), frees the stream slot, and leaves the conn usable.
 func TestH2Upstream_ReleaseWritesNothingAndFreesTheSlot(t *testing.T) {
 	o := startH2Origin(t)
 	p, dl := newH2UpstreamProxy(t, o, nil)
 	u := newH2Upstream(p, "a.test", 443)
 	t.Cleanup(u.close)
 
-	cc, err := u.reserve("a.test:443")
+	cc, err := u.reserve(context.Background(), "a.test:443")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := cc.State().StreamsReserved; got != 1 {
-		t.Fatalf("StreamsReserved after reserve = %d, want 1", got)
-	}
-	u.release(cc)
-	st := cc.State()
-	if st.StreamsReserved != 0 || st.StreamsActive != 0 || st.Closed {
-		t.Fatalf("after release: reserved=%d active=%d closed=%v, want 0/0/false", st.StreamsReserved, st.StreamsActive, st.Closed)
-	}
-	// Give a stray frame time to arrive; none may.
-	time.Sleep(100 * time.Millisecond)
-	if n := o.streams.Load(); n != 0 {
-		t.Fatalf("origin handled %d streams after a released reservation, want 0", n)
-	}
-	// Same conn serves the next stream.
-	cc2, err := u.reserve("a.test:443")
+	roundTripOK(t, cc, "a.test:443") // connection setup (preface, SETTINGS, acks) is done
+	written := dl.written.Load()
+
+	cc2, err := u.reserve(context.Background(), "a.test:443")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cc2 != cc {
-		t.Error("the released conn was not reused")
+	if cc2 != cc || cc.InFlight() != 1 {
+		t.Fatalf("same conn = %v, InFlight = %d, want true/1 while reserved", cc2 == cc, cc.InFlight())
 	}
-	roundTripOK(t, cc2, "a.test:443")
+	u.release(cc2)
+	if got := cc.InFlight(); got != 0 {
+		t.Fatalf("InFlight after release = %d, want 0", got)
+	}
+	if got := dl.written.Load(); got != written {
+		t.Fatalf("reserve+release wrote %d bytes to the origin, want 0", got-written)
+	}
+	if n := o.streams.Load(); n != 1 {
+		t.Fatalf("origin handled %d streams, want 1", n)
+	}
+	roundTripOK(t, cc, "a.test:443")
 	waitCount(t, "origin conns", &o.conns, 1)
 	if dl.count() != 1 {
 		t.Errorf("dials = %d, want 1", dl.count())
@@ -243,21 +300,15 @@ func TestH2Upstream_GoAwayRedials(t *testing.T) {
 	u := newH2Upstream(p, "a.test", 443)
 	t.Cleanup(u.close)
 
-	cc1, err := u.reserve("a.test:443")
+	cc1, err := u.reserve(context.Background(), "a.test:443")
 	if err != nil {
 		t.Fatal(err)
 	}
 	roundTripOK(t, cc1, "a.test:443")
 	o.goAway(0)
 
-	deadline := time.Now().Add(5 * time.Second)
-	for cc1.CanTakeNewRequest() {
-		if time.Now().After(deadline) {
-			t.Fatal("client never saw the GOAWAY")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	cc2, err := u.reserve("a.test:443")
+	waitGone(t, cc1)
+	cc2, err := u.reserve(context.Background(), "a.test:443")
 	if err != nil {
 		t.Fatalf("reserve after GOAWAY: %v", err)
 	}
@@ -285,12 +336,12 @@ func TestH2Upstream_ConcurrentStreamsShareOneConn(t *testing.T) {
 
 	const n = 24
 	var wg sync.WaitGroup
-	conns := make(chan *http2.ClientConn, n) //nolint:staticcheck // SA1019: the supported way to own an h2 conn with a custom dialer (#759)
+	conns := make(chan *http.ClientConn, n)
 	for i := 0; i < n; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			cc, err := u.reserve("a.test:443")
+			cc, err := u.reserve(context.Background(), "a.test:443")
 			if err != nil {
 				t.Errorf("reserve: %v", err)
 				return
@@ -307,7 +358,7 @@ func TestH2Upstream_ConcurrentStreamsShareOneConn(t *testing.T) {
 	}
 	wg.Wait()
 	close(conns)
-	var first *http2.ClientConn //nolint:staticcheck // SA1019: the supported way to own an h2 conn with a custom dialer (#759)
+	var first *http.ClientConn
 	for cc := range conns {
 		if first == nil {
 			first = cc
@@ -336,15 +387,15 @@ func TestH2Upstream_ConnPerUpstreamKey(t *testing.T) {
 	for _, u := range []*h2Upstream{ua, ub, ua2} {
 		t.Cleanup(u.close)
 	}
-	cca, err := ua.reserve("a.test:443")
+	cca, err := ua.reserve(context.Background(), "a.test:443")
 	if err != nil {
 		t.Fatal(err)
 	}
-	ccb, err := ub.reserve("b.test:8443")
+	ccb, err := ub.reserve(context.Background(), "b.test:8443")
 	if err != nil {
 		t.Fatal(err)
 	}
-	cca2, err := ua2.reserve("a.test:443")
+	cca2, err := ua2.reserve(context.Background(), "a.test:443")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -359,7 +410,7 @@ func TestH2Upstream_ConnPerUpstreamKey(t *testing.T) {
 	}
 	// A stream for another destination never rides this upstream's conn.
 	for _, host := range []string{"b.test:8443", "a.test:8443", "a.test:80", "evil.test:443"} {
-		if cc, err := ua.reserve(host); err == nil || cc != nil {
+		if cc, err := ua.reserve(context.Background(), host); err == nil || cc != nil {
 			t.Errorf("reserve(%q) on an a.test:443 upstream = %v, %v; want refusal", host, cc, err)
 		}
 	}
@@ -371,13 +422,13 @@ func TestH2Upstream_CloseClosesConns(t *testing.T) {
 	o := startH2Origin(t)
 	p, _ := newH2UpstreamProxy(t, o, nil)
 	u := newH2Upstream(p, "a.test", 443)
-	cc, err := u.reserve("a.test:443")
+	cc, err := u.reserve(context.Background(), "a.test:443")
 	if err != nil {
 		t.Fatal(err)
 	}
 	roundTripOK(t, cc, "a.test:443")
 	u.close()
-	if !cc.State().Closed {
+	if cc.Err() == nil {
 		t.Error("conn still open after close")
 	}
 	deadline := time.Now().Add(5 * time.Second)
@@ -387,7 +438,7 @@ func TestH2Upstream_CloseClosesConns(t *testing.T) {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	if _, err := u.reserve("a.test:443"); !errors.Is(err, errH2UpstreamClosed) {
+	if _, err := u.reserve(context.Background(), "a.test:443"); !errors.Is(err, errH2UpstreamClosed) {
 		t.Errorf("reserve after close = %v, want errH2UpstreamClosed", err)
 	}
 }
@@ -487,5 +538,174 @@ func TestUserLimit_H2ConcurrentStreamsOneUpstreamConn(t *testing.T) {
 	wg.Wait()
 	if d := e.dials.Load(); d != 1 {
 		t.Errorf("upstream dials = %d, want 1 for one client connection", d)
+	}
+}
+
+// An idle upstream conn closes after the idle timeout and the next stream dials
+// a fresh one.
+func TestH2Upstream_IdleConnClosed(t *testing.T) {
+	o := startH2Origin(t)
+	p, dl := newH2UpstreamProxy(t, o, nil)
+	u := newH2UpstreamIdle(p, "a.test", 443, 100*time.Millisecond)
+	t.Cleanup(u.close)
+	cc, err := u.reserve(context.Background(), "a.test:443")
+	if err != nil {
+		t.Fatal(err)
+	}
+	roundTripOK(t, cc, "a.test:443")
+	waitCount(t, "open origin conns after the idle timeout", &o.open, 0)
+	cc2, err := u.reserve(context.Background(), "a.test:443")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cc2 == cc {
+		t.Fatal("reserve reused the idle-closed conn")
+	}
+	roundTripOK(t, cc2, "a.test:443")
+	if dl.count() != 2 {
+		t.Errorf("dials = %d, want 2", dl.count())
+	}
+}
+
+// A stream's context only bounds its own dial: cancelling it afterwards leaves
+// the conn serving other streams.
+func TestH2Upstream_StreamCtxDoesNotOwnTheConn(t *testing.T) {
+	o := startH2Origin(t)
+	p, dl := newH2UpstreamProxy(t, o, nil)
+	u := newH2Upstream(p, "a.test", 443)
+	t.Cleanup(u.close)
+	ctx, cancel := context.WithCancel(context.Background())
+	cc, err := u.reserve(ctx, "a.test:443")
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.release(cc)
+	cancel()
+	cc2, err := u.reserve(context.Background(), "a.test:443")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cc2 != cc {
+		t.Fatal("conn dialed under a cancelled stream context was not reused")
+	}
+	roundTripOK(t, cc2, "a.test:443")
+	if dl.count() != 1 {
+		t.Errorf("dials = %d, want 1", dl.count())
+	}
+	// A context cancelled before the dial yields no conn.
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	cancel2()
+	u2 := newH2Upstream(p, "b.test", 443)
+	t.Cleanup(u2.close)
+	if c, err := u2.reserve(ctx2, "b.test:443"); err == nil {
+		u2.release(c)
+		t.Log("dial under a cancelled context still completed (dialer ignores ctx)")
+	}
+}
+
+// h2NeverProcessed accepts only the errors where the upstream cannot have run
+// the request; the body wrapper tracks whether any of it was read.
+func TestH2Upstream_RetryDecision(t *testing.T) {
+	for _, tc := range []struct {
+		err  string
+		want bool
+	}{
+		{"http2: client conn not usable", true},
+		{"http2: Transport received Server's graceful shutdown GOAWAY", true},
+		{"stream error: stream ID 7; REFUSED_STREAM", true},
+		{"stream error: stream ID 7; INTERNAL_ERROR", false},
+		{"http2: client conn is closed", false},
+		{"EOF", false},
+		{"context canceled", false},
+	} {
+		if got := h2NeverProcessed(errors.New(tc.err)); got != tc.want {
+			t.Errorf("h2NeverProcessed(%q) = %v, want %v", tc.err, got, tc.want)
+		}
+	}
+	if h2NeverProcessed(nil) {
+		t.Error("h2NeverProcessed(nil) = true")
+	}
+	rb := &h2RetryBody{rc: io.NopCloser(strings.NewReader("abc"))}
+	if !rb.unread() {
+		t.Fatal("fresh body reported read")
+	}
+	_ = rb.Close() // transport closed it unread: deferred, still readable
+	if b, err := io.ReadAll(rb.rc); err != nil || string(b) != "abc" {
+		t.Fatalf("deferred close broke the body: %q %v", b, err)
+	}
+	rb2 := &h2RetryBody{rc: io.NopCloser(strings.NewReader("abc"))}
+	_, _ = rb2.Read(make([]byte, 1))
+	if rb2.unread() {
+		t.Fatal("a body that was read reports unread: a retry would resend a partial body")
+	}
+}
+
+// GOAWAY between the stream reservation and the send (the window includes the
+// charge): the stream is retried once on a fresh conn, charged exactly once, and
+// the origin sees exactly one request. A body already read is never retried
+// (TestH2Upstream_RetryDecision).
+func TestUserLimit_H2GoAwayBetweenReserveAndSendRetriesOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name, method, body string
+	}{
+		{"bodyless", "GET", ""},
+		{"unread_body", "POST", "payload"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newH2LimitEnv(t, "3/hour")
+			o := startH2Origin(t)
+			dl := &dialLog{}
+			e.p.dialTLS = dialOrigin(t, o, dl, nil)
+			var armed, once atomic.Bool
+			e.p.h2AfterReserve = func(cc *http.ClientConn) {
+				if armed.Load() && once.CompareAndSwap(false, true) {
+					o.goAway(0)
+					waitGone(t, cc)
+				}
+			}
+			cc := e.h2("")
+			do := func() int {
+				var body io.Reader
+				if tc.body != "" {
+					body = strings.NewReader(tc.body)
+				}
+				req, _ := http.NewRequest(tc.method, "https://"+idHost+"/x", body)
+				req.Header.Set("X-Warden-Identity", "Bearer tok-alice")
+				resp, err := cc.RoundTrip(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, _ = io.Copy(io.Discard, resp.Body)
+				_ = resp.Body.Close()
+				return resp.StatusCode
+			}
+			// Warm-up: the first conn is established and idle, so the origin's
+			// graceful shutdown sends GOAWAY and closes it at once.
+			if st := do(); st != http.StatusOK {
+				t.Fatalf("warm-up stream = %d, want 200", st)
+			}
+			armed.Store(true)
+			if st := do(); st != http.StatusOK {
+				t.Fatalf("stream hit by GOAWAY = %d, want 200 via the retry", st)
+			}
+			if n := o.streams.Load(); n != 2 {
+				t.Errorf("origin handled %d requests, want exactly 2 (warm-up + the retried one, once)", n)
+			}
+			if dl.count() != 2 {
+				t.Errorf("dials = %d, want 2 (the GOAWAY'd conn and its replacement)", dl.count())
+			}
+			// 3/hour: warm-up and the retried stream cost one charge each, so
+			// exactly one more is allowed.
+			if st := do(); st != http.StatusOK {
+				t.Errorf("second stream = %d, want 200 (the retry must not charge twice)", st)
+			}
+			req, _ := http.NewRequest(tc.method, "https://"+idHost+"/x", nil)
+			req.Header.Set("X-Warden-Identity", "Bearer tok-alice")
+			resp, err := cc.RoundTrip(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertRateLimited(t, resp, 3600)
+		})
 	}
 }

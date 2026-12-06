@@ -3,14 +3,13 @@ package proxy
 import (
 	"context"
 	"errors"
+	"io"
 	"net"
 	"net/http"
-	"net/url"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
-
-	"golang.org/x/net/http2"
 )
 
 // h2UpstreamIdleTimeout closes an upstream HTTP/2 connection that has carried no
@@ -22,23 +21,23 @@ const h2UpstreamIdleTimeout = 90 * time.Second
 // connection that owns the upstream is gone.
 var errH2UpstreamClosed = errors.New("proxy: h2 upstream closed")
 
-// errH2UpstreamUnusable is returned when a freshly dialed upstream connection
-// cannot take a stream (it was closed or sent GOAWAY before its first request).
+// errH2UpstreamUnusable is returned when a stream is for another destination
+// than this upstream's, or a freshly dialed conn cannot take a stream.
 var errH2UpstreamUnusable = errors.New("proxy: h2 upstream cannot take a new stream")
 
 // h2Upstream owns the upstream HTTP/2 connection(s) of ONE client connection
 // (#759). handleGRPC builds one per client connection, bound to that
 // connection's CONNECT-gated destination (domain:port) and to the TLS config
 // upstreamTLSConfig derives for that domain (SNI, UpstreamRootCAs). Nothing is
-// pooled across client connections, hosts or TLS configs: a ClientConn is only
-// ever used for the destination it was dialed for.
+// pooled across client connections, hosts or TLS configs: a conn is only ever
+// used for the destination it was dialed for.
 //
-// Why it owns the connection instead of letting http2.Transport dial inside
+// Why it owns the connection instead of letting a Transport dial inside
 // RoundTrip: the per-user rate limit must be charged after every refusal a
 // stream can meet, including an SSRF-refused dial, and before any byte of the
 // request is written (the HEADERS frame carries the swapped secrets). So a
 // stream goes reserve (dial if needed) -> charge -> ClientConn.RoundTrip. A
-// charge that denies releases the reservation without writing anything.
+// charge that denies Releases the reservation without writing anything.
 //
 // Streams of this client connection multiplex over one upstream connection; a
 // further one is dialed only when none can take a stream (GOAWAY, closed, the
@@ -47,31 +46,51 @@ var errH2UpstreamUnusable = errors.New("proxy: h2 upstream cannot take a new str
 type h2Upstream struct {
 	p      *Proxy
 	domain string
-	port   int
 	key    string // domain:port, the only destination this upstream dials
-	// rt only builds ClientConns (NewClientConn); it never dials or pools.
-	rt *http2.Transport //nolint:staticcheck // SA1019: the supported way to own an h2 conn with a custom dialer (#759)
+	// tr only builds conns (NewClientConn); its pool is never used. Its dialer
+	// goes through p.dialTLS, so the SSRF checks apply.
+	tr *http.Transport
 
 	mu     sync.Mutex
-	conns  []*http2.ClientConn //nolint:staticcheck // SA1019: the supported way to own an h2 conn with a custom dialer (#759)
+	conns  []*http.ClientConn
 	closed bool
 }
 
 func newH2Upstream(p *Proxy, domain string, port int) *h2Upstream {
-	return &h2Upstream{
-		p:      p,
-		domain: domain,
-		port:   port,
-		key:    net.JoinHostPort(domain, strconv.Itoa(port)),
-		rt:     &http2.Transport{IdleConnTimeout: h2UpstreamIdleTimeout}, //nolint:staticcheck // SA1019: the supported way to own an h2 conn with a custom dialer (#759)
+	return newH2UpstreamIdle(p, domain, port, h2UpstreamIdleTimeout)
+}
+
+func newH2UpstreamIdle(p *Proxy, domain string, port int, idle time.Duration) *h2Upstream {
+	u := &h2Upstream{p: p, domain: domain, key: net.JoinHostPort(domain, strconv.Itoa(port))}
+	var protos http.Protocols
+	protos.SetHTTP2(true)
+	u.tr = &http.Transport{
+		Protocols: &protos,
+		// A proxy relays bytes: never add Accept-Encoding or decode the response.
+		DisableCompression: true,
+		IdleConnTimeout:    idle,
+		// The addr the transport derives is ignored: always the CONNECT-gated
+		// destination, through the SSRF-safe dialer. The tls.Config comes from
+		// upstreamTLSConfig so the assembly-only UpstreamRootCAs override applies
+		// like on every other upstream TLS dial, plus ALPN h2.
+		DialTLSContext: func(_ context.Context, _, _ string) (net.Conn, error) {
+			cfg := p.upstreamTLSConfig(domain)
+			cfg.NextProtos = []string{"h2"}
+			tc, err := p.dialTLS("tcp", u.key, cfg)
+			if err != nil {
+				return nil, err
+			}
+			return tc, nil
+		},
 	}
+	return u
 }
 
 // reserve returns an upstream connection with one stream slot reserved for the
-// caller, dialing (through p.dialTLS, so the SSRF checks apply) when none can
-// take a stream. A dial error is returned unwrapped so recordSSRFDeny can audit
-// it. The caller must follow with RoundTrip on the returned conn or release.
-func (u *h2Upstream) reserve(host string) (*http2.ClientConn, error) { //nolint:staticcheck // SA1019: the supported way to own an h2 conn with a custom dialer (#759)
+// caller, dialing (through p.dialTLS) when none can take a stream. A dial error
+// is returned so recordSSRFDeny can audit it (errors.As). The caller must follow
+// with RoundTrip on the returned conn or release.
+func (u *h2Upstream) reserve(ctx context.Context, host string) (*http.ClientConn, error) {
 	if host != u.key {
 		// Never reuse this destination's connection for another host:port.
 		return nil, errH2UpstreamUnusable
@@ -83,38 +102,19 @@ func (u *h2Upstream) reserve(host string) (*http2.ClientConn, error) { //nolint:
 	}
 	u.pruneLocked()
 	for _, cc := range u.conns {
-		if cc.ReserveNewRequest() {
+		if cc.Reserve() == nil {
 			return cc, nil
 		}
 	}
-	cc, err := u.dialLocked()
+	cc, err := u.tr.NewClientConn(ctx, "https", u.key)
 	if err != nil {
 		return nil, err
 	}
-	if !cc.ReserveNewRequest() {
+	if cc.Reserve() != nil {
 		_ = cc.Close()
 		return nil, errH2UpstreamUnusable
 	}
 	u.conns = append(u.conns, cc)
-	return cc, nil
-}
-
-// dialLocked dials the destination through the SSRF-safe dialer and wraps the
-// conn. The tls.Config comes from upstreamTLSConfig so the assembly-only
-// UpstreamRootCAs override applies like on every other upstream TLS dial, plus
-// ALPN h2 (required for the upstream to speak HTTP/2).
-func (u *h2Upstream) dialLocked() (*http2.ClientConn, error) { //nolint:staticcheck // SA1019: the supported way to own an h2 conn with a custom dialer (#759)
-	cfg := u.p.upstreamTLSConfig(u.domain)
-	cfg.NextProtos = []string{"h2"}
-	tc, err := u.p.dialTLS("tcp", u.key, cfg)
-	if err != nil {
-		return nil, err
-	}
-	cc, err := u.rt.NewClientConn(tc) //nolint:staticcheck // SA1019: the supported way to own an h2 conn with a custom dialer (#759)
-	if err != nil {
-		_ = tc.Close()
-		return nil, err
-	}
 	return cc, nil
 }
 
@@ -124,8 +124,7 @@ func (u *h2Upstream) dialLocked() (*http2.ClientConn, error) { //nolint:staticch
 func (u *h2Upstream) pruneLocked() {
 	kept := u.conns[:0]
 	for _, cc := range u.conns {
-		st := cc.State()
-		if st.Closed || (!cc.CanTakeNewRequest() && st.StreamsActive == 0 && st.StreamsReserved == 0) {
+		if cc.Err() != nil || (cc.Available() == 0 && cc.InFlight() == 0) {
 			_ = cc.Close()
 			continue
 		}
@@ -138,27 +137,7 @@ func (u *h2Upstream) pruneLocked() {
 }
 
 // release gives back the stream slot reserved on cc without sending anything.
-// ClientConn has no public release, and RoundTrip is the only call that
-// consumes a reservation, so it is spent on a request the transport rejects
-// while encoding its headers (an invalid header name), which happens before a
-// stream is created or a frame is written. If the transport ever accepted it,
-// the response is dropped and the connection closed rather than risk a
-// forward that was never charged.
-func (u *h2Upstream) release(cc *http2.ClientConn) { //nolint:staticcheck // SA1019: the supported way to own an h2 conn with a custom dialer (#759)
-	req := &http.Request{
-		Method: http.MethodGet,
-		URL:    &url.URL{Scheme: "https", Host: u.key, Path: "/"},
-		Host:   u.key,
-		Header: http.Header{"Warden Release": {"x"}}, // space: not a valid header name
-	}
-	req = req.WithContext(context.Background())
-	if resp, err := cc.RoundTrip(req); err == nil {
-		if resp.Body != nil {
-			_ = resp.Body.Close()
-		}
-		_ = cc.Close()
-	}
-}
+func (u *h2Upstream) release(cc *http.ClientConn) { cc.Release() }
 
 // close closes every upstream connection and refuses further streams. Called
 // when the client connection ends; in-flight streams of it are already gone.
@@ -170,5 +149,72 @@ func (u *h2Upstream) close() {
 	u.mu.Unlock()
 	for _, cc := range conns {
 		_ = cc.Close()
+	}
+	u.tr.CloseIdleConnections()
+}
+
+// h2NeverProcessed reports whether err from ClientConn.RoundTrip means the
+// upstream did not process the request, so sending it again on a fresh conn
+// cannot duplicate it: the conn was unusable or sent GOAWAY for streams it had
+// not started, or the stream was refused (REFUSED_STREAM). These are the same
+// cases net/http's own h2 transport retries. Its errors are unexported
+// sentinels, so they are matched by their fixed text; the GOAWAY tests fail if
+// a toolchain changes it (the retry then stops happening, never misfires).
+func h2NeverProcessed(err error) bool {
+	if err == nil {
+		return false
+	}
+	m := err.Error()
+	return m == "http2: client conn not usable" ||
+		m == "http2: Transport received Server's graceful shutdown GOAWAY" ||
+		(strings.HasPrefix(m, "stream error: stream ID ") && strings.HasSuffix(m, "; REFUSED_STREAM"))
+}
+
+// h2RetryBody wraps a request body so forwardH2 knows whether the transport read
+// any of it, and keeps a body the transport closed unread usable for one retry:
+// Close before the first Read is deferred (closeNow closes it for real once
+// the retry decision is made).
+type h2RetryBody struct {
+	rc io.ReadCloser
+
+	mu       sync.Mutex
+	read     bool
+	closeReq bool
+}
+
+func (b *h2RetryBody) Read(p []byte) (int, error) {
+	b.mu.Lock()
+	b.read = true
+	b.mu.Unlock()
+	return b.rc.Read(p)
+}
+
+func (b *h2RetryBody) Close() error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !b.read {
+		b.closeReq = true
+		return nil
+	}
+	return b.rc.Close()
+}
+
+// unread reports that no byte of the body was consumed.
+func (b *h2RetryBody) unread() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return !b.read
+}
+
+// closeNow closes the body for real if the transport asked for it.
+func (b *h2RetryBody) closeNow() {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	req := b.closeReq
+	b.mu.Unlock()
+	if req {
+		_ = b.rc.Close()
 	}
 }
