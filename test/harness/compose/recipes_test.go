@@ -317,7 +317,7 @@ func TestControlPlaneRecipeUsesWorkerCerts(t *testing.T) {
 // The shared worker configs name the in-container variable, so two workers can
 // share one file and still hold different tokens.
 func TestWorkerConfigsUseWorkerTokenEnv(t *testing.T) {
-	for _, name := range []string{"config.e2e-worker.yaml", "config.e2e-worker-transparent.yaml", "config.e2e-identity-worker.yaml"} {
+	for _, name := range []string{"config.e2e-worker.yaml", "config.e2e-worker-transparent.yaml", "config.e2e-identity-worker.yaml", "config.ethos-worker.yaml"} {
 		raw, err := os.ReadFile("../../../configs/" + name)
 		if err != nil {
 			t.Fatal(err)
