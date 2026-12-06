@@ -5,6 +5,8 @@ and the Docker Compose isolation proof.
 
 ## Unit tests
 
+`node` must be on your PATH for the full suite (`go test ./...`, `make check`): the Activity CSV export is browser JavaScript, and its tests run that code under node.
+
 Run the full test suite with the race detector:
 
 ```sh

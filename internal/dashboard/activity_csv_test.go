@@ -12,6 +12,12 @@ import (
 // node against evs, returning the parsed records. The export is client-side
 // JS, so this is the only way to exercise the real code.
 func runActivityCSV(t *testing.T, evs []map[string]any) [][]string {
+	recs, _ := runActivityCSVRaw(t, evs)
+	return recs
+}
+
+// runActivityCSVRaw also returns node's raw stdout.
+func runActivityCSVRaw(t *testing.T, evs []map[string]any) ([][]string, string) {
 	t.Helper()
 	node, err := exec.LookPath("node")
 	if err != nil {
@@ -39,7 +45,7 @@ func runActivityCSV(t *testing.T, evs []map[string]any) [][]string {
 	if err != nil {
 		t.Fatalf("output is not valid CSV: %v\n%s", err, out)
 	}
-	return recs
+	return recs, string(out)
 }
 
 func TestActivityCSVUserColumns(t *testing.T) {
@@ -52,8 +58,8 @@ func TestActivityCSVUserColumns(t *testing.T) {
 	for i, n := range h {
 		col[n] = i
 	}
-	if h[2] != "user_sub" || h[3] != "user_email" {
-		t.Fatalf("header = %v, want user_sub,user_email after ProxyID", h)
+	if n := len(h); h[n-2] != "user_sub" || h[n-1] != "user_email" || h[1] != "ProxyID" || h[2] != "Method" {
+		t.Fatalf("header = %v, want user_sub,user_email appended last", h)
 	}
 	if recs[1][col["user_sub"]] != "sub-1" || recs[1][col["user_email"]] != "a@corp" {
 		t.Errorf("user cols = %q,%q", recs[1][col["user_sub"]], recs[1][col["user_email"]])
@@ -69,7 +75,7 @@ func TestActivityCSVUserColumns(t *testing.T) {
 }
 
 func TestActivityCSVFormulaInjection(t *testing.T) {
-	payloads := []string{"=1+1", "+cmd|' /C calc'!A0", "-2+3", "@SUM(A1)", "\t=1", "\r=1"}
+	payloads := []string{"=1+1", " =1+1", "\t =1", "+cmd|' /C calc'!A0", "-2+3", "@SUM(A1)", "\t=1", "\r=1"}
 	for _, p := range payloads {
 		recs := runActivityCSV(t, []map[string]any{{
 			"Timestamp": "t", "Decision": "deny", "ProxyID": p, "user_sub": p, "user_email": p,
@@ -102,7 +108,18 @@ func TestActivityCSVEscaping(t *testing.T) {
 		t.Fatalf("records = %d, want 2 (newlines must stay inside quoted cell)", len(recs))
 	}
 	// encoding/csv folds \r\n inside quoted fields to \n when reading.
-	if recs[1][3] != strings.ReplaceAll(tricky, "\r\n", "\n") || recs[1][2] != "s,1" {
-		t.Errorf("round trip failed: %q %q", recs[1][2], recs[1][3])
+	if recs[1][len(recs[0])-1] != strings.ReplaceAll(tricky, "\r\n", "\n") || recs[1][len(recs[0])-2] != "s,1" {
+		t.Errorf("round trip failed: %q %q", recs[1][len(recs[0])-2], recs[1][len(recs[0])-1])
+	}
+}
+
+// A bare CR in a non-leading position must be quoted in the raw output;
+// encoding/csv reads a lone CR back either way, so assert on the raw text.
+func TestActivityCSVBareCRQuoted(t *testing.T) {
+	_, raw := runActivityCSVRaw(t, []map[string]any{{
+		"Timestamp": "t", "Decision": "allow", "Domain": "ok.test", "user_email": "a\rb",
+	}})
+	if !strings.Contains(raw, "\"a\rb\"") {
+		t.Errorf("bare-CR cell not quoted in raw output: %q", raw)
 	}
 }
