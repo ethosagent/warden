@@ -145,6 +145,9 @@ type H struct {
 	// scopedAllow (WithScopedAllow) extends the control plane's boot YAML;
 	// closers run at cleanup, before the leak check.
 	scopedAllow []scopedAllowSpec
+	// ratedAllow (WithRatedAllow) are rate-limited allow entries appended to
+	// the control plane's boot YAML, in order.
+	ratedAllow []ratedAllowSpec
 	// userLimits (WithUserLimits) adds per-user limit rules to the boot YAML.
 	userLimits *userLimitsSpec
 	closers    []func()
@@ -947,6 +950,12 @@ func (h *H) writeCPConfig() string {
 	}
 	for _, sc := range h.scopedAllow {
 		fmt.Fprintf(&b, "    - domain: %s\n      groups: [%s]\n", sc.domain, strings.Join(sc.groups, ", "))
+	}
+	for _, ra := range h.ratedAllow {
+		fmt.Fprintf(&b, "    - domain: %s\n      rateLimit: %s\n", ra.domain, ra.rateLimit)
+		if len(ra.methods) > 0 {
+			fmt.Fprintf(&b, "      methods: [%s]\n", strings.Join(ra.methods, ", "))
+		}
 	}
 	b.WriteString(h.userLimitsYAML())
 	b.WriteString(h.identityYAML())

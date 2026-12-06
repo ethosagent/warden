@@ -57,11 +57,12 @@ type Classification struct {
 
 // Classify decides whether going from base to draft widens access or changes
 // where credentials go. It is pure and deterministic: no I/O. The order of
-// entries in either doc does not change the result, except for a destination
-// with a shared rate bucket (two or more rate-limited unscoped entries on one
-// host and port), where the evaluator's entry order decides which entry opens
-// the bucket and so any reorder is reported (allow.rate_relaxed); #648 tracks
-// fixing that in the evaluator. There is no regex or wildcard containment
+// entries in either doc does not change the result, except that two edits stay
+// widening for old workers (#648 version skew, see sharedBucketReasons): a
+// reorder of rate-limited unscoped entries on one host and port, and an
+// unscoped rated entry gaining a scope. Current workers give every rated entry
+// its own bucket, so there the sum of the limits of the entries that admit a
+// class of request bounds it whatever the order. There is no regex or wildcard containment
 // analysis: an allow key that is new is widening however narrow it looks.
 // Anything it does not recognise counts as widening.
 func Classify(base, draft Doc) Classification {
@@ -255,9 +256,10 @@ func classifyAllow(base, draft []config.AllowlistEntry) []Reason {
 				reasons = append(reasons, Reason{CodeAllowAdded, path, detail})
 				continue
 			}
-			// Each scoped entry owns a rate bucket and an exhausted one falls
-			// through to the next entry, so one removed rate-limited entry may
-			// justify only ONE added rate-limited entry: pair 1:1.
+			// Each rate-limited entry owns a bucket and an exhausted one falls
+			// through to the next entry, so a new rated entry ADDS capacity for
+			// the requests it admits: one removed rate-limited entry may justify
+			// only ONE added rate-limited entry: pair 1:1.
 			needsOwn := a.e.RateLimit != ""
 			match := -1
 			var best []string
@@ -305,8 +307,10 @@ func constrained(e config.AllowlistEntry) bool {
 // the removed entry r on the same domain and port; none means a is no wider.
 func widenedBy(a, r config.AllowlistEntry) []string {
 	var codes []string
-	// A rate-limited entry that gains a scope gets a bucket of its own, so a
-	// new scope can multiply the effective rate: report it as relaxed.
+	// Version skew (#648): on a worker older than the per-entry buckets, a
+	// rate-limited entry that gains a scope gets a bucket of its own, so a new
+	// scope can multiply the effective rate. Current workers do not, but keep
+	// this until workers older than #648 are unsupported (fail closed).
 	if a.RateLimit != "" && r.RateLimit != "" && scoped(a) && !scoped(r) {
 		codes = append(codes, CodeAllowRateRelaxed)
 	}
@@ -427,15 +431,23 @@ func classifyDeny(base, draft []config.DenylistEntry) []Reason {
 	return reasons
 }
 
-// sharedBucketReasons covers the unscoped rate buckets. Unscoped entries with
+// sharedBucketReasons is a VERSION-SKEW guard for #648, not current evaluator
+// semantics. The control plane (which runs this classifier) is upgraded before
+// the workers, and a worker older than #648 still shares one bucket among
+// unscoped rated entries with the same normalised domain and effective port.
+// Current workers give every rated entry its own bucket, but until workers
+// older than that change are unsupported the classifier must not be looser
+// than the old evaluator, so it keeps the old rule (fail closed). It may be
+// removed, with the scope-gain rule in widenedBy, once those workers are gone.
+// On an old worker, unscoped entries with
 // the same normalised domain and effective port (port 0 draws on both 443 and
 // 80; "D.com" and "d.com" are one) share ONE bucket: whichever entry opens it
 // sets the window, and a request that fails one entry and falls through to
 // the next is charged again. So when such a bucket holds two or more
 // rate-limited entries on either side, any change to the bucket's set of
 // entries can change every member's effective rate, and entries cannot be
-// judged one at a time: report allow.rate_relaxed. The evaluator's semantics
-// are not changed; this errs on the side of a second person.
+// judged one at a time: report allow.rate_relaxed. This errs on the side of a
+// second person.
 func sharedBucketReasons(base, draft []config.AllowlistEntry) []Reason {
 	group := func(es []config.AllowlistEntry) map[string][]string {
 		m := map[string][]string{}
@@ -471,7 +483,7 @@ func sharedBucketReasons(base, draft []config.AllowlistEntry) []Reason {
 	// shared bucket sets its window. So for a host and port with a shared
 	// bucket the ordered sequence of every entry that could match it must be
 	// unchanged. Not modelled: any difference, including a reorder, is
-	// reported (#648 tracks fixing the evaluator so order stops mattering).
+	// reported (old workers only).
 	for k := range union(bg, dg) {
 		if len(bg[k]) < 2 && len(dg[k]) < 2 {
 			continue

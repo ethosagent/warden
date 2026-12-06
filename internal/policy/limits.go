@@ -22,13 +22,13 @@ func TimeWindowHours(s string) (uint32, error) {
 	return mask, nil
 }
 
-// RateBucketKeys returns the rate bucket key(s) an unscoped rate-limited
-// allow entry draws on, normalised exactly as the evaluator does (case and
+// RateBucketKeys returns the destination part(s) of the bucket key a
+// rate-limited allow entry draws on, normalised as the evaluator does (case and
 // trailing dots on non-regex patterns; the scheme default port when the entry
-// has none, which is both 443 and 80). Unscoped entries with equal keys share
-// ONE bucket and whichever opens it sets the window; scoped entries each own a
-// bucket and never share. The approvals classifier uses this to tell when a
-// change to one entry can change another's effective rate.
+// has none, which is both 443 and 80). Current workers give every rated entry
+// its own bucket ("#<index>|" plus this key), but workers older than #648 share
+// one bucket among unscoped entries with equal keys. The approvals classifier
+// uses it to stay fail-closed for those workers until they are unsupported.
 func RateBucketKeys(domain string, port int) []string {
 	if port != 0 {
 		return []string{rateBucketKey(domain, port)}

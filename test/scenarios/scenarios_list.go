@@ -248,6 +248,9 @@ var All = slices.Concat(
 		{Name: "scoped_policy_legacy_worker_denied", Opts: []harness.Option{harness.WithLegacyWireWorkers(), harness.WithAllowingFakeJudge()}, Run: scopedPolicyLegacyWorkerDenied},
 		{Name: "scoped_policy_fleet_flag", Opts: []harness.Option{harness.Fleet(1)}, Run: scopedPolicyFleetFlag},
 		{Name: "scoped_policy_replay_affected_users", Opts: identityOpts(), Run: scopedPolicyReplayAffectedUsers},
+		// Per-entry rate buckets (#648): two rate-limited allow entries for one
+		// host spend separate budgets, each with its own limit.
+		{Name: "rate_entries_independent", Opts: rateEntriesOpts(), Run: rateEntriesIndependent},
 		// Per-user rate limits (W-P3-PUL-09): every request is charged with its
 		// own verified subject, so two users on one client have two budgets, a
 		// token-less request uses the anonymous rule, and only the user over the

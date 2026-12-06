@@ -312,7 +312,20 @@ func TestClassifyRateLimitSplitting(t *testing.T) {
 	}{
 		{"one rated entry split by methods", docA(r10(eng)), docA(r10(get(eng, "GET")), r10(get(eng, "GET", "POST"))), true},
 		{"unscoped rated split by groups", docA(r10(allow("a.com", 443))), docA(r10(eng), r10(ops)), true},
+		// Version skew (#648): current workers give every rated entry its own
+		// bucket, but a worker older than that gives a scoped entry a bucket of
+		// its own, so a gained scope can multiply the rate there. Stay widening
+		// until workers older than #648 are unsupported.
 		{"unscoped rated gains one scope", docA(r10(allow("a.com", 443))), docA(r10(eng)), true},
+		// #648 per-entry buckets, unscoped.
+		{"unscoped rated duplicated adds a bucket", docA(r10(allow("a.com", 443))), docA(r10(allow("a.com", 443)), r10(allow("a.com", 443))), true},
+		{"unscoped rated split by methods", docA(r10(allow("a.com", 443))), docA(r10(get(allow("a.com", 443), "GET")), r10(get(allow("a.com", 443), "POST"))), true},
+		{"new rated entry beside a rated entry", docA(r10(allow("a.com", 443))), docA(r10(allow("a.com", 443)), withRate(get(allow("a.com", 443), "GET"), "1/hour")), true},
+		// Reorder: no-op for current workers, but old workers share a bucket and
+		// the first entry sets its window (#648 version skew): widening.
+		{"unscoped rated entries reordered", docA(withRate(allow("a.com", 443), "1/minute"), withRate(get(allow("a.com", 443), "GET"), "3/minute")), docA(withRate(get(allow("a.com", 443), "GET"), "3/minute"), withRate(allow("a.com", 443), "1/minute")), true},
+		{"one of two unscoped rated entries tightened", docA(r10(get(allow("a.com", 443), "GET")), r10(get(allow("a.com", 443), "POST"))), docA(withRate(get(allow("a.com", 443), "GET"), "1/minute"), r10(get(allow("a.com", 443), "POST"))), true}, // over-strict: any change in a shared group is flagged while pre-#648 workers may run
+		{"one of two unscoped rated entries relaxed", docA(r10(get(allow("a.com", 443), "GET")), r10(get(allow("a.com", 443), "POST"))), docA(withRate(get(allow("a.com", 443), "GET"), "60/hour"), r10(get(allow("a.com", 443), "POST"))), true},
 		{"one rated entry narrowed 1:1", docA(r10(eng)), docA(r10(get(eng, "GET"))), false},
 		{"two rated entries each narrowed 1:1", docA(r10(eng), r10(ops)), docA(r10(get(eng, "GET")), r10(get(ops, "GET"))), false},
 		{"unlimited base split into rated entries", docA(allow("a.com", 443)), docA(r10(eng), r10(ops)), false},
@@ -323,8 +336,11 @@ func TestClassifyRateLimitSplitting(t *testing.T) {
 			if got.Widening != tc.widening {
 				t.Fatalf("widening = %v: %+v", got.Widening, got)
 			}
-			if tc.widening && !slicesContains(codes(got), CodeAllowRateRelaxed) {
-				t.Fatalf("want %s: %+v", CodeAllowRateRelaxed, got.Reasons)
+			// A rated entry added next to an unchanged one is allow.added (a new
+			// entry for the destination adds a bucket); every other widening here
+			// is a rate relaxation.
+			if tc.widening && !slicesContains(codes(got), CodeAllowRateRelaxed) && !slicesContains(codes(got), CodeAllowAdded) {
+				t.Fatalf("want %s or %s: %+v", CodeAllowRateRelaxed, CodeAllowAdded, got.Reasons)
 			}
 		})
 	}
