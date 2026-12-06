@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -503,5 +504,88 @@ func BenchmarkBlockStage(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		_ = p.blockStage(s)
+	}
+}
+
+// markSessionsClosing sets closing on every registered session without running
+// the closers or writing a deny event: the window #808 describes, between
+// markLocked and the closers.
+func markSessionsClosing(p *Proxy) int {
+	p.sessions.mu.Lock()
+	defer p.sessions.mu.Unlock()
+	n := 0
+	for s := range p.sessions.all {
+		s.closing = true
+		n++
+	}
+	return n
+}
+
+// TestH2_StreamOnClosingSessionIsResetNotForwarded (#808): a stream opened
+// after the session is marked closing, before its closers run, is reset: it
+// reaches no upstream and records no allow.
+func TestH2_StreamOnClosingSessionIsResetNotForwarded(t *testing.T) {
+	for _, grpc := range []bool{false, true} {
+		name := "h2"
+		if grpc {
+			name = "grpc"
+		}
+		t.Run(name, func(t *testing.T) {
+			e := newBlockEnv(t, IdentityModeAttribute)
+			cc := e.h2("Proxy-Authorization: " + basicAuth("tok-u1") + "\r\n")
+			if st := h2Get(t, cc, nil); st != 200 {
+				t.Fatalf("first stream status = %d, want 200", st)
+			}
+			before := len(e.store.snapshot())
+			if n := markSessionsClosing(e.p); n != 1 {
+				t.Fatalf("marked %d sessions, want 1", n)
+			}
+			method, body := "GET", io.Reader(nil)
+			if grpc {
+				method, body = "POST", strings.NewReader("")
+			}
+			req, _ := http.NewRequest(method, "https://"+idHost+"/pkg.Svc/M", body)
+			if grpc {
+				req.Header.Set("Content-Type", "application/grpc")
+				req.Header.Set("TE", "trailers")
+			}
+			resp, err := cc.RoundTrip(req)
+			if err == nil {
+				_ = resp.Body.Close()
+				t.Fatalf("stream on a closing session answered %d, want a reset", resp.StatusCode)
+			}
+			if n := e.be.requests(); n != 1 {
+				t.Errorf("upstream saw %d requests, want 1", n)
+			}
+			if got := len(e.store.snapshot()); got != before {
+				t.Errorf("events = %+v, want none recorded for the reset stream", e.store.snapshot())
+			}
+		})
+	}
+}
+
+// TestBlockStage_BindCutRefuses (#808): when bind reports the session already
+// cut, blockStage must end the request with a 403 and no second event.
+func TestBlockStage_BindCutRefuses(t *testing.T) {
+	e := newBlockEnv(t, IdentityModeAttribute)
+	rec := httptest.NewRecorder()
+	sess := e.p.sessions.newSession("http2", idHost, 443, true, io.NopCloser(strings.NewReader("")))
+	claims := identity.Claims{Sub: "u1"}
+	ci := connIdentity{Claims: claims, Status: identity.StatusValid}
+	sess.bindForRequests(ci)
+	markSessionsClosing(e.p)
+	s := &requestScope{
+		out: h2Sink{w: rec}, proto: "http2", domain: idHost, port: 443,
+		req: httptest.NewRequest("GET", "https://"+idHost+"/x", nil), reqStart: time.Now(),
+		ci: ci, idClaims: claims, idStatus: identity.StatusValid, sess: sess,
+	}
+	if !e.p.blockStage(s) {
+		t.Fatal("blockStage let a request on a cut session through")
+	}
+	if rec.Code != http.StatusForbidden {
+		t.Errorf("status = %d, want 403", rec.Code)
+	}
+	if evs := e.store.snapshot(); len(evs) != 0 {
+		t.Errorf("events = %+v, want none (the cut writes the session's deny)", evs)
 	}
 }

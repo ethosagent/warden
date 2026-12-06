@@ -94,6 +94,15 @@ func (p *Proxy) serveGRPCStream(w http.ResponseWriter, r *http.Request, rt *h2Up
 	}
 	p.reach(path)
 
+	// A cut already matched this session (the registry sets closing before the
+	// closers run, after onCut wrote the deny event): a stream opened in that
+	// window must not be forwarded or recorded allowed. Reset it, exactly as
+	// the HTTP/1 path drops a request that arrives on a closing session.
+	if sess.isClosing() {
+		_ = r.Body.Close()
+		panic(http.ErrAbortHandler)
+	}
+
 	s := &requestScope{
 		out:        h2Sink{w: w},
 		rt:         rt,

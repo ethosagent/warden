@@ -47,8 +47,11 @@ func (p *Proxy) blockStage(s *requestScope) (endSession bool) {
 	if !p.claimsBlocked(s.idClaims) && (connSame || !p.claimsBlocked(s.ci.Claims)) && !p.claimsBlocked(s.idHeaderClaims) {
 		// Not blocked now: register the session under every identity this request
 		// carried, so a later block can cut it (an anonymous request binds nothing).
-		s.sess.bind(s.ci)
-		s.sess.bind(connIdentity{Claims: s.idClaims, Status: s.idStatus, zone: s.ci.zone, cert: s.ci.cert})
+		// bind reports a session a cut already matched (a block applied between
+		// the claimsBlocked check and here): never forward for it. The cut wrote
+		// the session's deny event, so write no second one and no allow: just refuse.
+		cut := s.sess.bind(s.ci)
+		cut = s.sess.bind(connIdentity{Claims: s.idClaims, Status: s.idStatus, zone: s.ci.zone, cert: s.ci.cert}) || cut
 		// A Warden token that arrived only in X-Warden-Identity (a transparent leg)
 		// has no CONNECT to arm the session: arm it from the first request that
 		// resolves to one, before any WebSocket 101 or h2 stream body runs.
@@ -56,7 +59,11 @@ func (p *Proxy) blockStage(s *requestScope) (endSession bool) {
 			p.armExpiry(s.sess, connIdentity{Claims: s.idClaims, Status: identity.StatusValid, Expiry: s.idClaims.Expiry, zone: s.ci.zone, cert: s.ci.cert}, false)
 		}
 		// idHeaderClaims is only ever set from a header that verified valid.
-		s.sess.bind(connIdentity{Claims: s.idHeaderClaims, Status: identity.StatusValid, zone: s.ci.zone, cert: s.ci.cert})
+		cut = s.sess.bind(connIdentity{Claims: s.idHeaderClaims, Status: identity.StatusValid, zone: s.ci.zone, cert: s.ci.cert}) || cut
+		if cut {
+			s.out.errorJSON(http.StatusForbidden, userBlockedBody)
+			return true
+		}
 		return false
 	}
 	p.emitDeny(s, denyreason.UserBlocked, denyExtra{LatencyMs: s.latencyMs()})
