@@ -98,7 +98,7 @@ func TestIndexAgentsTab(t *testing.T) {
 		`document.getElementById('ag-headless').checked=!!(a&&a.headlessEnabled)`,
 		`headlessEnabled:document.getElementById('ag-headless').checked`,
 		`serviceOwner:document.getElementById('ag-owner').value.trim()`,
-		`'service ('+(a.serviceOwner||'')+')'`,
+		`agServiceBadge(a.serviceOwner)`,
 	} {
 		if !strings.Contains(js, want) {
 			t.Errorf("agents script lacks %q", want)
@@ -149,5 +149,35 @@ func TestIndexAgentsTabMachineCerts(t *testing.T) {
 		if !strings.Contains(script, want) {
 			t.Errorf("the agents script lacks %q", want)
 		}
+	}
+}
+
+// TestIndexServicePrincipalBadgeShared pins #792: the "service (svc:...)" badge
+// is one helper (agServiceBadge, in the Agents script) used by the Agents tab
+// and by every view that shows a user: the fleet usage table, Top users and
+// Activity. A svc: sub with no email shows the badge; anyone else shows text.
+func TestIndexServicePrincipalBadgeShared(t *testing.T) {
+	html := servedIndex(t)
+	for _, want := range []string{
+		// The one helper, in the Agents block, and its use by the Agents list.
+		`function agServiceBadge(owner,tag){ return agEl(tag||'div','service ('+(owner||'')+')','pill p-allow'); }`,
+		`co.appendChild(agServiceBadge(a.serviceOwner));`,
+		// The shared user-cell setter and the svc: test.
+		`function isServiceSub(sub){ return typeof sub==='string' && sub.indexOf('svc:')===0; }`,
+		`if(isServiceSub(sub) && !email){ td.textContent=''; td.appendChild(agServiceBadge(sub,'span')); }`,
+		// The three views route through it.
+		`else setUserCell(who, u.email, u.sub);`,
+		`const who=usageCell(tr, '', 'mono'); setUserCell(who, u.email, u.sub);`,
+		`setUserCell(ut, e.user_email, e.user_sub)`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("index.html lacks %q", want)
+		}
+	}
+	if !strings.Contains(agentsBlock(t, html), "function agServiceBadge(") {
+		t.Error("agServiceBadge must live in the Agents block, next to agEl")
+	}
+	if n := strings.Count(html, `'service ('+`); n != 1 {
+		t.Errorf("%d places build the service badge text, want exactly 1 (the helper)", n)
 	}
 }

@@ -2002,6 +2002,15 @@ function renderOverview(d){
 function userCell(email, sub){
   return email || sub || '';
 }
+/* isServiceSub: a headless token's sub is a svc:<name> service principal (#377); no IdP user can have one. */
+function isServiceSub(sub){ return typeof sub==='string' && sub.indexOf('svc:')===0; }
+/* setUserCell fills a user table cell. A service principal (no email) shows the Agents tab badge, built
+   with textContent like every other claim value; anyone else shows the email or sub as text. */
+function setUserCell(td, email, sub){
+  if(isServiceSub(sub) && !email){ td.textContent=''; td.appendChild(agServiceBadge(sub,'span')); }
+  else td.textContent=userCell(email, sub);
+  if(email&&sub) td.title=sub;
+}
 function renderTopUsers(users){
   const body=document.getElementById('topUsersBody'); if(!body) return;
   const sub=document.getElementById('topUsersSub');
@@ -2017,7 +2026,7 @@ function renderTopUsers(users){
     const tr=document.createElement('tr');
     const who=document.createElement('td'); who.className='mono';
     if(u.unattributed){ who.textContent='(unattributed)'; who.classList.add('muted'); }
-    else { who.textContent=userCell(u.email, u.sub); if(u.email&&u.sub) who.title=u.sub; }
+    else setUserCell(who, u.email, u.sub);
     const n=document.createElement('td'); n.className='num'; n.textContent=fmtNum(u.count||0);
     const dn=document.createElement('td'); dn.className='num'; dn.textContent=fmtNum(u.denied||0);
     tr.appendChild(who); tr.appendChild(n); tr.appendChild(dn);
@@ -2178,7 +2187,7 @@ function renderActivity(){
     // User cell: claim values go in via textContent, never through the innerHTML above.
     const ut=document.createElement('td'); ut.className='mono';
     const who=userCell(e.user_email, e.user_sub);
-    if(who){ ut.textContent=who; if(e.user_email&&e.user_sub) ut.title=e.user_sub; }
+    if(who){ setUserCell(ut, e.user_email, e.user_sub); }
     else { ut.className='muted'; ut.textContent='—'; }
     tr.insertBefore(ut, tr.children[2]);
     body.appendChild(tr);
@@ -2437,7 +2446,7 @@ function renderUsage(d){
   }
   users.forEach(u=>{
     const tr=document.createElement('tr');
-    const who=usageCell(tr, userCell(u.email, u.sub), 'mono'); if(u.email&&u.sub) who.title=u.sub;
+    const who=usageCell(tr, '', 'mono'); setUserCell(who, u.email, u.sub);
     usageCell(tr, fmtNum(u.requests), 'num');
     usageCell(tr, usageDeniesText(u.denies));
     usageCell(tr, usd(u.costUSD), 'num');
@@ -2720,6 +2729,9 @@ function agEl(tag,text,cls){
   if(cls) e.className=cls;
   return e;
 }
+/* agServiceBadge: the "service (svc:...)" pill for a service principal. The Agents tab, the fleet usage view,
+   Top users and Activity all render it, so a service principal looks the same everywhere. */
+function agServiceBadge(owner,tag){ return agEl(tag||'div','service ('+(owner||'')+')','pill p-allow'); }
 function agMsg(text){ const m=document.getElementById('ag-msg'); if(!m) return; m.style.display=text?'':'none'; m.textContent=text||''; }
 function agFormErr(text){ const m=document.getElementById('ag-form-err'); m.style.display=text?'':'none'; m.textContent=text||''; }
 function agSplit(v){ return v.split(',').map(x=>x.trim()).filter(x=>x); }
@@ -2793,7 +2805,7 @@ function agRenderList(){
     const tr=agEl('tr');
     const c0=agEl('td'); c0.appendChild(agEl('b',a.displayName||a.id)); c0.appendChild(agEl('div',a.id,'mono muted')); tr.appendChild(c0);
     const co=agEl('td',a.ownerEmail||'—');
-    if(a.headlessEnabled){ co.appendChild(agEl('div','service ('+(a.serviceOwner||'')+')','pill p-allow')); }
+    if(a.headlessEnabled){ co.appendChild(agServiceBadge(a.serviceOwner)); }
     tr.appendChild(co);
     tr.appendChild(agEl('td',(a.allowedGroups||[]).join(', ')||'—'));
     tr.appendChild(agEl('td',(a.allowedScopes||[]).join(', ')||'—'));

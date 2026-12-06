@@ -78,7 +78,8 @@ fails without them; items 5-6 are not checked but the service is not useful with
 5. **At least one registered agent** with a public key and `allowed_groups`:
    `warden control-plane agent register --state-dir D --id ID --jwk-file F --groups G`
    (`warden identity enroll --agent-id ID` creates the key and prints the public
-   JWK). An agent with no matching group gets `unauthorized_client`.
+   JWK). An agent with no matching group gets `unauthorized_client`. For headless
+   issuance add `--headless --service-owner svc:<name>` to `register`, or to `update --revision N`.
 6. **Bundles and require mode, if workers enforce.** Set `--bundles=offer|require`
    and pin the bundle keys, so workers get the token keys and `tokenIssuer` from
    the signed bundle. See [signed bundles](control-plane.md#signed-bundles---bundles)
@@ -319,9 +320,12 @@ A `svc:` subject cannot collide with an IdP subject: registration refuses a serv
 does not match `^svc:[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$`, and nobody can ask an IdP to start a
 subject with `svc:` through this API. The exchange also refuses a human subject token whose
 subject starts with `svc:` (`subject_invalid`), so a person can never share a service owner's
-block entry or limits.
-The console's Agents tab marks a headless agent with a "service (svc:...)" badge. Other views
-(fleet, dashboard top users) do not yet render service principals specially.
+block entry or limits. A worker that accepts raw IdP tokens (`identity.acceptDexTokens`, outside
+`require` mode) holds the same line: an IdP token whose `sub` starts with `svc:` is refused as
+`invalid` with reason `reserved_subject`, on every path (CONNECT and header, HTTP/1.1, HTTP/2, MCP),
+and records no user.
+The console marks a service principal with the same "service (svc:...)" badge everywhere it
+appears: the Agents tab, the fleet users usage table, Top users and the Activity user column.
 
 **Enabling it.** Headless issuance is **off for every agent**. An admin sets
 `headlessEnabled: true` and a `serviceOwner` on the agent (`POST`/`PUT /dashboard/api/agents`).

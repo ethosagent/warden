@@ -211,3 +211,42 @@ func TestMultiVerifierIdPDeprecationWarn(t *testing.T) {
 		t.Fatalf("the warning carries token data: %s", buf.String())
 	}
 }
+
+// subIdP is an IdP verifier that accepts every token as the given subject.
+type subIdP struct{ sub string }
+
+func (s subIdP) Verify(context.Context, string, ...identity.VerifyOption) (identity.Claims, identity.Status, identity.Reason) {
+	return identity.Claims{Sub: s.sub, Issuer: testIdPIssuer, Email: "u@example.com", Groups: []string{"g"}}, identity.StatusValid, ""
+}
+
+// TestMultiVerifierRefusesServicePrincipalSub: a worker that accepts raw IdP
+// tokens refuses a valid one whose sub starts with svc: (the namespace the
+// token service owns), builds no subject from it, and still accepts every other sub.
+func TestMultiVerifierRefusesServicePrincipalSub(t *testing.T) {
+	warden := newWarden(t, nil)
+	build := func(sub string) *identity.MultiVerifier {
+		return identity.NewMultiVerifier(identity.MultiConfig{
+			Warden: warden, IdP: subIdP{sub: sub}, IdPIssuer: testIdPIssuer, AcceptIdP: true,
+			Now: func() time.Time { return wardenNow },
+		})
+	}
+	for _, sub := range []string{"svc:team-payments", "svc:", "svc:x:y"} {
+		c, st, r := build(sub).Verify(context.Background(), unsigned("JWT", testIdPIssuer))
+		if st != identity.StatusInvalid || r != identity.ReasonReservedSubject {
+			t.Errorf("sub %q: got %s/%s, want invalid/reserved_subject", sub, st, r)
+		}
+		// The claims stay (the block list may still deny on them); nothing
+		// is attributed from an invalid result.
+		if c.Sub != sub || c.TokenType != identity.TokenIdP {
+			t.Errorf("sub %q: refused token claims = %+v, want the sub kept for the block list", sub, c)
+		}
+		if identity.SubjectFrom(c, st) != nil {
+			t.Errorf("sub %q: a refused token produced a subject", sub)
+		}
+	}
+	for _, sub := range []string{"alice", "SVC:alice", "xsvc:alice", "user@svc:corp"} {
+		if _, st, r := build(sub).Verify(context.Background(), unsigned("JWT", testIdPIssuer)); st != identity.StatusValid {
+			t.Errorf("sub %q: got %s/%s, want valid", sub, st, r)
+		}
+	}
+}

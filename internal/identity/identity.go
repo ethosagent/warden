@@ -53,6 +53,11 @@ const (
 	// token on a worker that does not accept them (identity.acceptDexTokens
 	// false), and in require mode every IdP token.
 	ReasonUnboundToken Reason = "unbound_token"
+	// ReasonReservedSubject is an IdP token whose sub starts with "svc:", the
+	// service-principal namespace only the token service issues (headless
+	// tokens). A worker that accepts raw IdP tokens refuses it, so no user can
+	// present as a service principal.
+	ReasonReservedSubject Reason = "reserved_subject"
 
 	// The four binding reasons (W-P2-WBND-02): a Warden token whose signature
 	// verified but that is not valid for this worker's agent. BindingCheck
@@ -82,7 +87,7 @@ func Reasons() []Reason {
 		ReasonBadSignature, ReasonWrongIss, ReasonWrongAud, ReasonWrongAZP,
 		ReasonUnknownKID, ReasonAlgNotAllowed, ReasonMalformed, ReasonTooLarge,
 		ReasonTTLTooLong, ReasonJWKSUnavailable, ReasonWrongNonce,
-		ReasonMissingClaim, ReasonUnboundToken,
+		ReasonMissingClaim, ReasonUnboundToken, ReasonReservedSubject,
 		ReasonAgentUnregistered, ReasonAgentDisabled, ReasonAgentMismatch, ReasonCnfMismatch,
 		ReasonCertBindingMismatch,
 	}
