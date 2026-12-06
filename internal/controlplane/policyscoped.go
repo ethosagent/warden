@@ -145,12 +145,33 @@ func legacyScopedDeny(plain, scoped []config.AllowlistEntry, existing []config.D
 	return out
 }
 
+// denyCovers reports whether the operator's denylist certainly covers every host
+// d names, so the added deny would be a duplicate. It is only a dedupe, and a
+// duplicate deny is harmless, so it answers true only when certain: the same
+// pattern, or a non-regex operator entry that covers d's exact host or wildcard.
+// A regex operator entry never counts (its reach over a wildcard or regex d is
+// unknowable), and a regex d is only covered by an identical pattern.
 func denyCovers(existing []config.DenylistEntry, d config.DenylistEntry) bool {
 	for _, e := range existing {
 		if e.Port != d.Port {
 			continue
 		}
-		if strings.EqualFold(e.Domain, d.Domain) || (!isRegexPattern(d.Domain) && policy.MatchDomain(e.Domain, d.Domain)) {
+		if strings.EqualFold(e.Domain, d.Domain) {
+			return true
+		}
+		if isRegexPattern(e.Domain) || isRegexPattern(d.Domain) {
+			continue
+		}
+		// e is "*.suffix" or exact; a wildcard d is covered when e's wildcard
+		// matches d's suffix host and every host below it ("*.a.com" covers
+		// "*.b.a.com" and "b.a.com", but not "*.a.com" itself unless equal).
+		if strings.HasPrefix(d.Domain, "*.") {
+			if strings.HasPrefix(e.Domain, "*.") && policy.MatchDomain(e.Domain, strings.TrimPrefix(d.Domain, "*.")) {
+				return true
+			}
+			continue
+		}
+		if policy.MatchDomain(e.Domain, d.Domain) {
 			return true
 		}
 	}

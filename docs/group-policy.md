@@ -241,10 +241,18 @@ worker is upgraded. Details:
   still one body and one ETag per policy (nothing is keyed by capability).
 - Precision: a deny beats an allow, so no deny is added for a host an unscoped allow
   entry may also match (same pattern, one covering the other, or a regex whose reach
-  cannot be bounded), nor when the operator's denylist already covers it. That host
-  keeps working on old workers exactly as before. The residual gap: a scoped entry
-  that overlaps an unscoped one stays judge-visible on an old worker. The
-  `noGroupPolicy` badge still flags such workers.
+  cannot be bounded). That host keeps working on old workers exactly as before. The
+  deny is also left out when the operator's denylist certainly covers it (the same
+  pattern, or a non-regex entry whose wildcard covers it); an operator regex deny never
+  counts, so a duplicate deny is added instead of a gap.
+- Residual gap, which stays judge-visible on an old worker (the `noGroupPolicy` badge
+  still flags it): a scoped entry that overlaps an unscoped allow on a possibly equal
+  port; a single unscoped regex allow on an overlapping port disables the deny for
+  every wildcard or regex scoped entry; an explicit 443 or 80 allow against a port-0
+  scoped entry (or the reverse) also skips, because port 0 may mean the same port.
+- A current worker also checks the marker: `legacyDenyCount` needs a scoped allowlist
+  and every dropped entry must repeat the domain and port of a scoped entry, or the
+  pull fails and the worker keeps its last good policy.
 - The operator's stored policy, the dashboard and the policy diff never show these
   entries; they exist only on the served wire.
 

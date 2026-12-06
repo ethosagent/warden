@@ -214,8 +214,11 @@ func TestParseRemotePolicy_LegacyDeny(t *testing.T) {
 
 func TestParseRemotePolicy_LegacyDenyCountBounds(t *testing.T) {
 	for name, body := range map[string]string{
-		"negative":      `{"allowlist":[],"denylist":[{"domain":"x.example.com"}],"legacyDenyCount":-1}`,
-		"more than all": `{"allowlist":[],"denylist":[{"domain":"x.example.com"}],"legacyDenyCount":2}`,
+		"negative":                      `{"allowlist":[],"denylist":[{"domain":"x.example.com"}],"legacyDenyCount":-1}`,
+		"without scoped entries":        `{"allowlist":[],"denylist":[{"domain":"x.example.com"}],"legacyDenyCount":1}`,
+		"entry matches no scoped entry": `{"allowlist":[],"denylist":[{"domain":"x.example.com"}],"scopedAllowlist":[{"domain":"y.example.com","groups":["eng"]}],"legacyDenyCount":1}`,
+		"port differs":                  `{"allowlist":[],"denylist":[{"domain":"y.example.com","port":8443}],"scopedAllowlist":[{"domain":"y.example.com","groups":["eng"]}],"legacyDenyCount":1}`,
+		"more than all":                 `{"allowlist":[],"denylist":[{"domain":"x.example.com"}],"legacyDenyCount":2}`,
 	} {
 		if _, _, err := parseRemotePolicy([]byte(body)); err == nil {
 			t.Errorf("%s: want an error so the worker keeps its last good policy", name)

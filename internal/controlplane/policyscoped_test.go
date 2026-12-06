@@ -241,18 +241,19 @@ func TestProjectScoped_LegacyDeny(t *testing.T) {
 			{Domain: "api.cover.example.com"},
 			scopedEntry("already.example.com", "eng"),
 			scopedEntry("only.example.com", "ops"),
+			scopedEntry("*.rx.example.com", "eng"),
 		},
-		Denylist: []config.DenylistEntry{{Domain: "bad.example.com"}, {Domain: "already.example.com"}},
+		Denylist: []config.DenylistEntry{{Domain: "bad.example.com"}, {Domain: "already.example.com"}, {Domain: `~^[^.]+\.rx\.example\.com$`}},
 	}
 	out := projectScoped(in)
-	want := []string{"only.example.com", "port.example.com", "*.wild.example.com"}
+	want := []string{"only.example.com", "port.example.com", "*.wild.example.com", "*.rx.example.com"}
 	if got := legacyDenyDomains(out); !reflect.DeepEqual(got, want) {
 		t.Fatalf("legacy deny = %v, want %v", got, want)
 	}
-	if out.Denylist[len(out.Denylist)-2].Port != 9443 {
-		t.Errorf("port-scoped deny = %+v, want port 9443", out.Denylist[len(out.Denylist)-2])
+	if out.Denylist[len(out.Denylist)-3].Port != 9443 {
+		t.Errorf("port-scoped deny = %+v, want port 9443", out.Denylist[len(out.Denylist)-3])
 	}
-	if out.Denylist[0].Domain != "bad.example.com" || len(in.Denylist) != 2 {
+	if out.Denylist[0].Domain != "bad.example.com" || len(in.Denylist) != 3 {
 		t.Errorf("operator denylist changed: out=%+v in=%+v", out.Denylist, in.Denylist)
 	}
 	// Idempotent: a projected wire projects to itself.
@@ -285,5 +286,56 @@ func TestProjectScoped_LegacyDenyMarker(t *testing.T) {
 	}
 	if !strings.Contains(string(body), `"legacyDenyCount":1`) || !strings.Contains(string(body), `"b.example.com"`) {
 		t.Fatalf("body = %s", body)
+	}
+}
+
+// TestProjectScoped_LegacyDenyNeverSkippedByRegex (#618): an operator regex deny
+// is not proof of coverage for a wildcard or regex scoped pattern, so the legacy
+// deny is still added (a duplicate is harmless; a gap hands a host to the judge).
+func TestProjectScoped_LegacyDenyNeverSkippedByRegex(t *testing.T) {
+	for name, tc := range map[string]struct {
+		scoped string
+		deny   string
+		want   bool // legacy deny added
+	}{
+		"regex deny vs wildcard scoped":   {"*.x.example.com", `~^[^.]+\.x\.example\.com$`, true},
+		"regex deny vs regex scoped":      {`~^a\.example\.com$`, `~^a.*$`, true},
+		"regex deny vs exact scoped":      {"a.example.com", `~^a\.example\.com$`, true},
+		"wildcard deny covers exact":      {"a.x.example.com", "*.x.example.com", false},
+		"wildcard deny covers sub-wild":   {"*.a.x.example.com", "*.x.example.com", false},
+		"wildcard deny not covering wild": {"*.example.com", "*.x.example.com", true},
+		"identical regex":                 {`~^a\.example\.com$`, `~^a\.example\.com$`, false},
+		"exact deny vs wildcard scoped":   {"*.x.example.com", "a.x.example.com", true},
+	} {
+		in := policyWire{
+			Allowlist: []config.AllowlistEntry{scopedEntry(tc.scoped, "eng")},
+			Denylist:  []config.DenylistEntry{{Domain: tc.deny}},
+		}
+		out := projectScoped(in)
+		if got := out.LegacyDenyCount == 1; got != tc.want {
+			t.Errorf("%s: legacy deny added = %v, want %v (denylist %+v)", name, got, tc.want, out.Denylist)
+		}
+	}
+}
+
+// TestBundlePolicy_CarriesLegacyDeny (#618): the signed payload is the
+// projected wire, so the legacy denies and their count are inside the
+// signature (config.TestParseRemotePolicy_LegacyDeny covers the strip).
+func TestBundlePolicy_CarriesLegacyDeny(t *testing.T) {
+	raw, _, err := bundlePolicy(policyWire{
+		Allowlist: []config.AllowlistEntry{{Domain: "a.example.com"}, scopedEntry("b.example.com", "eng")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Denylist        []config.DenylistEntry `json:"denylist"`
+		LegacyDenyCount int                    `json:"legacyDenyCount"`
+	}
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.LegacyDenyCount != 1 || len(got.Denylist) != 1 || got.Denylist[0].Domain != "b.example.com" {
+		t.Fatalf("bundle policy = %+v", got)
 	}
 }

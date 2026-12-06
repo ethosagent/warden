@@ -296,9 +296,19 @@ func scopedPolicyLegacyWorkerDenied(t *testing.T, h *harness.H) {
 	if r := savePolicy(t, h, map[string]any{"domain": scopedHost, "groups": []string{"eng"}}, map[string]any{"domain": plainHost}); r.Status != http.StatusOK {
 		t.Fatalf("scoped save = %d %s, want 200", r.Status, r.Body)
 	}
-	h.Eventually("the old worker enforces the save", func() bool {
-		return getStatus(t, h.Agent(), scopedHost, "") == http.StatusForbidden
+	// Wait on the worker's own view of the policy, never on a probe: before the
+	// save lands the judge (which allows) would admit the scoped host, and a
+	// probe would both pass early and cost a judge call. The old worker's view
+	// names the scoped host only through the explicit deny.
+	h.Eventually("the old worker holds the explicit deny", func() bool {
+		code, body := adminDo(t, h, http.MethodGet, "/dashboard/api/policy")
+		return code == http.StatusOK && strings.Contains(string(body), scopedHost)
 	})
+	// The deny refuses the CONNECT itself, so the probe is a CONNECT, not a GET
+	// through a tunnel.
+	if got := connectStatus(t, h, scopedHost+":443"); got != http.StatusForbidden {
+		t.Fatalf("CONNECT %s = %d, want 403 from the explicit deny", scopedHost, got)
+	}
 	h.Eventually("the deny is the explicit denylist, not the judge", func() bool {
 		return denyCount(h, scopedHost, "policy_denylist") >= 1
 	})
