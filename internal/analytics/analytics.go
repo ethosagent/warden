@@ -257,38 +257,47 @@ func decodeDataClasses(s string) []string {
 	return strings.Split(s, ",")
 }
 
-// encodeSwappedRefs joins swapped placeholder NAMES into a single comma-separated
-// column value. Placeholder names are operator-defined tokens that by convention
-// contain no comma (e.g. "{{OPENAI_API_KEY}}"), so a comma join round-trips safely —
-// the same convention encodeDataClasses/encodeCompliance use. They are inert
-// placeholder tokens the agent already holds, NEVER secret values.
-func encodeSwappedRefs(names []string) string {
-	return strings.Join(names, ",")
-}
+// encodeSwappedRefs serialises swapped placeholder NAMES as a JSON array for a
+// single column value (a comma join would split a name containing a comma on
+// decode). They are inert placeholder tokens the agent already holds, NEVER secret
+// values. An empty list encodes to "". decodeSwappedRefs still reads legacy
+// comma-joined rows.
+func encodeSwappedRefs(names []string) string { return encodeStringList(names) }
 
-// decodeSwappedRefs splits a stored swapped_refs column back into placeholder
-// names. An empty column yields a nil slice (nothing swapped), not a one-element
-// slice.
-func decodeSwappedRefs(s string) []string {
+// decodeSwappedRefs parses a stored swapped_refs column: a JSON array, or a legacy
+// comma-joined value. An empty column yields a nil slice.
+func decodeSwappedRefs(s string) []string { return decodeStringList(s) }
+
+// encodeEvidence serialises bounded MASKED evidence samples as a JSON array. Each
+// sample is the value-free "••••<last4> (len N)" form scan's masker produces —
+// never raw matched content — but last4 is arbitrary, so it may hold a comma: a
+// comma join would split one sample into two on decode. An empty list encodes to
+// "". The number of samples is capped at ingest (clampEvent).
+func encodeEvidence(samples []string) string { return encodeStringList(samples) }
+
+// decodeEvidence parses a stored evidence column: a JSON array, or a legacy
+// comma-joined value. An empty column yields a nil slice.
+func decodeEvidence(s string) []string { return decodeStringList(s) }
+
+// encodeStringList is EncodeGroups under a neutral name for list columns.
+func encodeStringList(items []string) string { return EncodeGroups(items) }
+
+// decodeStringList reads a JSON array column, falling back to the legacy
+// comma-join for rows written before JSON encoding. A legacy value never starts
+// with '[' (masked samples start with a bullet, placeholders with a name), so the
+// prefix disambiguates the two.
+func decodeStringList(s string) []string {
 	if s == "" {
 		return nil
 	}
-	return strings.Split(s, ",")
-}
-
-// encodeEvidence joins bounded MASKED evidence samples into a single comma-
-// separated column value. Each sample is the value-free "••••<last4> (len N)" form
-// scan's masker produces — never raw matched content — and contains no comma, so a
-// comma join round-trips safely. The number of samples is capped upstream.
-func encodeEvidence(samples []string) string {
-	return strings.Join(samples, ",")
-}
-
-// decodeEvidence splits a stored evidence column back into masked samples. An
-// empty column yields a nil slice (no evidence), not a one-element slice.
-func decodeEvidence(s string) []string {
-	if s == "" {
-		return nil
+	if s[0] == '[' {
+		var out []string
+		if err := json.Unmarshal([]byte(s), &out); err == nil {
+			if len(out) == 0 {
+				return nil
+			}
+			return out
+		}
 	}
 	return strings.Split(s, ",")
 }

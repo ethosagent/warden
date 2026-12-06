@@ -296,7 +296,7 @@ func (s *requestScope) ensureBody() (body []byte, ok bool) {
 // maxEvidenceSamples caps how many masked evidence samples ride one event, so a
 // pathological body full of findings cannot bloat the record. Each sample is
 // already length-bounded by scan's masker.
-const maxEvidenceSamples = 8
+const maxEvidenceSamples = analytics.MaxEvidenceSamples
 
 // latencyMs returns the mediation latency so far in whole milliseconds, from the
 // request-read instant (reqStart) to now. Cheap (one time.Now) and always safe —

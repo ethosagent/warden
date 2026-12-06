@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -159,6 +160,7 @@ type IngestHandler struct {
 	onMCP     func(proxyID string, snap MCPSnapshot)     // optional; see SetOnMCP
 	onSecrets func(proxyID string, refs []SecretRefView) // optional; see SetOnSecrets
 	onEvents  func(proxyID string, events []Event)       // optional; see SetOnEvents
+	clamp     ingestClamp                                // counts of items dropped by clampEvent
 }
 
 // IngestAuthorizer decides who is calling /central/ingest. It returns the proxy
@@ -249,6 +251,13 @@ func (i *IngestHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	for idx := range env.Events {
+		if d := clampEvent(&env.Events[idx]); d > 0 {
+			i.clamp.events.Add(1)
+			i.clamp.dropped.Add(int64(d))
+			slog.Debug("analytics: ingest dropped list items", "proxy_id", proxyID, "dropped", d)
+		}
+	}
 	for _, e := range env.Events {
 		if err := i.store.StoreAggregatedEvent(AggregatedEvent{Event: e, ProxyID: proxyID, AgentID: e.AgentID}); err != nil {
 			http.Error(w, "store failed", http.StatusInternalServerError)
