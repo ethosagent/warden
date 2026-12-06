@@ -15,7 +15,7 @@ func allCases() []Case {
 		wardenForgeries, wardenTimeBounds, idpCases, idpVerifiedCases, requireInTunnel(), rawDexRefused,
 		exchangeCases, requestRefusals, headlessCases, {replayedJTI()}, forgedNonceCases, signerCases, rateCases,
 		enrollCases(nil), renewCases(nil), routeCases(&routeFixtures{}, "", "", true),
-		storeOutageCases(), {idpUnavailable, jwksUnavailable},
+		storeOutageCases(), {idpUnavailable, jwksUnavailable}, {svcSubjectCase},
 	} {
 		out = append(out, group...)
 	}

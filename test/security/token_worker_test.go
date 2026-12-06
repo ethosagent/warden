@@ -381,13 +381,13 @@ func TestTokenWorkerAttribute(t *testing.T) {
 			return Seen(s.Do(t, s.Worker("agent-a"), Via(TransportConnect, s.ForgeWarden(t, s.Agent("agent-a"), "user-3", FlippedSignature()))))
 		},
 		WantStatus: http.StatusOK, WantResult: "invalid", WantReason: "bad_signature", WantTokenType: "warden", WantUpstreamHits: 1,
-	}})
+	}, svcSubjectCase})
 	s.WaitIdle(t)
 	if !attributed("user-2") {
 		t.Error("the raw IdP token was allowed but the event carries no attributed identity")
 	}
 	for _, e := range s.AllEvents(t, w) {
-		if e.UserSub == "user-3" {
+		if e.UserSub == "user-3" || e.UserSub == "svc:team-x" {
 			t.Error("a forged token's subject was attributed in the event log")
 		}
 	}
@@ -401,3 +401,18 @@ var rawDexRefused = func() []Case {
 	return append(out,
 		workerRefusal("raw Dex token with the wrong azp", "invalid", "unbound_token", "idp", TransportConnect, userToken(fakes.WrongAZP())))
 }()
+
+// svcSubjectCase: the svc: namespace is the token service's, so a raw IdP token
+// cannot present as a service principal (#792). It runs on an attribute-mode
+// worker, the one place a raw IdP token is verified at all.
+var svcSubjectCase = Case{
+	// The svc: namespace is the token service's: a raw IdP token cannot
+	// present as a service principal (#792).
+	Name: "a raw IdP token with a svc: subject is allowed but never attributed",
+	Path: PathWorker,
+	Attack: func(t testing.TB, s *Stack) Observed {
+		return Seen(s.Do(t, s.Worker("agent-a"), Via(TransportConnect, s.UserToken("svc:team-x", []string{"eng"}))))
+	},
+	WantStatus: http.StatusOK, WantResult: "invalid", WantReason: "reserved_subject", WantTokenType: "idp", WantUpstreamHits: 1,
+	Covers: []string{CoverIdentity("reserved_subject")},
+}
