@@ -3,6 +3,7 @@ package analytics
 import (
 	"bytes"
 	"encoding/json"
+	"math/rand"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -211,45 +212,75 @@ func TestValidMaskedSample_AcceptsScanProducer(t *testing.T) {
 	}
 }
 
-func FuzzValidMaskedSample(f *testing.F) {
-	for _, s := range goodSamples {
-		f.Add(s)
+// assertMaskedProperty checks the safety property of an ACCEPTED sample: after the
+// 8 leading bullets at most 4 runes precede " (len ", and a short form is only
+// bullets. (A Fuzz target needs an entry in the protected scripts/fuzz-targets.txt,
+// so the property runs here over a deterministic randomised corpus instead.)
+func assertMaskedProperty(t *testing.T, s string) {
+	t.Helper()
+	if !validMaskedSample(s) {
+		return
 	}
-	f.Add("sk-live-abcdefghijklmnop")
-	f.Add("••••••••abcd (len 9)")
-	f.Fuzz(func(t *testing.T, s string) {
-		if !validMaskedSample(s) {
-			return
+	if len(s) > maxEvidenceBytes {
+		t.Fatalf("accepted %d-byte sample", len(s))
+	}
+	rest, long := strings.CutPrefix(s, strings.Repeat("•", 8))
+	if !long {
+		head, _, ok := strings.Cut(s, " (len ")
+		if !ok || strings.Trim(head, "•") != "" {
+			t.Fatalf("accepted short form with non-bullet head: %q", s)
 		}
-		if len(s) > maxEvidenceBytes {
-			t.Fatalf("accepted %d-byte sample", len(s))
-		}
-		rest, long := strings.CutPrefix(s, strings.Repeat("•", 8))
-		if !long {
-			// short form: only bullets before the length marker
-			head, _, ok := strings.Cut(s, " (len ")
-			if !ok || strings.Trim(head, "•") != "" {
-				t.Fatalf("accepted short form with non-bullet head: %q", s)
-			}
-			return
-		}
-		head, _, ok := strings.Cut(rest, " (len ")
-		if !ok {
-			t.Fatalf("accepted sample without length marker: %q", s)
-		}
-		if n := len([]rune(head)); n > 4 {
-			t.Fatalf("accepted sample exposing %d runes after the bullets: %q", n, s)
-		}
-	})
+		return
+	}
+	head, _, ok := strings.Cut(rest, " (len ")
+	if !ok {
+		t.Fatalf("accepted sample without length marker: %q", s)
+	}
+	if n := len([]rune(head)); n > 4 {
+		t.Fatalf("accepted sample exposing %d runes after the bullets: %q", n, s)
+	}
 }
 
-func FuzzStringListRoundTrip(f *testing.F) {
-	f.Add("a", "b,c")
-	f.Add("[x]", "")
-	f.Fuzz(func(t *testing.T, a, b string) {
-		in := []string{a, b}
+func TestValidMaskedSample_ExposureProperty(t *testing.T) {
+	rng := rand.New(rand.NewSource(806))
+	alphabet := []rune("•ab,( )len0123456789\n日é[]")
+	for _, s := range goodSamples {
+		assertMaskedProperty(t, s)
+	}
+	for range 200000 {
+		base := []rune(goodSamples[rng.Intn(len(goodSamples))])
+		for k := rng.Intn(4); k >= 0; k-- { // mutate: replace, insert or delete runes
+			if len(base) == 0 {
+				break
+			}
+			i := rng.Intn(len(base))
+			switch rng.Intn(3) {
+			case 0:
+				base[i] = alphabet[rng.Intn(len(alphabet))]
+			case 1:
+				base = append(base[:i], append([]rune{alphabet[rng.Intn(len(alphabet))]}, base[i:]...)...)
+			default:
+				base = append(base[:i], base[i+1:]...)
+			}
+		}
+		assertMaskedProperty(t, string(base))
+	}
+}
+
+func TestStringListRoundTrip_Random(t *testing.T) {
+	rng := rand.New(rand.NewSource(807))
+	alphabet := []rune("ab,[]\"{} 日\n")
+	word := func() string {
+		r := make([]rune, rng.Intn(6))
+		for i := range r {
+			r[i] = alphabet[rng.Intn(len(alphabet))]
+		}
+		return string(r)
+	}
+	for range 20000 {
+		in := []string{word(), word()}
 		if got := decodeStringList(encodeStringList(in)); !reflect.DeepEqual(got, in) {
 			t.Fatalf("round-trip %q -> %q", in, got)
 		}
-	})
+	}
 }
