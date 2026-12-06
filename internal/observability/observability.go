@@ -49,6 +49,9 @@
 //	RecordUserLimitDenied(kind):  warden.user_limit.denied.total{kind}: rate, cost, unmeasurable;
 //	                              any other value is recorded as "other". Never a user, email,
 //	                              group or rule label.
+//	RecordIngestClamped(kind, n): warden.analytics.ingest_clamped.total{kind}: evidence, data_classes,
+//	                              swapped_refs (list items the central ingest bounds dropped); any other
+//	                              value is recorded as "other". Never a value or proxy id label.
 //	RegisterUserLimitBuckets:     warden.user_limit.buckets gauge and
 //	                              warden.user_limit.bucket_cap_denied.total counter, no labels
 //
@@ -121,6 +124,7 @@ type Metrics struct {
 	scoped             metric.Int64Counter
 	userLimitDeny      metric.Int64Counter
 	identitySource     metric.Int64Counter
+	ingestClamped      metric.Int64Counter
 	identityVerify     metric.Int64Counter
 	signInStarted      metric.Int64Counter
 	cpUserTokenRefresh metric.Int64Counter
@@ -297,6 +301,12 @@ func newMetrics(provider *sdkmetric.MeterProvider, serviceVersion string) (*Metr
 		metric.WithDescription("Connections by source-IP zone or client-certificate result at accept (mapped, anonymous, denied, cert_mapped, cert_anonymous, cert_denied)."),
 	); err != nil {
 		return nil, fmt.Errorf("observability: identity source counter: %w", err)
+	}
+	if m.ingestClamped, err = meter.Int64Counter(
+		"warden.analytics.ingest_clamped.total",
+		metric.WithDescription("List items dropped by the central ingest bounds, by kind (evidence, data_classes, swapped_refs)."),
+	); err != nil {
+		return nil, fmt.Errorf("observability: ingest clamped counter: %w", err)
 	}
 	if m.auditLines, err = meter.Int64Counter(
 		"warden.auditlog.lines.total",
@@ -544,6 +554,21 @@ func (m *Metrics) RecordUserLimitDenied(kind string) {
 	}
 	m.userLimitDeny.Add(context.Background(), 1, metric.WithAttributes(
 		attribute.String("kind", boundedLabel(userLimitKinds, kind)),
+	))
+}
+
+// ingestClampKinds is the allowlist of warden.analytics.ingest_clamped.total kinds.
+var ingestClampKinds = setOf("evidence", "data_classes", "swapped_refs")
+
+// RecordIngestClamped adds n to warden.analytics.ingest_clamped.total{kind}. kind
+// is bounded (anything else is "other"); there is deliberately no value or proxy
+// id label.
+func (m *Metrics) RecordIngestClamped(kind string, n int) {
+	if m == nil || n <= 0 {
+		return
+	}
+	m.ingestClamped.Add(context.Background(), int64(n), metric.WithAttributes(
+		attribute.String("kind", boundedLabel(ingestClampKinds, kind)),
 	))
 }
 

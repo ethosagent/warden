@@ -698,6 +698,35 @@ func TestAnalyticsEmpty(t *testing.T) {
 	}
 }
 
+// Operator-declared custom classes may hold spaces, dots, commas or non-ASCII;
+// an event carrying only such classes must still count as DLP.
+func TestAnalyticsDLP_CustomClassNames(t *testing.T) {
+	now := time.Date(2025, 6, 15, 10, 0, 0, 0, time.UTC)
+	ds := &fakeDataSource{events: []analytics.Event{
+		{Timestamp: now, Domain: "api.example.com", Port: 443, Protocol: "https", Method: "POST",
+			URL: "https://api.example.com/x", Decision: "deny", ResponseStatus: 403,
+			DataClasses: []string{"custom.My Class", "custom.a,b", "custom.名前"}, DLPAction: "block", DLPRule: "r"},
+	}}
+	handler := newTestServer(ds, config.Policy{}, &fakeSecretProvider{values: map[string]string{}})
+	rr := doGet(t, handler, "/dashboard/api/analytics")
+	var resp analyticsResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if resp.DLP.Events != 1 || resp.DLP.Detections != 3 {
+		t.Fatalf("DLP events=%d detections=%d, want 1 and 3", resp.DLP.Events, resp.DLP.Detections)
+	}
+	byClass := map[string]int{}
+	for _, c := range resp.DLP.ByClass {
+		byClass[c.Class] = c.Count
+	}
+	for _, c := range []string{"custom.My Class", "custom.a,b", "custom.名前"} {
+		if byClass[c] != 1 {
+			t.Errorf("class %q count = %d, want 1 (byClass %v)", c, byClass[c], byClass)
+		}
+	}
+}
+
 // dlpMatrixLookup indexes a response's matrix by (class,destination) for assertions.
 func dlpMatrixLookup(cells []dlpMatrixCell) map[string]dlpMatrixCell {
 	m := make(map[string]dlpMatrixCell, len(cells))

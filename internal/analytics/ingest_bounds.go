@@ -1,10 +1,10 @@
 package analytics
 
 import (
-	"regexp"
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"time"
 	"unicode"
 	"unicode/utf8"
 )
@@ -27,10 +27,6 @@ const (
 	maxSwappedRefs    = 32
 	maxSwappedBytes   = 128
 )
-
-// dataClassRe is the shape of a class name: a built-in ("credentials",
-// "pii.contact", "source_code") or an operator-declared "custom.<name>".
-var dataClassRe = regexp.MustCompile(`^[a-z][a-z0-9_]*(\.[A-Za-z0-9_-]+)?$`)
 
 // validMaskedSample reports whether s has exactly the shape scan.maskMatch emits:
 //
@@ -99,32 +95,44 @@ func clampList(in []string, limit int, keep func(string) bool) ([]string, int) {
 	return out, dropped
 }
 
-// clampEvent bounds the worker-sent list fields of e in place and returns how many
-// items were dropped. It never logs or returns the values themselves.
-func clampEvent(e *Event) int {
-	var d, n int
-	e.Evidence, n = clampList(e.Evidence, MaxEvidenceSamples, validMaskedSample)
-	d += n
-	e.DataClasses, n = clampList(e.DataClasses, maxDataClasses, func(s string) bool {
-		return len(s) <= maxDataClassBytes && dataClassRe.MatchString(s)
-	})
-	d += n
-	e.SwappedRefs, n = clampList(e.SwappedRefs, maxSwappedRefs, func(s string) bool {
-		return s != "" && len(s) <= maxSwappedBytes && utf8.ValidString(s) && !strings.ContainsFunc(s, unicode.IsControl)
-	})
-	d += n
-	return d
+// Ingest clamp kinds: the closed label set of the ingest-clamp counter.
+const (
+	ClampKindEvidence    = "evidence"
+	ClampKindDataClasses = "data_classes"
+	ClampKindSwappedRefs = "swapped_refs"
+)
+
+// cleanName reports whether s is a plausible identifier-like list entry: non-empty,
+// at most limit bytes, valid UTF-8, no control characters. Class names and
+// placeholder names are operator-defined (custom.<Name> may hold spaces, dots,
+// commas or non-ASCII), so the check is deliberately shape-light.
+func cleanName(s string, limit int) bool {
+	return s != "" && len(s) <= limit && utf8.ValidString(s) && !strings.ContainsFunc(s, unicode.IsControl)
 }
 
-// ingestClamp counts what ingest bounds removed, for the operator (values are
-// never recorded).
-type ingestClamp struct {
-	events  atomic.Int64 // events that had at least one item dropped
-	dropped atomic.Int64 // total items dropped
+// clampCounts is how many items clampEvent dropped from each list.
+type clampCounts struct{ evidence, dataClasses, swappedRefs int }
+
+func (c clampCounts) total() int { return c.evidence + c.dataClasses + c.swappedRefs }
+
+// clampEvent bounds the worker-sent list fields of e in place and reports how many
+// items were dropped from each. It never logs or returns the values themselves.
+func clampEvent(e *Event) clampCounts {
+	var c clampCounts
+	e.Evidence, c.evidence = clampList(e.Evidence, MaxEvidenceSamples, validMaskedSample)
+	e.DataClasses, c.dataClasses = clampList(e.DataClasses, maxDataClasses, func(s string) bool { return cleanName(s, maxDataClassBytes) })
+	e.SwappedRefs, c.swappedRefs = clampList(e.SwappedRefs, maxSwappedRefs, func(s string) bool { return cleanName(s, maxSwappedBytes) })
+	return c
 }
 
-// IngestClampStats returns how many ingested events had list items dropped by the
-// ingest bounds and the total items dropped since the handler was created.
-func (i *IngestHandler) IngestClampStats() (events, items int64) {
-	return i.clamp.events.Load(), i.clamp.dropped.Load()
+// warnEvery spaces the ingest-clamp warning so a hostile sender cannot flood logs.
+const warnEvery = time.Minute
+
+// clampWarn rate-limits the ingest-clamp warning to one per warnEvery.
+type clampWarn struct{ last atomic.Int64 } // unix nanos of the last warning
+
+func (w *clampWarn) due(now time.Time) bool {
+	n := now.UnixNano()
+	prev := w.last.Load()
+	return (prev == 0 || n-prev >= int64(warnEvery)) && w.last.CompareAndSwap(prev, n)
 }

@@ -564,3 +564,31 @@ func TestIdentitySourceMetricCertResults(t *testing.T) {
 		t.Errorf("an identity.source series carries a raw value\n%s", body)
 	}
 }
+
+// TestIngestClampedMetric: warden.analytics.ingest_clamped.total carries only the
+// bounded kind (anything else is "other"), never a value or a proxy id.
+func TestIngestClampedMetric(t *testing.T) {
+	m, h, shutdown := newWithHandler(t)
+	defer func() { _ = shutdown(context.Background()) }()
+
+	m.RecordIngestClamped("evidence", 5)
+	m.RecordIngestClamped("data_classes", 1)
+	m.RecordIngestClamped("worker-7", 2)
+	m.RecordIngestClamped("evidence", 0)
+	var nilM *Metrics
+	nilM.RecordIngestClamped("evidence", 1)
+
+	body := scrape(t, h)
+	for _, want := range []string{
+		`warden_analytics_ingest_clamped_total{kind="evidence",`,
+		`warden_analytics_ingest_clamped_total{kind="data_classes",`,
+		`warden_analytics_ingest_clamped_total{kind="other",`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("scrape lacks %s", want)
+		}
+	}
+	if strings.Contains(body, "worker-7") {
+		t.Error("an unbounded value reached a label")
+	}
+}

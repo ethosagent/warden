@@ -240,22 +240,15 @@ func decodeCompliance(s string) []string {
 	return strings.Split(s, ",")
 }
 
-// encodeDataClasses joins DLP data-class names into a single comma-separated
-// column value. Class names are a small closed set (e.g. "credential_leak",
-// "pii", "injection") that never contains a comma, so a comma join round-trips
-// safely — the same convention encodeCompliance uses for control IDs.
-func encodeDataClasses(classes []string) string {
-	return strings.Join(classes, ",")
-}
+// encodeDataClasses serialises DLP data-class names as a JSON array. Built-in
+// names never hold a comma, but operator-declared custom.<Name> classes may, so a
+// comma join could split one class in two. decodeDataClasses still reads legacy
+// comma-joined rows.
+func encodeDataClasses(classes []string) string { return encodeStringList(classes) }
 
-// decodeDataClasses splits a stored data_classes column back into class names.
-// An empty column yields a nil slice (no classes), not a one-element slice.
-func decodeDataClasses(s string) []string {
-	if s == "" {
-		return nil
-	}
-	return strings.Split(s, ",")
-}
+// decodeDataClasses parses a stored data_classes column: a JSON array, or a legacy
+// comma-joined value. An empty column yields a nil slice.
+func decodeDataClasses(s string) []string { return decodeStringList(s) }
 
 // encodeSwappedRefs serialises swapped placeholder NAMES as a JSON array for a
 // single column value (a comma join would split a name containing a comma on
