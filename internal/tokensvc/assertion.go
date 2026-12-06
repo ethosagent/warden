@@ -52,6 +52,11 @@ type Client struct {
 	// JKT is the RFC 7638 thumbprint computed from the verifying JWK: the
 	// same value agentreg.Thumbprints serves to workers, never the header kid.
 	JKT string
+	// CertX5t is the cnf x5t#S256 text (base64url SHA-256 of the DER) of the
+	// machine certificate that authenticated the client, empty for a
+	// private_key_jwt client. For a certificate client JKT is one of the
+	// agent's registered keys, not a key the client proved.
+	CertX5t string
 }
 
 // AssertionVerifier authenticates agents by private_key_jwt assertion. Agents,

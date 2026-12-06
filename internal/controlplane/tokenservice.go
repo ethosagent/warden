@@ -141,12 +141,24 @@ func (s *Server) handleToken(w http.ResponseWriter, r *http.Request) {
 	// Client authentication presence comes before the other parameters, so a
 	// caller without an assertion (a browser with a session cookie, a worker
 	// with a bearer) learns only that it is not authenticated.
-	if form["client_assertion_type"] != clientAssertionJWT || form["client_assertion"] == "" {
+	hasAssertion := form["client_assertion_type"] == clientAssertionJWT && form["client_assertion"] != ""
+	headless := form["grant_type"] == grantTypeClientCredentials
+	// tls_client_auth (#818): only the headless grant, only when the operator
+	// turned it on, and only when no assertion was sent (an assertion keeps its
+	// meaning, so a machine whose TLS stack always presents a certificate is
+	// not broken by the switch). The certificate comes from this listener's own
+	// TLS handshake, never from a header.
+	var certDER []byte
+	if headless && !hasAssertion && s.cfg.TokenEdge.HeadlessMTLS {
+		if leaf := presentedCert(r); leaf != nil {
+			certDER = leaf.Raw
+		}
+	}
+	if !hasAssertion && certDER == nil {
 		s.tokenRefused(r, tokensvc.CodeInvalidClient, reqClientAuthFailed)
 		writeOAuthError(w, http.StatusUnauthorized, tokensvc.CodeInvalidClient, reqClientAuthFailed)
 		return
 	}
-	headless := form["grant_type"] == grantTypeClientCredentials
 	if !headless && (form["subject_token"] == "" || form["subject_token_type"] == "") {
 		s.tokenRefused(r, tokensvc.CodeInvalidRequest, reqMissingParameter)
 		writeOAuthError(w, http.StatusBadRequest, tokensvc.CodeInvalidRequest, reqMissingParameter)
@@ -160,6 +172,7 @@ func (s *Server) handleToken(w http.ResponseWriter, r *http.Request) {
 	if headless {
 		issued, err = s.cfg.Tokens.IssueHeadless(r.Context(), tokensvc.HeadlessRequest{
 			ClientAssertion:    form["client_assertion"],
+			ClientCertDER:      certDER,
 			ClientID:           form["client_id"],
 			Scope:              form["scope"],
 			Audience:           form["audience"],
@@ -372,6 +385,12 @@ func (s *Server) handleASMetadata(w http.ResponseWriter, r *http.Request) {
 		"grant_types_supported":                 []string{grantTypeTokenExchange, grantTypeClientCredentials},
 		"token_endpoint_auth_methods_supported": []string{"private_key_jwt"},
 		"token_endpoint_auth_signing_alg_values_supported": []string{"EdDSA", "ES256"},
+	}
+	if s.cfg.TokenEdge.HeadlessMTLS {
+		// RFC 8705: the headless grant also takes tls_client_auth, and its tokens
+		// are bound to the certificate (cnf x5t#S256).
+		doc["token_endpoint_auth_methods_supported"] = []string{"private_key_jwt", "tls_client_auth"}
+		doc["tls_client_certificate_bound_access_tokens"] = true
 	}
 	h := w.Header()
 	h.Set("Content-Type", "application/json")

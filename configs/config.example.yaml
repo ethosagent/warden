@@ -437,6 +437,14 @@ tokenService:
                                   # a request must pass this AND perAgent
     maxInFlight: 64
   eventRetention: 720h            # how long issuance records are kept (#85)
+  headlessMTLS:                   # RFC 8705 tls_client_auth for headless issuance (client_credentials), next to
+                                  # private_key_jwt. OFF by default: when off a presented client certificate is
+                                  # ignored. Needs this control plane to terminate TLS itself (--ca-cert/--ca-key):
+                                  # a certificate or header forwarded by a proxy is never trusted.
+    enabled: false
+    caBundle: ""                  # PEM machine CA(s) a client certificate must chain to (the CA of proxy.clientCerts);
+                                  # required when enabled. The certificate must be trusted and unrevoked in the
+                                  # agent registry (cert_thumbprints) of an agent with headless issuance on.
 # Worker CA (CONTROL PLANE ONLY, read from the operator's --config file, never served to
 # workers). OFF by default: when workerCA.enabled is false nothing is loaded and the control
 # plane behaves exactly as before. When enabled the control plane holds a worker INTERMEDIATE

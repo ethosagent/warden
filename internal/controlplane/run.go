@@ -954,12 +954,15 @@ func Run(ctx context.Context, out io.Writer, p Params) error {
 	if (caCert != "") != (caKey != "") {
 		return fail(fmt.Errorf("control-plane: both --ca-cert and --ca-key must be set together"))
 	}
+	if err := checkHeadlessMTLSTLS(tokenCfg, haveCA); err != nil {
+		return fail(err)
+	}
 	if haveCA {
 		tlsCfg, tErr := MintServerTLS(caCert, caKey, strings.Split(tlsHost, ","))
 		if tErr != nil {
 			return fail(tErr)
 		}
-		if wcaPlan != nil {
+		if wcaPlan != nil || tokenCfg.HeadlessMTLS.Enabled {
 			// Ask for a client certificate and verify nothing in the handshake: the
 			// authenticator judges it per request (uniform 401, expiry seen on
 			// keep-alive connections, pool swappable). The handshake still proves

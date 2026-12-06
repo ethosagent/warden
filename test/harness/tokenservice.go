@@ -118,6 +118,7 @@ func (h *H) tokenServiceYAML() string {
 	if h.tokenLimits.eventRetention != "" {
 		out += "  eventRetention: " + h.tokenLimits.eventRetention + "\n"
 	}
+	out += h.headlessMTLSYAML()
 	return out
 }
 

@@ -87,6 +87,17 @@ func TestTokenServiceConfig(t *testing.T) {
 		}
 	})
 
+	t.Run("headlessMTLS defaults off and parses", func(t *testing.T) {
+		c, err := loadTokenServiceYAML(t, validTokenService)
+		if err != nil || c.HeadlessMTLS != (TokenServiceHeadlessMTLS{}) {
+			t.Fatalf("default = %+v, %v; want off with no bundle", c.HeadlessMTLS, err)
+		}
+		c, err = loadTokenServiceYAML(t, validTokenService+"  headlessMTLS:\n    enabled: true\n    caBundle: /etc/warden/machine-ca.pem\n")
+		if err != nil || c.HeadlessMTLS != (TokenServiceHeadlessMTLS{Enabled: true, CABundle: "/etc/warden/machine-ca.pem"}) {
+			t.Fatalf("set = %+v, %v", c.HeadlessMTLS, err)
+		}
+	})
+
 	t.Run("loopback http is accepted", func(t *testing.T) {
 		for _, iss := range []string{"http://localhost:8443", "http://127.0.0.1:8443", "http://[::1]:8443"} {
 			if _, err := loadTokenServiceYAML(t, "tokenService:\n  enabled: true\n  issuer: "+iss+"\n"); err != nil {
@@ -124,6 +135,10 @@ func TestTokenServiceConfig(t *testing.T) {
 		{"maxInFlight zero", validTokenService + "  rateLimit:\n    maxInFlight: 0\n", "tokenService.rateLimit.maxInFlight"},
 		{"maxInFlight too big", validTokenService + "  rateLimit:\n    maxInFlight: 100000\n", "tokenService.rateLimit.maxInFlight"},
 		{"retention too short", validTokenService + "  eventRetention: 1h\n", "tokenService.eventRetention"},
+		{"mtls enabled without a bundle", validTokenService + "  headlessMTLS:\n    enabled: true\n", "tokenService.headlessMTLS.caBundle"},
+		{"mtls bundle while off", validTokenService + "  headlessMTLS:\n    caBundle: /x.pem\n", "tokenService.headlessMTLS.caBundle"},
+		{"mtls without the token service", "tokenService:\n  headlessMTLS:\n    enabled: true\n    caBundle: /x.pem\n", "tokenService.headlessMTLS.enabled"},
+		{"mtls unknown key", validTokenService + "  headlessMTLS:\n    verify: false\n", "verify"},
 		{"unknown key", validTokenService + "  insecure: true\n", "insecure"},
 	}
 	for _, tc := range bad {

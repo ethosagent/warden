@@ -72,6 +72,13 @@ const (
 	// certificate (x5t_s256) that is not one of the authenticated agent's
 	// trusted registry thumbprints, or is not a thumbprint at all (#378).
 	ReasonCertNotRegistered Reason = "cert_not_registered"
+	// Reasons of mTLS client authentication (tls_client_auth, #818): the
+	// presented certificate does not chain to the machine CA, is not valid now
+	// or lacks the client-auth key usage; it is revoked in the registry; the
+	// form client_id is absent or names another agent than the certificate.
+	ReasonCertInvalid        Reason = "cert_invalid"
+	ReasonCertRevoked        Reason = "cert_revoked"
+	ReasonCertClientMismatch Reason = "cert_client_mismatch"
 )
 
 // AllReasons is the closed Reason enum: the label set of
@@ -88,6 +95,7 @@ func AllReasons() []Reason {
 		ReasonScopeNotAllowed, ReasonSessionRevoked, ReasonTokenTooLarge, ReasonSignerUnavailable,
 		ReasonSessionStoreUnavailable, ReasonEventStoreUnavailable, ReasonRateLimited,
 		ReasonHeadlessNotEnabled, ReasonCertNotRegistered,
+		ReasonCertInvalid, ReasonCertRevoked, ReasonCertClientMismatch,
 	}
 }
 

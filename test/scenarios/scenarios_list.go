@@ -463,6 +463,10 @@ var All = slices.Concat(
 		{Name: "token_headless_owner_budget", Opts: tokenLimitsOpts(harness.WithTokenServiceOwnerRateLimit("5/minute")), Run: tokenHeadlessOwnerBudget},
 		{Name: "token_headless_service_groups", Opts: tokenServiceOpts(), Run: tokenHeadlessServiceGroups},
 		{Name: "token_headless_key_thumbprint", Opts: tokenServiceOpts(), Run: tokenHeadlessKeyThumbprint},
+		// tls_client_auth for headless issuance (#818): the machine certificate of
+		// #378 authenticates a client_credentials request; off by default.
+		{Name: "token_headless_mtls", Opts: tokenHeadlessMTLSOpts(), Run: tokenHeadlessMTLSIssues},
+		{Name: "token_headless_mtls_off", Opts: tokenHeadlessMTLSOffOpts(), Run: tokenHeadlessMTLSOff},
 		// Token endpoint limits, records and retention (W-P2-TOKX-04).
 		{Name: "token_exchange_rate_limited_per_agent", Opts: tokenLimitsOpts(harness.WithTokenRateLimit("", "5/minute", "")), Run: tokenExchangeRateLimitedPerAgent},
 		{Name: "token_exchange_forged_agent_no_dos", Opts: tokenLimitsOpts(harness.WithTokenRateLimit("20/minute", "5/minute", ""), harness.WithTokenTrustedLoopbackProxy()), Run: tokenExchangeForgedAgentNoDoS},

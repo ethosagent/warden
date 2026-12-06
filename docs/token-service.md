@@ -108,6 +108,9 @@ tokenService:
     perServiceOwner: 600/minute   # default 600/minute, headless issuance only, per service owner
     maxInFlight: 64        # default 64, range 1-10000, concurrent exchanges
   eventRetention: 720h     # default 720h, minimum 24h, how long token_events rows are kept
+  headlessMTLS:            # default off; tls_client_auth for headless issuance
+    enabled: false
+    caBundle: ""           # PEM machine CA(s); required when enabled
 ```
 
 | Key | Meaning |
@@ -122,6 +125,7 @@ tokenService:
 | `rateLimit.perIP`, `perAgent`, `perUser`, `perServiceOwner` | `N/second`, `N/minute` or `N/hour`. See [rate limits](#rate-limits). |
 | `rateLimit.maxInFlight` | Concurrent exchanges the control plane handles; the next is answered `429`. |
 | `eventRetention` | Age at which issuance records are pruned. |
+| `headlessMTLS.enabled`, `headlessMTLS.caBundle` | Accept a TLS client certificate as the client authentication of a headless request. See [mTLS client authentication](#mtls-client-authentication-tls_client_auth). Off by default; `caBundle` is required when on and is refused when off. |
 
 The block is commented in `configs/config.example.yaml`.
 
@@ -273,7 +277,7 @@ Retry-After: 5
 #### The reason enum
 
 The reason is the `error_description` of every exchange error except `invalid_client`, and
-the `reason` of every record and metric. It is a closed set of 32 values. The handler
+the `reason` of every record and metric. It is a closed set of 36 values. The handler
 words above appear raw only in the denied and unauthenticated log lines; the metric folds
 them into `malformed` (`body_too_large` into `too_large`). An unexpected internal error is
 counted as `verifier_misconfigured` while the wire says `service_unavailable`. The first 16
@@ -282,9 +286,9 @@ except `unsupported_token_type` and `invalid_target`, which are decided before i
 
 | Group | Reasons |
 |---|---|
-| Client authentication (all answer 401 `invalid_client`, except the three stores) | `malformed`, `too_large`, `alg_not_allowed`, `unknown_kid`, `bad_signature`, `wrong_iss`, `wrong_aud`, `expired`, `not_yet_valid`, `lifetime_too_long`, `replay`, `agent_unknown`, `agent_disabled`; `agent_store_unavailable`, `replay_store_unavailable`, `verifier_misconfigured` (503) |
+| Client authentication (all answer 401 `invalid_client`, except the three stores) | `malformed`, `too_large`, `alg_not_allowed`, `unknown_kid`, `bad_signature`, `wrong_iss`, `wrong_aud`, `expired`, `not_yet_valid`, `lifetime_too_long`, `replay`, `agent_unknown`, `agent_disabled`, and for a certificate client `cert_invalid`, `cert_revoked`, `cert_client_mismatch` and `cert_not_registered`; `agent_store_unavailable`, `replay_store_unavailable`, `verifier_misconfigured` (503) |
 | Request and subject | `unsupported_token_type`, `invalid_target`, `subject_invalid`, `subject_expired`, `idp_unavailable` (503), `user_blocked`, `block_store_unavailable` (503) |
-| Authorization and minting | `group_not_allowed`, `scope_not_allowed`, `cert_not_registered`, `session_revoked`, `session_store_unavailable` (503), `token_too_large`, `signer_unavailable` (503), `event_store_unavailable` (503), `rate_limited` (429), `headless_not_enabled` (headless grant only) |
+| Authorization and minting | `group_not_allowed`, `scope_not_allowed`, `cert_not_registered` (an `x5t_s256` that is not the agent's, or a certificate client whose binding changed meanwhile), `session_revoked`, `session_store_unavailable` (503), `token_too_large`, `signer_unavailable` (503), `event_store_unavailable` (503), `rate_limited` (429), `headless_not_enabled` (headless grant only) |
 
 On the wire a client authentication failure only ever says
 `client_authentication_failed`; the specific reason is for operators.
@@ -391,6 +395,60 @@ headless request (issued or denied after the assertion verified) records `key_jk
 thumbprint of the key that verified the assertion, and the log line carries it too. It is a
 public-key thumbprint only; empty for an exchange. An audit can tell which of the two keys was in
 use during a rotation.
+
+### mTLS client authentication (`tls_client_auth`)
+
+Instead of an assertion, a headless machine may authenticate with the **machine certificate** the
+[client-certificate registry](client-cert-identity.md) already holds for it (RFC 8705
+`tls_client_auth`). It is off by default; when `tokenService.headlessMTLS.enabled` is false a
+certificate the TLS layer carries is ignored and the endpoint behaves exactly as above.
+
+```yaml
+tokenService:
+  headlessMTLS:
+    enabled: true
+    caBundle: /etc/warden/machine-ca.pem   # the CA that signs the machine certificates
+```
+
+A request is `grant_type=client_credentials&client_id=<agent>` (plus the usual `scope`), sent over a
+TLS connection that presents the certificate, with no `client_assertion`. It is accepted only when:
+
+1. the certificate chains to `caBundle`, is within its validity and allows client authentication
+   (extended key usage client auth, or none). Only the leaf the client presents is used;
+2. its SHA-256 is a trusted thumbprint (`cert_thumbprints`) of exactly one agent in the registry
+   and is not revoked anywhere (`revoked_cert_thumbprints`);
+3. that agent is active and has `headlessEnabled`; its `serviceOwner` becomes the token's `sub`;
+4. `client_id` is present and equals that agent. A different `client_id` is a deny
+   (`cert_client_mismatch`): the certificate decides the agent, the request never does.
+
+Every other rule is the assertion path's: the per-agent and per-owner budgets, the block list on
+the service owner, `serviceGroups` narrowing, `scope`, and one `token_events` row per outcome
+(a denial is recorded once the certificate has identified an active agent, as for an assertion).
+A failure answers the same `401 invalid_client` / `client_authentication_failed` as a bad
+assertion; the reason (`cert_invalid`, `cert_revoked`, `cert_not_registered`, `cert_client_mismatch`,
+`agent_disabled`) is for operators. Revoking a thumbprint in the registry stops the next request.
+
+- **One method per request.** An agent may use either method while the feature is on. If a request
+  carries an assertion, the assertion is used and the certificate is not looked at, so a machine
+  whose TLS stack always presents a certificate is not affected by turning the feature on. The
+  `urn:ietf:params:oauth:grant-type:token-exchange` grant never uses a certificate.
+- **The key thumbprint recorded.** `token_events.key_jkt` (and the log line) holds
+  `x5t#S256:<thumbprint>` for a certificate client: the RFC 8705 `x5t#S256` of the certificate (the
+  base64url SHA-256 of its DER), the same value as the token's `cnf`. A JWK thumbprint has no
+  prefix, so an audit tells the two methods apart.
+- **The token is bound to the certificate.** It carries `cnf.x5t#S256` as RFC 8705 asks, and
+  `cnf.jkt` set to one of the agent's registered keys (the worker's binding check needs a
+  registered key; the certificate is what proves possession here). A worker with
+  `proxy.clientCerts` accepts it only on a connection that presented that certificate, so
+  the worker must trust the same machine CA. A worker without client-certificate support treats it
+  as an ordinary bearer token (see `NoClientCertRegistry` in the dashboard).
+- **Direct TLS termination is required.** The certificate is read only from the control plane's own TLS
+  handshake. The control plane must be started with `--ca-cert` and `--ca-key` (startup fails
+  otherwise), and then asks every client for a certificate without requiring one. Behind a
+  load balancer or ingress that terminates TLS, the control plane never sees the certificate, and it
+  **never** reads an identity from `X-Forwarded-Client-Cert`, `X-SSL-Client-Cert` or any other
+  header. Terminate TLS at the control plane (or pass TCP through) for this method. The discovery
+  document lists `tls_client_auth` and `tls_client_certificate_bound_access_tokens` only while it is on.
 
 Not part of this grant: it takes no `subject_token` or `subject_token_type` (refused as
 `unsupported_parameter`) and any `Authorization` header is still refused. With the control

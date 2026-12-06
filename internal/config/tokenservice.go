@@ -84,6 +84,21 @@ type TokenServiceConfig struct {
 	RateLimit TokenServiceRateLimit
 	// EventRetention is how long issuance records are kept.
 	EventRetention time.Duration
+	// HeadlessMTLS is tls_client_auth for headless issuance (#818).
+	HeadlessMTLS TokenServiceHeadlessMTLS
+}
+
+// TokenServiceHeadlessMTLS is tokenService.headlessMTLS: RFC 8705
+// tls_client_auth as a second client-auth method of the client_credentials
+// grant. Off by default; when off, a client certificate the TLS layer happens
+// to carry is ignored. It needs the control plane to terminate TLS itself
+// (--ca-cert and --ca-key): the identity is never read from a forwarded header.
+type TokenServiceHeadlessMTLS struct {
+	Enabled bool
+	// CABundle is the PEM file of the machine CA certificates a client
+	// certificate must chain to. Required when Enabled; the same CA that signs
+	// the machine certificates of proxy.clientCerts (#378).
+	CABundle string
 }
 
 // TokenServiceSession is tokenService.session: Idle since last use, Absolute
@@ -125,6 +140,10 @@ type rawTokenService struct {
 		MaxInFlight *int   `yaml:"maxInFlight"`
 	} `yaml:"rateLimit"`
 	EventRetention string `yaml:"eventRetention"`
+	HeadlessMTLS   struct {
+		Enabled  bool   `yaml:"enabled"`
+		CABundle string `yaml:"caBundle"`
+	} `yaml:"headlessMTLS"`
 }
 
 // DefaultTokenService returns the block with every default applied and enabled
@@ -154,6 +173,7 @@ func parseTokenService(r *rawTokenService) (TokenServiceConfig, error) {
 	}
 	c.Enabled = r.Enabled
 	c.Issuer = strings.TrimSpace(r.Issuer)
+	c.HeadlessMTLS = TokenServiceHeadlessMTLS{Enabled: r.HeadlessMTLS.Enabled, CABundle: strings.TrimSpace(r.HeadlessMTLS.CABundle)}
 	durs := []struct {
 		name string
 		raw  string
@@ -235,6 +255,14 @@ func validateTokenService(c TokenServiceConfig) error {
 	}
 	if c.RateLimit.MaxInFlight < 1 || c.RateLimit.MaxInFlight > MaxTokenServiceMaxInFlight {
 		return fmt.Errorf("config: tokenService.rateLimit.maxInFlight %d must be between 1 and %d", c.RateLimit.MaxInFlight, MaxTokenServiceMaxInFlight)
+	}
+	switch m := c.HeadlessMTLS; {
+	case m.Enabled && m.CABundle == "":
+		return fmt.Errorf("config: tokenService.headlessMTLS.caBundle is required when tokenService.headlessMTLS.enabled is true")
+	case !m.Enabled && m.CABundle != "":
+		return fmt.Errorf("config: tokenService.headlessMTLS.caBundle is set but tokenService.headlessMTLS.enabled is false; enable it or remove the key")
+	case m.Enabled && !c.Enabled:
+		return fmt.Errorf("config: tokenService.headlessMTLS.enabled needs tokenService.enabled")
 	}
 	if c.EventRetention < MinTokenServiceEventRetention {
 		return fmt.Errorf("config: tokenService.eventRetention %s is below the %s minimum", c.EventRetention, MinTokenServiceEventRetention)
