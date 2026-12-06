@@ -49,7 +49,7 @@ x-warden-build: &warden-build
 services:
   # One-shot, as root, no network (the cp-bootstrap pattern): copies the dev CA
   # private key out of the host's ./certs (mounted read-only here and nowhere else)
-  # into the ca-key volume as 100:101 (the image's warden user), mode 0400. The
+  # into the ca-key volume as warden:warden (uid 100, gid 101 in the image), mode 0400. The
   # proxy mounts that volume, not the host file, so the host key stays 0600 and
   # owner-only with no ACL or chown for uid 100 (#837; uid 100 is a real account on
   # many hosts). Root reads the 0600 host file: container root is root on a rootful
@@ -61,6 +61,9 @@ services:
     restart: "no"
     network_mode: none
     user: "0:0"
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]   # read the 0600 key, chown, chmod a dir it does not own (2nd run)
+    security_opt: [no-new-privileges:true]
     volumes:
       - ./certs:/in:ro
       - ca-key:/out
@@ -71,7 +74,7 @@ services:
         set -e
         [ -f /in/proxy-ca.key ] || { echo "ca-key-init: deploy/compose/certs/proxy-ca.key is missing; run scripts/gen-certs.sh first" >&2; exit 1; }
         cp /in/proxy-ca.key /out/.proxy-ca.key.tmp
-        chown 100:101 /out /out/.proxy-ca.key.tmp
+        chown warden:warden /out /out/.proxy-ca.key.tmp
         chmod 0500 /out
         chmod 0400 /out/.proxy-ca.key.tmp
         mv -f /out/.proxy-ca.key.tmp /out/proxy-ca.key

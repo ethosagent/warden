@@ -2,9 +2,11 @@ package deploy
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 	"testing"
 
 	"gopkg.in/yaml.v3"
@@ -22,6 +24,9 @@ type caKeySvc struct {
 	Command     []string `yaml:"command"`
 	Entrypoint  []string `yaml:"entrypoint"`
 	User        string   `yaml:"user"`
+	CapDrop     []string `yaml:"cap_drop"`
+	CapAdd      []string `yaml:"cap_add"`
+	SecurityOpt []string `yaml:"security_opt"`
 	NetworkMode string   `yaml:"network_mode"`
 	Restart     string   `yaml:"restart"`
 }
@@ -115,7 +120,7 @@ func TestCAKeyOnlyMountedIntoInitService(t *testing.T) {
 }
 
 func TestCAKeyInitCopiesWithTightOwnershipAndMode(t *testing.T) {
-	copyRE := regexp.MustCompile(`chown 100:101 /out [^\n]*\n`)
+	copyRE := regexp.MustCompile(`chown warden:warden /out [^\n]*\n`)
 	for file, st := range caKeyComposeFiles(t) {
 		init, ok := st.Services["ca-key-init"]
 		if !ok || len(init.Entrypoint) == 0 {
@@ -123,10 +128,14 @@ func TestCAKeyInitCopiesWithTightOwnershipAndMode(t *testing.T) {
 		}
 		script := strings.Join(init.Entrypoint, "\n")
 		if !copyRE.MatchString(script) || !strings.Contains(script, "chmod 0400 /out/") {
-			t.Errorf("%s: ca-key-init must chown 100:101 and chmod 0400 the copied key:\n%s", file, script)
+			t.Errorf("%s: ca-key-init must chown warden:warden and chmod 0400 the copied key:\n%s", file, script)
 		}
 		if init.NetworkMode != "none" || init.Restart != "no" || init.User != "0:0" {
 			t.Errorf("%s: ca-key-init must be a no-network one-shot as root (network_mode=%q restart=%q user=%q)", file, init.NetworkMode, init.Restart, init.User)
+		}
+		if strings.Join(init.CapDrop, ",") != "ALL" || strings.Join(init.CapAdd, ",") != "CHOWN,DAC_OVERRIDE,FOWNER" ||
+			strings.Join(init.SecurityOpt, ",") != "no-new-privileges:true" {
+			t.Errorf("%s: ca-key-init must drop ALL caps, add back only CHOWN,DAC_OVERRIDE,FOWNER, and set no-new-privileges (got drop=%v add=%v opt=%v)", file, init.CapDrop, init.CapAdd, init.SecurityOpt)
 		}
 		if _, ok := st.Volumes["ca-key"]; !ok {
 			t.Errorf("%s: no ca-key volume declared", file)
@@ -147,6 +156,55 @@ func TestEveryCAKeyStackHasTheInitService(t *testing.T) {
 			}
 			if _, ok := merged["ca-key-init"]; !ok {
 				t.Errorf("stack %v: %s mounts ca-key but the stack has no ca-key-init", stack, name)
+			}
+		}
+	}
+}
+
+// The image's warden user must be uid 100 / gid 101 (the docs and the ca-key
+// volume ownership rely on it); ca-key-init chowns by name, so it follows the image.
+func TestImageWardenUserIsNamedWarden(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join(repoRoot(t), "Dockerfile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), "adduser -S warden -G warden") {
+		t.Error("ca-key-init chowns to warden:warden; the Dockerfile must create that user and group")
+	}
+}
+
+// gen-certs.sh leaves the key 0600, owned by the caller, with no named-user ACL.
+func TestGenCertsKeyIsOwnerOnly(t *testing.T) {
+	openssl, err := exec.LookPath("openssl")
+	if err != nil {
+		t.Fatalf("openssl is required: %v", err)
+	}
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := t.TempDir()
+	cmd := exec.Command(bash, filepath.Join(repoRoot(t), "scripts", "gen-certs.sh"))
+	cmd.Env = []string{"OUT_DIR=" + out, "DAYS=1", "PATH=" + filepath.Dir(openssl) + ":/usr/bin:/bin"}
+	if o, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("gen-certs.sh: %v\n%s", err, o)
+	}
+	key := filepath.Join(out, "proxy-ca.key")
+	fi, err := os.Stat(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Perm() != 0o600 {
+		t.Errorf("key mode %v, want 0600", fi.Mode().Perm())
+	}
+	if st, ok := fi.Sys().(*syscall.Stat_t); !ok || int(st.Uid) != os.Getuid() {
+		t.Errorf("key owner is not the current user (%v)", fi.Sys())
+	}
+	if getfacl, err := exec.LookPath("getfacl"); err == nil {
+		acl, _ := exec.Command(getfacl, "-n", "-p", key).Output()
+		for _, l := range strings.Split(string(acl), "\n") {
+			if strings.HasPrefix(l, "user:") && !strings.HasPrefix(l, "user::") {
+				t.Errorf("key has a named-user ACL entry: %s", l)
 			}
 		}
 	}
