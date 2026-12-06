@@ -2,7 +2,6 @@ package proxy
 
 import (
 	"bufio"
-	"context"
 	"io"
 	"log/slog"
 	"net"
@@ -99,10 +98,7 @@ func newRawTunnelEnv(t *testing.T, serve func(net.Conn)) *rawTunnelEnv {
 		}()
 		return c, nil
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	go func() { _ = p.Serve(ctx) }()
-	waitForAddr(t, p)
+	serveProxy(t, p)
 	e.p = p
 	return e
 }

@@ -2,7 +2,6 @@ package proxy
 
 import (
 	"bufio"
-	"context"
 	"crypto/tls"
 	"io"
 	"net/http"
@@ -196,15 +195,7 @@ func TestCost_GRPCStreamCounted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	go func() { _ = p.Serve(ctx) }()
-	for i := 0; i < 200 && p.Addr() == nil; i++ {
-		time.Sleep(5 * time.Millisecond)
-	}
-	if p.Addr() == nil {
-		t.Fatal("proxy did not start")
-	}
+	serveProxy(t, p)
 	backendAddr := strings.TrimPrefix(be.URL, "https://")
 	p.dialTLS = func(_, _ string, c *tls.Config) (*tls.Conn, error) {
 		return tls.Dial("tcp", backendAddr, &tls.Config{InsecureSkipVerify: true, NextProtos: c.NextProtos})

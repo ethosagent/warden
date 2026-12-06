@@ -169,12 +169,7 @@ func newTransparentEnv(t *testing.T, o transparentOpts) *transparentEnv {
 		}
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	go func() { _ = p.Serve(ctx) }()
-	for i := 0; i < 200 && e.tlsAddr() == ""; i++ {
-		time.Sleep(5 * time.Millisecond)
-	}
+	serveProxy(t, p)
 	if e.tlsAddr() == "" {
 		t.Fatal("transparent TLS listener did not start")
 	}

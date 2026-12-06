@@ -2,7 +2,6 @@ package proxy
 
 import (
 	"bufio"
-	"context"
 	"io"
 	"log/slog"
 	"os"
@@ -61,10 +60,7 @@ func TestEvents_WSQuerySwapNeverRendersTheValue(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			ctx, cancel := context.WithCancel(context.Background())
-			t.Cleanup(cancel)
-			go func() { _ = p.Serve(ctx) }()
-			waitForAddr(t, p)
+			serveProxy(t, p)
 			p.dialTLS = dialBackend(backendLn)
 
 			conn := dialProxyAndConnect(t, p.Addr().String(), "backend.test", caCertPEM)

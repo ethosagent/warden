@@ -2,7 +2,6 @@ package proxy
 
 import (
 	"bufio"
-	"context"
 	"crypto/tls"
 	"io"
 	"net/http"
@@ -126,10 +125,7 @@ func startHeaderProxy(t *testing.T, host string, secrets map[string]string, name
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	go func() { _ = p.Serve(ctx) }()
-	waitForAddr(t, p)
+	serveProxy(t, p)
 	return p, caCertPEM
 }
 

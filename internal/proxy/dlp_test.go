@@ -2,7 +2,6 @@ package proxy
 
 import (
 	"bufio"
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -56,18 +55,7 @@ func startTestProxyWithDLP(t *testing.T, allowedDomains []string, caCertPEM, caK
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	go func() { _ = p.Serve(ctx) }()
-	for i := 0; i < 100; i++ {
-		if p.Addr() != nil {
-			break
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	if p.Addr() == nil {
-		t.Fatal("proxy did not start")
-	}
+	serveProxy(t, p)
 	return p, store
 }
 

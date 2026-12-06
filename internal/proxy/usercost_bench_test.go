@@ -2,14 +2,12 @@ package proxy
 
 import (
 	"bufio"
-	"context"
 	"crypto/tls"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/ethosagent/warden/internal/config"
 	"github.com/ethosagent/warden/internal/cost"
@@ -49,15 +47,7 @@ func benchCostProxy(b *testing.B, pol config.Policy) (*Proxy, []byte) {
 	p.dialTLS = func(string, string, *tls.Config) (*tls.Conn, error) {
 		return tls.Dial("tcp", backendLn.Addr().String(), &tls.Config{InsecureSkipVerify: true})
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	b.Cleanup(cancel)
-	go func() { _ = p.Serve(ctx) }()
-	for i := 0; i < 100 && p.Addr() == nil; i++ {
-		time.Sleep(5 * time.Millisecond)
-	}
-	if p.Addr() == nil {
-		b.Fatal("proxy did not start")
-	}
+	serveProxy(b, p)
 	return p, caCertPEM
 }
 

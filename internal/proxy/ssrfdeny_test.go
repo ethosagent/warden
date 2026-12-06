@@ -2,7 +2,6 @@ package proxy
 
 import (
 	"bufio"
-	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
@@ -355,15 +354,7 @@ func startProxy(t *testing.T, store *syncStore, caCertPEM, caKeyPEM []byte, port
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	go func() { _ = p.Serve(ctx) }()
-	for i := 0; i < 200 && p.Addr() == nil; i++ {
-		time.Sleep(5 * time.Millisecond)
-	}
-	if p.Addr() == nil {
-		t.Fatal("proxy did not start")
-	}
+	serveProxy(t, p)
 	return p
 }
 

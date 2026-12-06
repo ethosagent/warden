@@ -70,10 +70,7 @@ func TestObservabilityWiring_DenyEmitsMetricAndLog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	go func() { _ = p.Serve(ctx) }()
-	waitForAddr(t, p)
+	serveProxy(t, p)
 
 	const rawDomain = "exfil-target.evil.example.com"
 	conn, err := net.Dial("tcp", p.Addr().String())
@@ -129,17 +126,6 @@ func TestObservabilityWiring_DenyEmitsMetricAndLog(t *testing.T) {
 	if !found {
 		t.Fatalf("no deny decision record with domain field:\n%s", out)
 	}
-}
-
-func waitForAddr(t *testing.T, p *Proxy) {
-	t.Helper()
-	for i := 0; i < 100; i++ {
-		if p.Addr() != nil {
-			return
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	t.Fatal("proxy did not start")
 }
 
 func scrapeMetrics(t *testing.T, h http.Handler) string {

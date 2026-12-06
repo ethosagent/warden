@@ -2,7 +2,6 @@ package proxy
 
 import (
 	"bufio"
-	"context"
 	"crypto/tls"
 	"encoding/json"
 	"io"
@@ -167,10 +166,7 @@ func TestBlockList_ConnectDeniedRawTunnel(t *testing.T) {
 		dials.Add(1)
 		return nil, io.EOF
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	go func() { _ = p.Serve(ctx) }()
-	waitForAddr(t, p)
+	serveProxy(t, p)
 
 	connect := func(auth string) *http.Response {
 		conn, err := net.Dial("tcp", p.Addr().String())

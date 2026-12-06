@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"compress/gzip"
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -122,10 +121,7 @@ func startEchoWSProxy(t *testing.T, mcpOn bool, respHeader string) (*Proxy, *syn
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	go func() { _ = p.Serve(ctx) }()
-	waitForAddr(t, p)
+	serveProxy(t, p)
 	p.dialTLS = dialBackend(backendLn)
 	return p, store, caCertPEM
 }
