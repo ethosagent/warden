@@ -252,6 +252,9 @@ type Config struct {
 	// UserTokenMetrics receives the CP user-token instruments
 	// (observability.Metrics implements it); nil records nothing.
 	UserTokenMetrics oauthbroker.EngineMetrics
+	// IngestMetrics receives the central-ingest clamp counter
+	// (observability.Metrics implements it); nil records nothing.
+	IngestMetrics interface{ RecordIngestClamped(kind string, n int) }
 	// OAuthRegistry is the provider registry built from consent.providers
 	// (oauthbroker.NewRegistry) when the broker is enabled. With GrantStore,
 	// Consent and the portal it mounts /connect/start (W-P3-BRKR-03); nil keeps
@@ -806,6 +809,9 @@ func (s *Server) Handler() http.Handler {
 		mux.HandleFunc(renewPath, s.handleRenew)
 	}
 	ingest := analytics.NewIngestHandler(s.central, s.workerAuth.IngestAuthorizer())
+	if im := s.cfg.IngestMetrics; im != nil {
+		ingest.SetOnClamp(im.RecordIngestClamped)
+	}
 	// Central ingest lands in the IngestSink seam: tag worker activity in the
 	// registry and store each worker's MCP snapshot. Wiring the seam's methods (vs
 	// reaching into fields) documents the ingest surface; behavior is unchanged.

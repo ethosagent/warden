@@ -874,7 +874,9 @@ func Run(ctx context.Context, out io.Writer, p Params) error {
 	switch pol.Central.Mode {
 	case "aggregator":
 		centralStore = analytics.NewCentralStore(pol.Central.MaxEvents)
-		ingestHandler = analytics.NewIngestHandler(centralStore, analytics.StaticTokenAuthorizer(os.Getenv(pol.Central.TokenEnv)))
+		aggIngest := analytics.NewIngestHandler(centralStore, analytics.StaticTokenAuthorizer(os.Getenv(pol.Central.TokenEnv)))
+		aggIngest.SetOnClamp(func(kind string, n int) { metrics.RecordIngestClamped(kind, n) })
+		ingestHandler = aggIngest
 		logger.Info("central aggregator enabled", "ingest", "/central/ingest")
 	case "worker":
 		// The control plane is the worker's own trusted, operator-configured

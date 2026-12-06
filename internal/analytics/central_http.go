@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -159,6 +160,8 @@ type IngestHandler struct {
 	onMCP     func(proxyID string, snap MCPSnapshot)     // optional; see SetOnMCP
 	onSecrets func(proxyID string, refs []SecretRefView) // optional; see SetOnSecrets
 	onEvents  func(proxyID string, events []Event)       // optional; see SetOnEvents
+	onClamp   func(kind string, n int)                   // optional; see SetOnClamp
+	warn      clampWarn                                  // rate-limits the clamp warning
 }
 
 // IngestAuthorizer decides who is calling /central/ingest. It returns the proxy
@@ -206,6 +209,27 @@ func (i *IngestHandler) SetOnEvents(fn func(proxyID string, events []Event)) {
 	i.onEvents = fn
 }
 
+// SetOnClamp registers an optional callback invoked once per kind
+// (ClampKindEvidence, ClampKindDataClasses, ClampKindSwappedRefs) with the number
+// of list items an ingest batch lost to the ingest bounds. It never carries a
+// value or a proxy id. The control plane and aggregator feed it into a counter.
+func (i *IngestHandler) SetOnClamp(fn func(kind string, n int)) { i.onClamp = fn }
+
+// reportClamp feeds the counter hook and logs one value-free warning per minute.
+func (i *IngestHandler) reportClamp(proxyID string, c clampCounts) {
+	if i.onClamp != nil {
+		for kind, n := range map[string]int{ClampKindEvidence: c.evidence, ClampKindDataClasses: c.dataClasses, ClampKindSwappedRefs: c.swappedRefs} {
+			if n > 0 {
+				i.onClamp(kind, n)
+			}
+		}
+	}
+	if i.warn.due(time.Now()) {
+		slog.Warn("analytics: ingest dropped out-of-bounds list items from a worker (counts only; further warnings suppressed for a minute)",
+			"proxy_id", proxyID, "evidence", c.evidence, "data_classes", c.dataClasses, "swapped_refs", c.swappedRefs)
+	}
+}
+
 // SetOnMCP registers an optional callback invoked when a worker forwards its MCP
 // snapshot, so the control plane can store it per worker for the fleet view.
 func (i *IngestHandler) SetOnMCP(fn func(proxyID string, snap MCPSnapshot)) {
@@ -249,6 +273,16 @@ func (i *IngestHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var clamped clampCounts
+	for idx := range env.Events {
+		c := clampEvent(&env.Events[idx])
+		clamped.evidence += c.evidence
+		clamped.dataClasses += c.dataClasses
+		clamped.swappedRefs += c.swappedRefs
+	}
+	if clamped.total() > 0 {
+		i.reportClamp(proxyID, clamped)
+	}
 	for _, e := range env.Events {
 		if err := i.store.StoreAggregatedEvent(AggregatedEvent{Event: e, ProxyID: proxyID, AgentID: e.AgentID}); err != nil {
 			http.Error(w, "store failed", http.StatusInternalServerError)
