@@ -69,6 +69,7 @@ type listedAgent struct {
 	Revision  int64    `json:"revision"`
 	Headless  bool     `json:"headless"`
 	Owner     string   `json:"service_owner"`
+	SvcGroups []string `json:"service_groups"`
 	Groups    []string `json:"groups"`
 	UpdatedBy string   `json:"updated_by"`
 	Keys      []struct {
@@ -487,5 +488,42 @@ func TestControlPlaneAgentHeadlessValidation(t *testing.T) {
 	}
 	if r := listAgents(t, stateDir); len(r) != 1 || r[0].Headless || r[0].Revision != 1 {
 		t.Errorf("refused writes changed state: %+v", r)
+	}
+}
+
+// TestControlPlaneAgentServiceGroupsFlags: --service-groups narrows a headless
+// token to a subset of --groups; a superset is refused and changes nothing; an
+// update that omits the flag keeps it, and --service-groups= clears it.
+func TestControlPlaneAgentServiceGroupsFlags(t *testing.T) {
+	stateDir := seedStateDir(t, importBaseConfig+auditConfig)
+	jwk, _ := newJWKFile(t, nil)
+	if _, stderr, code := runAgent(t, "register", "--id", "bot", "--jwk-file", jwk, "--groups", "eng,ops",
+		"--headless", "--service-owner", "svc:team-a", "--service-groups", "ops", "--state-dir", stateDir); code != 0 {
+		t.Fatalf("register exit %d: %s", code, stderr)
+	}
+	if r := listAgents(t, stateDir)[0]; len(r.SvcGroups) != 1 || r.SvcGroups[0] != "ops" {
+		t.Fatalf("after register = %+v", r)
+	}
+	if _, _, code := runAgent(t, "update", "--id", "bot", "--revision", "1", "--service-groups", "ops,root", "--state-dir", stateDir); code == 0 {
+		t.Fatal("a serviceGroups superset was accepted")
+	}
+	if r := listAgents(t, stateDir)[0]; r.Revision != 1 || len(r.SvcGroups) != 1 {
+		t.Fatalf("a refused update changed the agent: %+v", r)
+	}
+	if _, stderr, code := runAgent(t, "update", "--id", "bot", "--revision", "1", "--display-name", "Bot", "--state-dir", stateDir); code != 0 {
+		t.Fatalf("update exit %d: %s", code, stderr)
+	}
+	if r := listAgents(t, stateDir)[0]; len(r.SvcGroups) != 1 {
+		t.Fatalf("an update without the flag lost serviceGroups: %+v", r)
+	}
+	// Narrowing allowed groups below serviceGroups is refused too.
+	if _, _, code := runAgent(t, "update", "--id", "bot", "--revision", "2", "--groups", "eng", "--state-dir", stateDir); code == 0 {
+		t.Fatal("allowed groups shrank below serviceGroups")
+	}
+	if _, stderr, code := runAgent(t, "update", "--id", "bot", "--revision", "2", "--service-groups=", "--state-dir", stateDir); code != 0 {
+		t.Fatalf("clear exit %d: %s", code, stderr)
+	}
+	if r := listAgents(t, stateDir)[0]; len(r.SvcGroups) != 0 {
+		t.Fatalf("after clearing = %+v", r)
 	}
 }

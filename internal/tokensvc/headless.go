@@ -4,9 +4,12 @@ import (
 	"context"
 	"errors"
 	"regexp"
+	"slices"
+	"time"
 
 	"github.com/ethosagent/warden/internal/agentreg"
 	"github.com/ethosagent/warden/internal/identity"
+	"github.com/ethosagent/warden/internal/ratelimit"
 )
 
 // ServicePrincipalIdPIss is the idp_iss of a headless token. A service
@@ -61,6 +64,9 @@ func (s *Service) headless(ctx context.Context, req HeadlessRequest, st *exchang
 	deny := func(code OAuthCode, r Reason) (*Issued, error) {
 		return nil, &Error{Code: code, Reason: r, AgentID: client.AgentID}
 	}
+	// The thumbprint of the key that verified the assertion is recorded on
+	// every row of this request; it is public-key material only.
+	st.keyJKT = client.JKT
 	// A per-agent budget exists only for a proven agent id, as in Exchange.
 	if e := s.allow(s.cfg.AgentLimiter, client.AgentID, client.AgentID); e != nil {
 		return nil, e
@@ -84,6 +90,13 @@ func (s *Service) headless(ctx context.Context, req HeadlessRequest, st *exchang
 	}
 	owner := agent.ServiceOwner
 	st.idpIss, st.sub = ServicePrincipalIdPIss, owner
+	// The owner's budget bounds what one service principal can mint across
+	// every machine it owns. It is charged only for a proven key of an enabled
+	// headless agent, so a forged assertion or a switched-off agent cannot
+	// spend it, and only after the per-agent budget passed.
+	if e := s.allowOwner(owner, client.AgentID); e != nil {
+		return nil, e
+	}
 
 	// The service owner is blocked like a user: one entry cuts every machine
 	// it owns. No email: a service principal has none.
@@ -95,8 +108,15 @@ func (s *Service) headless(ctx context.Context, req HeadlessRequest, st *exchang
 		return deny(CodeInvalidGrant, ReasonUserBlocked)
 	}
 
-	// The machine carries exactly the groups the admin registered it for.
-	subject := &identity.Subject{Sub: owner, Groups: append([]string(nil), agent.AllowedGroups...), AgentID: client.AgentID}
+	// The machine carries exactly the groups the admin registered it for:
+	// serviceGroups when set (validated to be a subset of allowedGroups, and
+	// re-checked here in case the store holds an older or hand-edited row),
+	// else all of allowedGroups.
+	groups, ok := headlessGroups(agent)
+	if !ok {
+		return deny(CodeUnauthorizedClient, ReasonHeadlessNotEnabled)
+	}
+	subject := &identity.Subject{Sub: owner, Groups: groups, AgentID: client.AgentID}
 	return s.mint(ctx, client, agent, principal{
 		subject: subject, idpIss: ServicePrincipalIdPIss, groups: subject.Groups,
 		// A service token has no upstream proof: it is issued now, so a past
@@ -104,4 +124,62 @@ func (s *Service) headless(ctx context.Context, req HeadlessRequest, st *exchang
 		// list and the registry status.
 		issuedAt: s.cfg.Now(),
 	}, req.Scope)
+}
+
+// headlessGroups returns the groups a headless token of agent carries. With
+// ServiceGroups set it is those, and every one must be in AllowedGroups: a
+// stored row that breaks the rule fails closed rather than minting a group
+// nobody delegated.
+func headlessGroups(a agentreg.Agent) ([]string, bool) {
+	if len(a.ServiceGroups) == 0 {
+		return append([]string(nil), a.AllowedGroups...), true
+	}
+	for _, g := range a.ServiceGroups {
+		if !slices.Contains(a.AllowedGroups, g) {
+			return nil, false
+		}
+	}
+	return append([]string(nil), a.ServiceGroups...), true
+}
+
+// OwnerLimiter is the per-service-owner budget of headless issuance. Unlike a
+// ratelimit.RateLimiter it can fail; a failure denies (fail closed). It is
+// also the seam for a future limiter shared across control plane replicas
+// (whose backing store can be unreachable): implement it and set
+// Config.OwnerLimiter; today's in-memory one is per replica.
+type OwnerLimiter interface {
+	Allow(key string, now time.Time) (ok bool, retryAfter time.Duration, err error)
+}
+
+// OwnerLimiterFrom adapts an in-memory ratelimit.RateLimiter (which cannot
+// fail) to an OwnerLimiter. nil stays nil: no per-owner budget.
+func OwnerLimiterFrom(l ratelimit.RateLimiter) OwnerLimiter {
+	if l == nil {
+		return nil
+	}
+	return infallibleOwnerLimiter{l}
+}
+
+type infallibleOwnerLimiter struct{ l ratelimit.RateLimiter }
+
+func (i infallibleOwnerLimiter) Allow(key string, now time.Time) (bool, time.Duration, error) {
+	ok, wait := i.l.Allow(key, now)
+	return ok, wait, nil
+}
+
+// allowOwner charges the service owner's budget. A refusal is a 429; so is a
+// limiter error, because an unreadable budget must never mean unlimited.
+func (s *Service) allowOwner(owner, agent string) *Error {
+	l := s.cfg.OwnerLimiter
+	if l == nil {
+		return nil
+	}
+	ok, wait, err := l.Allow(owner, s.cfg.Now())
+	if err == nil && ok {
+		return nil
+	}
+	if err != nil || wait < time.Second {
+		wait = time.Second
+	}
+	return &Error{Code: CodeRateLimited, Reason: ReasonRateLimited, AgentID: agent, RetryAfter: wait}
 }

@@ -35,6 +35,10 @@ type Event struct {
 	SID, JTI, KID string
 	Exp           time.Time
 	Scope         string
+	// KeyJKT is the RFC 7638 thumbprint of the registered key that verified
+	// the client assertion of a headless request (the agent holds one or two
+	// keys); empty for other grants. A public-key thumbprint only.
+	KeyJKT string
 }
 
 // Recorder stores an Event before the response is sent. An error makes the

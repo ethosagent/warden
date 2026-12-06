@@ -2351,7 +2351,7 @@ Admins manage the registry under `/dashboard/api/agents`; viewers and editors ma
 | `GET /dashboard/api/agents` | viewer | 200 `{"agents":[...]}`, every agent (disabled included) ordered by id. |
 | `POST /dashboard/api/agents` | admin | 201 with `Location` and `ETag: "r1"`; the body is the agent. |
 | `GET /dashboard/api/agents/{id}` | viewer | 200 with `ETag: "r<revision>"`, or 404. |
-| `PUT /dashboard/api/agents/{id}` | admin | 200 with the new `ETag`. Replaces `displayName`, `keys`, `allowedGroups`, `allowedScopes`, `headlessEnabled` and `serviceOwner` (an edit that omits the last two switches headless issuance off); the status and the owner are kept. `certThumbprints` and `revokedCertThumbprints` replace their lists only when present (see below). |
+| `PUT /dashboard/api/agents/{id}` | admin | 200 with the new `ETag`. Replaces `displayName`, `keys`, `allowedGroups`, `allowedScopes`, `headlessEnabled`, `serviceOwner` and `serviceGroups` (an edit that omits `headlessEnabled` and `serviceOwner` switches headless issuance off, and one that omits `serviceGroups` clears it); the status and the owner are kept. `certThumbprints` and `revokedCertThumbprints` replace their lists only when present (see below). |
 | `POST /dashboard/api/agents/{id}/disable` and `/enable` | admin | 200 with the new `ETag`. Enabling an agent with no allowed groups is 400. |
 
 A create or edit body is one JSON object (unknown fields, including `ownerSub` and `status`, are
@@ -2366,8 +2366,12 @@ A create or edit body is one JSON object (unknown fields, including `ownerSub` a
 For an unattended machine add `"headlessEnabled":true,"serviceOwner":"svc:team-payments"`
 (see [headless issuance](token-service.md#headless-issuance-unattended-machines)). The service
 owner must match `^svc:[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$` and is required when headless is on;
-the machine receives **all** of the agent's `allowedGroups`. Both fields are replaced by every
-`PUT`, so a client that edits an agent must send them back; the console form does.
+the machine receives **all** of the agent's `allowedGroups`, unless `"serviceGroups":["ops"]` narrows
+it: a headless token then carries only those groups, each of which must be one of `allowedGroups`
+(a superset is `400` with `field: "serviceGroups[i]"`; see
+[serviceGroups](token-service.md#servicegroups-a-narrower-machine)). These fields are replaced by every
+`PUT`, so a client that edits an agent must send them back; the console form sends all three
+(it keeps the stored `serviceGroups` as it is, and has no field to edit it: use the API or the CLI).
 
 `keys` holds 1 or 2 public JWKs (two during a rotation): `OKP`/`Ed25519` or `EC`/`P-256`; a private
 member (`d`, `p`, ...) or a member that makes a verifier fetch something (`jku`, `x5u`, `x5c`) is
@@ -2429,7 +2433,7 @@ write is `403 role_required`. With admin audit on, each successful write is one 
 `agent:<id>`). A refused or failed write is a row too (`denied`, `rejected` or `error`). The row
 details name what changed, never key material, and use these keys only: `op` (`create`,
 `update`, `disable` or `enable`), `changed` (an update's edited fields: `displayName`, `keys`,
-`allowedGroups`, `allowedScopes`, `machineCerts`, `status`, `headlessEnabled`, `serviceOwner`), `headless` (`enabled` or `disabled`, when a write switched headless issuance), `certsAdded`, `certsRemoved` and `certsRevoked` and `certsForgotten` (machine certificate thumbprints trusted, dropped, revoked and forgotten, each the first 12 hex digits only, never the whole value; omitted when empty, `truncated` when cut), `kidsAdded` and `kidsRemoved` (key ids), `jktsAdded`
+`allowedGroups`, `allowedScopes`, `machineCerts`, `status`, `headlessEnabled`, `serviceOwner`, `serviceGroups`), `headless` (`enabled` or `disabled`, when a write switched headless issuance), `certsAdded`, `certsRemoved` and `certsRevoked` and `certsForgotten` (machine certificate thumbprints trusted, dropped, revoked and forgotten, each the first 12 hex digits only, never the whole value; omitted when empty, `truncated` when cut), `kidsAdded` and `kidsRemoved` (key ids), `jktsAdded`
 and `jktsRemoved` (full RFC 7638 thumbprints, so swapping key material under one kid is visible),
 `groupsAdded` and `groupsRemoved`, `statusFrom` (only when there was a previous row) and `statusTo`.
 A list holds its elements sorted by raw value, each percent-encoded (every byte outside
@@ -2486,7 +2490,8 @@ warden control-plane agent disable --state-dir /var/lib/warden-cp --id claude-co
 warden control-plane agent enable --state-dir /var/lib/warden-cp --id claude-code --revision 2
 ```
 
-`agent register` and `agent update` also take `--headless` and `--service-owner svc:<name>`, which
+`agent register` and `agent update` also take `--service-groups a,b` (a subset of `--groups` that a headless
+token carries instead of all of them; `--service-groups=` clears it on `update`) and `--headless` and `--service-owner svc:<name>`, which
 turn on [headless token issuance](token-service.md) for the agent (a machine with no human login).
 They are checked by the same validator as the admin API: `--headless` needs a service owner that
 matches `^svc:[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$`, stored or given in the same command. On `update`

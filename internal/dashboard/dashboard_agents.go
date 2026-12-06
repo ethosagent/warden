@@ -88,6 +88,9 @@ type AgentView struct {
 	// ServiceOwner is the svc:<name> principal those tokens carry as sub.
 	HeadlessEnabled bool   `json:"headlessEnabled"`
 	ServiceOwner    string `json:"serviceOwner,omitempty"`
+	// ServiceGroups is the narrower group set a headless token carries; empty
+	// means all of AllowedGroups.
+	ServiceGroups []string `json:"serviceGroups"`
 	// CertThumbprints and RevokedCertThumbprints are the machine client
 	// certificates (#378): SHA-256 of the leaf DER, lower-case hex.
 	CertThumbprints        []string `json:"certThumbprints"`
@@ -113,6 +116,10 @@ type AgentInput struct {
 	// them out switches headless issuance off (fail closed).
 	HeadlessEnabled bool   `json:"headlessEnabled"`
 	ServiceOwner    string `json:"serviceOwner"`
+	// ServiceGroups, when non-empty, are the only groups a headless token
+	// carries; each must be in AllowedGroups. Replaced by every edit, so
+	// leaving it out restores "all allowed groups".
+	ServiceGroups []string `json:"serviceGroups"`
 	// CertThumbprints and RevokedCertThumbprints replace the agent's machine
 	// certificate lists (#378) when present. Absent (or null) they leave the
 	// stored list as it is, so a client that predates them cannot drop a
@@ -413,6 +420,8 @@ func agentAPIField(f string) string {
 		return "allowedScopes" + f[end:]
 	case "service_owner":
 		return "serviceOwner" + f[end:]
+	case "service_groups":
+		return "serviceGroups" + f[end:]
 	case "cert_thumbprints":
 		return "certThumbprints" + f[end:]
 	case "revoked_cert_thumbprints":

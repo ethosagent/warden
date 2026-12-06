@@ -289,7 +289,7 @@ func (s *Store) immediateTx(ctx context.Context, what string, fn func(c conn) er
 
 const agentColumns = `id, display_name, owner_iss, owner_sub, owner_email, allowed_groups_json,
     allowed_scopes_json, status, revision, created_at, created_by, updated_at, updated_by,
-    headless_enabled, service_owner`
+    headless_enabled, service_owner, service_groups_json`
 
 // SQLite result codes this store distinguishes. The driver's error carries the
 // extended code through Code(); only the constraint family is inspected.
@@ -336,13 +336,13 @@ func (s *Store) Create(ctx context.Context, a agentreg.Agent, actor string) (age
 		if n >= s.max {
 			return fmt.Errorf("%w: at most %d agents", agentreg.ErrRegistryFull, s.max)
 		}
-		groups, scopes, err := marshalLists(v)
+		groups, scopes, serviceGroups, err := marshalLists(v)
 		if err != nil {
 			return fmt.Errorf("agentreg: create %s: %w", v.ID, err)
 		}
-		if _, err := c.ExecContext(ctx, `INSERT INTO agents (`+agentColumns+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		if _, err := c.ExecContext(ctx, `INSERT INTO agents (`+agentColumns+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			v.ID, v.DisplayName, v.OwnerIss, v.OwnerSub, v.OwnerEmail, groups, scopes, string(v.Status),
-			v.Revision, now.UnixNano(), actor, now.UnixNano(), actor, v.HeadlessEnabled, v.ServiceOwner); err != nil {
+			v.Revision, now.UnixNano(), actor, now.UnixNano(), actor, v.HeadlessEnabled, v.ServiceOwner, serviceGroups); err != nil {
 			if _, ok := constraintCode(err); ok {
 				// The primary key is the only constraint on this insert.
 				return fmt.Errorf("%w: %s", agentreg.ErrAlreadyExists, v.ID)
@@ -411,15 +411,15 @@ func (s *Store) Update(ctx context.Context, a agentreg.Agent, actor string) (age
 		if a.Revision != cur.Revision {
 			return fmt.Errorf("%w: %s", agentreg.ErrConflict, a.ID)
 		}
-		groups, scopes, err := marshalLists(v)
+		groups, scopes, serviceGroups, err := marshalLists(v)
 		if err != nil {
 			return fmt.Errorf("agentreg: update %s: %w", v.ID, err)
 		}
 		res, err := c.ExecContext(ctx, `UPDATE agents SET display_name = ?, owner_iss = ?, owner_sub = ?, owner_email = ?,
-            allowed_groups_json = ?, allowed_scopes_json = ?, headless_enabled = ?, service_owner = ?,
+            allowed_groups_json = ?, allowed_scopes_json = ?, headless_enabled = ?, service_owner = ?, service_groups_json = ?,
             revision = revision + 1, updated_at = ?, updated_by = ?
             WHERE id = ? AND revision = ?`,
-			v.DisplayName, v.OwnerIss, v.OwnerSub, v.OwnerEmail, groups, scopes, v.HeadlessEnabled, v.ServiceOwner,
+			v.DisplayName, v.OwnerIss, v.OwnerSub, v.OwnerEmail, groups, scopes, v.HeadlessEnabled, v.ServiceOwner, serviceGroups,
 			s.clock.Now().UTC().UnixNano(), actor, v.ID, a.Revision)
 		if err != nil {
 			return fmt.Errorf("agentreg: update %s: %w", v.ID, err)
@@ -526,16 +526,20 @@ func requireOneRow(res sql.Result, id string) error {
 	return nil
 }
 
-func marshalLists(a agentreg.Agent) (groups, scopes string, err error) {
+func marshalLists(a agentreg.Agent) (groups, scopes, serviceGroups string, err error) {
 	g, err := json.Marshal(nonNil(a.AllowedGroups))
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
 	sc, err := json.Marshal(nonNil(a.AllowedScopes))
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
-	return string(g), string(sc), nil
+	sg, err := json.Marshal(nonNil(a.ServiceGroups))
+	if err != nil {
+		return "", "", "", err
+	}
+	return string(g), string(sc), string(sg), nil
 }
 
 func nonNil(in []string) []string {
@@ -665,11 +669,11 @@ func scanAgents(rows *sql.Rows) ([]agentreg.Agent, error) {
 	var out []agentreg.Agent
 	for rows.Next() {
 		var a agentreg.Agent
-		var groups, scopes, status string
+		var groups, scopes, serviceGroups, status string
 		var created, updated int64
 		if err := rows.Scan(&a.ID, &a.DisplayName, &a.OwnerIss, &a.OwnerSub, &a.OwnerEmail, &groups, &scopes,
 			&status, &a.Revision, &created, &a.CreatedBy, &updated, &a.UpdatedBy,
-			&a.HeadlessEnabled, &a.ServiceOwner); err != nil {
+			&a.HeadlessEnabled, &a.ServiceOwner, &serviceGroups); err != nil {
 			return nil, fmt.Errorf("agentreg: scan agent: %w", err)
 		}
 		if err := json.Unmarshal([]byte(groups), &a.AllowedGroups); err != nil {
@@ -677,6 +681,12 @@ func scanAgents(rows *sql.Rows) ([]agentreg.Agent, error) {
 		}
 		if err := json.Unmarshal([]byte(scopes), &a.AllowedScopes); err != nil {
 			return nil, fmt.Errorf("agentreg: agent %s: stored scopes are corrupt", a.ID)
+		}
+		if err := json.Unmarshal([]byte(serviceGroups), &a.ServiceGroups); err != nil {
+			return nil, fmt.Errorf("agentreg: agent %s: stored service groups are corrupt", a.ID)
+		}
+		if len(a.ServiceGroups) == 0 {
+			a.ServiceGroups = nil
 		}
 		if len(a.AllowedGroups) == 0 {
 			a.AllowedGroups = nil
@@ -787,6 +797,7 @@ func clone(a agentreg.Agent) agentreg.Agent {
 	if len(a.AllowedGroups) > 0 {
 		out.AllowedGroups = append([]string(nil), a.AllowedGroups...)
 	}
+	out.ServiceGroups = slices.Clone(a.ServiceGroups)
 	out.AllowedScopes = nil
 	if len(a.AllowedScopes) > 0 {
 		out.AllowedScopes = append([]string(nil), a.AllowedScopes...)

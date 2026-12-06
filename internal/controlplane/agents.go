@@ -370,6 +370,7 @@ func (s *Server) agentsStateHash(ctx context.Context) (string, error) {
 		Scopes   []string `json:"scopes"`
 		Headless bool     `json:"headless"`
 		Owner    string   `json:"service_owner"`
+		SvcGroup []string `json:"service_groups,omitempty"`
 		Certs    []string `json:"certs,omitempty"`
 		Revoked  []string `json:"revokedCerts,omitempty"`
 	}
@@ -378,7 +379,7 @@ func (s *Server) agentsStateHash(ctx context.Context) (string, error) {
 		rows = append(rows, row{
 			ID: a.ID, Name: a.DisplayName, Status: string(a.Status), Revision: a.Revision,
 			JKTs: agentreg.Thumbprints(a), Groups: a.AllowedGroups, Scopes: a.AllowedScopes,
-			Headless: a.HeadlessEnabled, Owner: a.ServiceOwner,
+			Headless: a.HeadlessEnabled, Owner: a.ServiceOwner, SvcGroup: a.ServiceGroups,
 			Certs: a.CertThumbprints, Revoked: a.RevokedCertThumbprints,
 		})
 	}
@@ -415,7 +416,7 @@ func mergeCertInput(cur agentreg.Agent, in dashboard.AgentInput) (trusted, revok
 func agentFromInput(in dashboard.AgentInput) agentreg.Agent {
 	ag := agentreg.Agent{
 		ID: in.ID, DisplayName: in.DisplayName, AllowedGroups: in.AllowedGroups, AllowedScopes: in.AllowedScopes,
-		HeadlessEnabled: in.HeadlessEnabled, ServiceOwner: in.ServiceOwner,
+		HeadlessEnabled: in.HeadlessEnabled, ServiceOwner: in.ServiceOwner, ServiceGroups: in.ServiceGroups,
 	}
 	if in.CertThumbprints != nil {
 		ag.CertThumbprints = *in.CertThumbprints
@@ -438,7 +439,7 @@ func agentView(a agentreg.Agent) dashboard.AgentView {
 		OwnerIss: a.OwnerIss, OwnerSub: a.OwnerSub, OwnerEmail: a.OwnerEmail,
 		Keys:          make([]dashboard.AgentKeyView, 0, len(a.Keys)),
 		AllowedGroups: nonNilStrings(a.AllowedGroups), AllowedScopes: nonNilStrings(a.AllowedScopes),
-		HeadlessEnabled: a.HeadlessEnabled, ServiceOwner: a.ServiceOwner,
+		HeadlessEnabled: a.HeadlessEnabled, ServiceOwner: a.ServiceOwner, ServiceGroups: nonNilStrings(a.ServiceGroups),
 		CertThumbprints: nonNilStrings(a.CertThumbprints), RevokedCertThumbprints: nonNilStrings(a.RevokedCertThumbprints),
 		Status: string(a.Status), Revision: a.Revision,
 		CreatedAt: rfc3339(a.CreatedAt), CreatedBy: a.CreatedBy,

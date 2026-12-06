@@ -49,6 +49,8 @@ type agentDraftDoc struct {
 	// its service principal (omitted when off, so older drafts still decode).
 	HeadlessEnabled bool   `json:"headless_enabled,omitempty"`
 	ServiceOwner    string `json:"service_owner,omitempty"`
+	// ServiceGroups narrows the groups a headless token carries (#818).
+	ServiceGroups []string `json:"service_groups,omitempty"`
 	// CertThumbprints and RevokedCertThumbprints are the machine certificates
 	// (#378), as drafted. omitempty keeps a draft of an agent without any
 	// byte-identical to one written before they existed.
@@ -65,7 +67,7 @@ func agentDraftOf(a agentreg.Agent) agentDraftDoc {
 		ID: a.ID, DisplayName: a.DisplayName, Status: string(a.Status),
 		Keys:          make([]agentDraftKey, 0, len(a.Keys)),
 		AllowedGroups: nonNilStrings(a.AllowedGroups), AllowedScopes: nonNilStrings(a.AllowedScopes),
-		HeadlessEnabled: a.HeadlessEnabled, ServiceOwner: a.ServiceOwner,
+		HeadlessEnabled: a.HeadlessEnabled, ServiceOwner: a.ServiceOwner, ServiceGroups: a.ServiceGroups,
 		CertThumbprints: a.CertThumbprints, RevokedCertThumbprints: a.RevokedCertThumbprints,
 		ForgetRevokedCertThumbprints: a.ForgetRevokedCertThumbprints,
 	}
@@ -93,7 +95,7 @@ func decodeAgentDraft(raw json.RawMessage) (agentDraftDoc, error) {
 func (d agentDraftDoc) agent() agentreg.Agent {
 	a := agentreg.Agent{
 		ID: d.ID, DisplayName: d.DisplayName, AllowedGroups: d.AllowedGroups, AllowedScopes: d.AllowedScopes,
-		HeadlessEnabled: d.HeadlessEnabled, ServiceOwner: d.ServiceOwner,
+		HeadlessEnabled: d.HeadlessEnabled, ServiceOwner: d.ServiceOwner, ServiceGroups: d.ServiceGroups,
 		CertThumbprints: d.CertThumbprints, RevokedCertThumbprints: d.RevokedCertThumbprints,
 		ForgetRevokedCertThumbprints: d.ForgetRevokedCertThumbprints,
 		Status:                       agentreg.Status(d.Status),
@@ -167,7 +169,15 @@ func (t agentTarget) Classify(ctx context.Context, ref string, raw json.RawMessa
 	// a new service owner moves its accountability: both widen.
 	if doc.HeadlessEnabled && (!cur.HeadlessEnabled || doc.ServiceOwner != cur.ServiceOwner) {
 		reasons = append(reasons, approvals.Reason{Code: approvals.CodeAgentHeadlessEnabled, Path: path("headless"),
-			Detail: fmt.Sprintf("headless issuance enabled or its service owner changed; the machine carries all %d allowed group(s)", len(doc.AllowedGroups))})
+			Detail: fmt.Sprintf("headless issuance enabled or its service owner changed; the machine carries %d group(s)", len(effectiveServiceGroups(doc.ServiceGroups, doc.AllowedGroups)))})
+	}
+	// A headless machine's effective groups are serviceGroups, else all of
+	// allowedGroups. Gaining one while headless is on widens what it can do
+	// unattended (narrowing never does).
+	if doc.HeadlessEnabled && cur.HeadlessEnabled {
+		if added, _ := setDiff(effectiveServiceGroups(cur.ServiceGroups, cur.AllowedGroups), effectiveServiceGroups(doc.ServiceGroups, doc.AllowedGroups)); len(added) > 0 {
+			reasons = append(reasons, approvals.Reason{Code: approvals.CodeAgentGroupAdded, Path: path("service_groups"), Detail: fmt.Sprintf("headless machine gains %d group(s)", len(added))})
+		}
 	}
 	// A machine certificate widens when it is new to the agent or re-trusted
 	// (it was revoked): the machine holding it now speaks as this agent. Removing
@@ -283,7 +293,7 @@ func agentFieldsDiffer(a, b agentreg.Agent) bool {
 	if !slices.Equal(nonNilStrings(a.AllowedGroups), nonNilStrings(b.AllowedGroups)) || !slices.Equal(nonNilStrings(a.AllowedScopes), nonNilStrings(b.AllowedScopes)) {
 		return true
 	}
-	if a.HeadlessEnabled != b.HeadlessEnabled || a.ServiceOwner != b.ServiceOwner {
+	if a.HeadlessEnabled != b.HeadlessEnabled || a.ServiceOwner != b.ServiceOwner || !slices.Equal(a.ServiceGroups, b.ServiceGroups) {
 		return true
 	}
 	if len(b.ForgetRevokedCertThumbprints) > 0 || !slices.Equal(a.CertThumbprints, b.CertThumbprints) || !slices.Equal(a.RevokedCertThumbprints, b.RevokedCertThumbprints) {
@@ -386,4 +396,13 @@ func (a agentRegistryAPI) holdAgent(ctx context.Context, action string, proposed
 		return s.hold(ctx, ch)
 	}
 	return s.gateError(err)
+}
+
+// effectiveServiceGroups is what a headless token carries: the narrower
+// serviceGroups when set, else every allowed group.
+func effectiveServiceGroups(service, allowed []string) []string {
+	if len(service) > 0 {
+		return service
+	}
+	return allowed
 }

@@ -275,3 +275,37 @@ func TestThumbprintPrefixOf(t *testing.T) {
 		t.Errorf("got %q", got)
 	}
 }
+
+// serviceGroups must be a subset of allowedGroups, normalized like them; unset
+// (nil or empty) stays unset.
+func TestValidate_ServiceGroups(t *testing.T) {
+	base := func(sg ...string) Agent {
+		a := agentWith(edJWK(""))
+		a.AllowedGroups = []string{"eng", "ops"}
+		a.ServiceGroups = sg
+		return a
+	}
+	got, err := Validate(base(" ops ", "ops"))
+	if err != nil || !reflect.DeepEqual(got.ServiceGroups, []string{"ops"}) {
+		t.Fatalf("subset = %v, %v; want [ops] normalized", got.ServiceGroups, err)
+	}
+	if got, err = Validate(base("eng", "ops")); err != nil || len(got.ServiceGroups) != 2 {
+		t.Fatalf("equal set = %v, %v", got.ServiceGroups, err)
+	}
+	for _, in := range [][]string{nil, {}} {
+		if got, err = Validate(base(in...)); err != nil || got.ServiceGroups != nil {
+			t.Fatalf("unset %#v = %v, %v; want nil", in, got.ServiceGroups, err)
+		}
+	}
+	_, err = Validate(base("ops", "root"))
+	if f := fieldOf(t, err); f != "service_groups[1]" {
+		t.Fatalf("a superset names %q, want service_groups[1]", f)
+	}
+	if _, err = Validate(base("")); fieldOf(t, err) != "service_groups[0]" {
+		t.Fatalf("empty entry: %v", err)
+	}
+	// Case matters, as it does for allowed_groups.
+	if _, err = Validate(base("ENG")); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("different case accepted: %v", err)
+	}
+}

@@ -468,6 +468,10 @@ var All = slices.Concat(
 		{Name: "token_exchange_refusals", Opts: tokenServiceOpts(), Run: tokenExchangeRefusals},
 		{Name: "token_headless_issuance", Opts: tokenServiceOpts(), Run: tokenHeadlessIssuance},
 		{Name: "token_headless_worker", Opts: tokenHeadlessWorkerOpts(), Run: tokenHeadlessWorker},
+		// Headless follow-ups (#818): owner budget, serviceGroups, presenting key thumbprint.
+		{Name: "token_headless_owner_budget", Opts: tokenLimitsOpts(harness.WithTokenServiceOwnerRateLimit("5/minute")), Run: tokenHeadlessOwnerBudget},
+		{Name: "token_headless_service_groups", Opts: tokenServiceOpts(), Run: tokenHeadlessServiceGroups},
+		{Name: "token_headless_key_thumbprint", Opts: tokenServiceOpts(), Run: tokenHeadlessKeyThumbprint},
 		// Token endpoint limits, records and retention (W-P2-TOKX-04).
 		{Name: "token_exchange_rate_limited_per_agent", Opts: tokenLimitsOpts(harness.WithTokenRateLimit("", "5/minute", "")), Run: tokenExchangeRateLimitedPerAgent},
 		{Name: "token_exchange_forged_agent_no_dos", Opts: tokenLimitsOpts(harness.WithTokenRateLimit("20/minute", "5/minute", ""), harness.WithTokenTrustedLoopbackProxy()), Run: tokenExchangeForgedAgentNoDoS},

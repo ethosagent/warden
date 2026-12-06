@@ -155,3 +155,53 @@ func TestEventsPurge(t *testing.T) {
 		t.Fatalf("%d rows left, want 2", len(rows))
 	}
 }
+
+// The presenting key thumbprint is stored and logged for a headless row, is
+// empty for another grant, and a database that predates the column gains it
+// with every older row empty.
+func TestEventsRecordKeyJKT(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "warden-cp.db")
+	old, err := cpstate.Open(ctx, path, sqlite.EventMigrations()[:1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := old.SQL().Exec(`INSERT INTO token_events (ts, outcome, agent_id) VALUES (1, 'issued', 'old')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := old.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db := openEvents(t, path)
+	var logs bytes.Buffer
+	ev := sqlite.NewEvents(db, slog.New(slog.NewJSONHandler(&logs, nil)))
+	at := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	const jkt = "NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs"
+	if err := ev.Record(ctx, tokensvc.Event{TS: at, Outcome: tokensvc.OutcomeIssued, AgentID: "a", IdPIss: "i", Sub: "svc:x", KeyJKT: jkt}); err != nil {
+		t.Fatal(err)
+	}
+	if err := ev.Record(ctx, tokensvc.Event{TS: at, Outcome: tokensvc.OutcomeIssued, AgentID: "a", IdPIss: "i", Sub: "u"}); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := db.SQL().Query(`SELECT key_jkt FROM token_events ORDER BY id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	var got []string
+	for rows.Next() {
+		var k string
+		if err := rows.Scan(&k); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, k)
+	}
+	if len(got) != 3 || got[0] != "" || got[1] != jkt || got[2] != "" {
+		t.Fatalf("key_jkt column = %q, want [\"\" %q \"\"]", got, jkt)
+	}
+	first, _, _ := strings.Cut(logs.String(), "\n")
+	var line map[string]any
+	if err := json.Unmarshal([]byte(first), &line); err != nil || line["key_jkt"] != jkt {
+		t.Errorf("log line = %v, %v; want key_jkt %s", line, err, jkt)
+	}
+}

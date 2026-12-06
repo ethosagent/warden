@@ -316,6 +316,10 @@ func newTokenService(tc config.TokenServiceConfig, id config.IdentitySettings, s
 	if err != nil {
 		return nil, err
 	}
+	ownerLim, err := limiter("perServiceOwner", tc.RateLimit.PerServiceOwner)
+	if err != nil {
+		return nil, err
+	}
 	// One issuer value feeds both the assertion audience and the iss of every
 	// issued token.
 	assertions := &tokensvc.AssertionVerifier{
@@ -334,6 +338,7 @@ func newTokenService(tc config.TokenServiceConfig, id config.IdentitySettings, s
 		Sessions:        sessions,
 		AgentLimiter:    agentLim,
 		UserLimiter:     userLim,
+		OwnerLimiter:    tokensvc.OwnerLimiterFrom(ownerLim),
 		Recorder:        events,
 		Metrics:         metrics,
 		Logger:          logger,
