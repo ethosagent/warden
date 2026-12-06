@@ -18,9 +18,17 @@ OUT_DIR=deploy/compose/certs ./scripts/gen-certs.sh
 docker compose -f deploy/compose/docker-compose.zeroclaw.yml up
 ```
 
-> Warden is pulled from Docker Hub (`ethosagent/warden`) — no local build. Override
-> the version with `WARDEN_VERSION` (default `0.3.0`):
-> `WARDEN_VERSION=0.2.0 docker compose -f deploy/compose/docker-compose.zeroclaw.yml up`
+> Warden is built from this checkout (the published 0.3.0 image cannot start the
+> stack), so the first `up` takes a minute or two. To run a published image newer
+> than 0.3.0 instead, name it and skip the build:
+> `WARDEN_IMAGE=ethosagent/warden:<version> docker compose -f deploy/compose/docker-compose.zeroclaw.yml up --no-build`
+>
+> The stack runs **signed policy bundles**, like the quickstart: the control plane
+> runs `--policy-store=versioned` with `keys.enabled`
+> (`configs/config.cp-served.quickstart.yaml`), the one-shot `cp-pins` service exports
+> the public bundle keys, and the worker pins them (`controlPlane.bundleKeysFile` in
+> `configs/config.recipe-worker.yaml`). The worker keeps its per-worker `wwt_` token,
+> as in the quickstart. Rotation: `docs/runbooks/key-rotation.md`.
 
 - **ZeroClaw gateway:** http://localhost:42617
 - **Warden dashboard:** http://localhost:9090/dashboard/ (+ `/metrics`)

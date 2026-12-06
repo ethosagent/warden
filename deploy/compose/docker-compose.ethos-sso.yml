@@ -2,12 +2,12 @@
 # Ethos recipe and the reference identity provider:
 #
 #   OUT_DIR=deploy/compose/certs ./scripts/gen-certs.sh        # once
-#   docker build -t warden:local .                              # this build has the in-tunnel challenge
+#   # --build builds Warden from this repo (it has the in-tunnel challenge); repeat it after a git pull.
 #   set -a; . deploy/compose/dex/.env.example; set +a
 #   WARDEN_SSO_IMAGE=warden:local docker compose \
 #     -f deploy/compose/docker-compose.ethos.yml \
 #     -f deploy/compose/docker-compose.identity.yml \
-#     -f deploy/compose/docker-compose.ethos-sso.yml up
+#     -f deploy/compose/docker-compose.ethos-sso.yml up --build
 #
 # What it changes:
 #   - The control plane serves configs/config.ethos-sso.yaml: the Ethos policy plus
@@ -61,8 +61,18 @@ services:
       # header of that file); same container target as the recipe's mount.
       - ../../configs/config.ethos-sso-worker.yaml:/etc/warden/config.yaml:ro
 
+  # Reads the SSO control plane's config (workerCA) when it registers the enrollment token.
   cp-bootstrap:
     image: ${WARDEN_SSO_IMAGE:-warden:local}
+    volumes:
+      - ../../configs/config.ethos-sso.yaml:/etc/warden/config.yaml:ro
+
+  # Exports the bundle keys of the SSO control plane's config (same keys block as the
+  # Ethos recipe's, so the pinned keys are the ones this control plane signs with).
+  cp-pins:
+    image: ${WARDEN_SSO_IMAGE:-warden:local}
+    volumes:
+      - ../../configs/config.ethos-sso.yaml:/etc/warden/config.yaml:ro
 
   ethos:
     depends_on:

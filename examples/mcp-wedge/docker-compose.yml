@@ -26,7 +26,13 @@
 
 services:
   warden:
-    image: ethosagent/warden:${WARDEN_VERSION:-0.3.0}
+    # Built from this repo: the published 0.3.0 image cannot run the current configs.
+    # For a published image newer than 0.3.0:
+    #   WARDEN_IMAGE=ethosagent/warden:<version> docker compose ... up --no-build
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    image: ${WARDEN_IMAGE:-warden-control-plane:local}
     networks: [mcp-internal, egress]
     ports:
       - "9090:9090"                 # dashboard + /metrics (host-only)

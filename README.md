@@ -105,7 +105,7 @@ After a `git pull`, run `docker compose ... up --build`: the stack reuses the sh
 
 ### Run Warden behind a real agent — out-of-the-box recipes
 
-Warden ships drop-in Docker Compose recipes that put a popular agent runtime behind it with **zero local build** — the Warden image is pulled straight from Docker Hub (`ethosagent/warden`). The agent runs on an internal-only network with **no route to the internet**; Warden is its sole way out. Each recipe boots **allow-all**, so you immediately *see* every call on the dashboard — then you tighten the policy.
+Warden ships drop-in Docker Compose recipes that put a popular agent runtime behind it. They build Warden from this checkout on the first `up` (a minute or two). The agent runs on an internal-only network with **no route to the internet**; Warden is its sole way out. Each recipe boots **allow-all**, so you immediately *see* every call on the dashboard — then you tighten the policy.
 
 | Agent | Stack | Bring it up | Agent UI | Warden dashboard |
 |---|---|---|---|---|
@@ -118,11 +118,11 @@ Warden ships drop-in Docker Compose recipes that put a popular agent runtime beh
 # One-time: generate the proxy CA the compose files mount
 OUT_DIR=deploy/compose/certs ./scripts/gen-certs.sh
 
-# Bring up any recipe — the Warden image is pulled from Docker Hub (no build):
+# Bring up any recipe — the first `up` builds Warden from this checkout:
 docker compose -f deploy/compose/docker-compose.ethos.yml up
 
-# Pin a specific Warden version (defaults to the tested release, 0.3.0):
-WARDEN_VERSION=0.3.0 docker compose -f deploy/compose/docker-compose.ethos.yml up
+# Run a published image newer than 0.3.0 instead of building (0.3.0 cannot start the recipes):
+WARDEN_IMAGE=ethosagent/warden:<version> docker compose -f deploy/compose/docker-compose.ethos.yml up --no-build
 ```
 
 Every recipe also runs a **control-plane** that serves policy and aggregates the agent's traffic into a fleet dashboard at **https://localhost:7070/dashboard/** (served with the proxy CA — trust it). Full per-recipe details (ports, the Node `fetch` proxy workaround, and how to prove isolation) are in **[docs/recipes/](docs/recipes/)**.

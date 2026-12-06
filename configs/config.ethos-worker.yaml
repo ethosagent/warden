@@ -1,5 +1,5 @@
 # Warden worker (data plane) for docker-compose.ethos.yml: configs/config.worker.yaml
-# with per-worker wwt_ token auth and unsigned policy (see controlPlane below).
+# with wet_ enrollment (worker certificate) and pinned signed policy bundles (see controlPlane below).
 #
 # This worker is CP-MANAGED: its allow/deny policy comes ONLY from the control
 # plane (no local allowlist needed). It boots fail-closed (denies all egress)
@@ -55,17 +55,18 @@ responseScan:
 # cert via the same proxy CA this worker already uses.
 controlPlane:
   endpoint: https://control-plane:7070/policy
-  # Differs from config.worker.yaml in two ways. docker-compose.ethos.yml's control
-  # plane (configs/config.ethos.yaml, no --policy-store=versioned, no keys.enabled)
-  # serves legacy UNSIGNED policy and exports no bundle keys, so signed bundles are
-  # the explicit, temporary opt-out (docs/control-plane.md, "Upgrading to required
-  # signed bundles"): a demo setup, not for production. And the worker authenticates
-  # with its per-worker wwt_ token (WARDEN_WORKER_TOKEN, also under central) instead
-  # of a wet_ enrollment token.
-  # This file needs a Warden image NEWER than 0.3.0: the published 0.3.0 image
-  # rejects it (strict decoding: "field requireSignedBundles not found").
-  requireSignedBundles: false
-  tokenEnv: WARDEN_WORKER_TOKEN
+  # Same as config.worker.yaml (docker-compose.control-plane.yml): signed bundles are
+  # required (the default), so the control plane signs what it serves and the cp-pins
+  # service exports its public keys, pinned here.
+  bundleKeysFile: /etc/warden/pins/bundle-keys.json   # public keys only
+  # Certificate auth: the worker trades its one-time wet_ enrollment token (named by
+  # the env var below) for a short-lived client certificate, keeps it renewed and
+  # persists it under stateDir (a named volume), so a restart does not re-enroll.
+  # No tokenEnv: the worker presents the certificate on /policy, the heartbeat and
+  # central ingest (docs/control-plane.md "Worker CA").
+  stateDir: /data/cp
+  enrollment:
+    tokenEnv: WARDEN_WORKER_ENROLL_TOKEN
   caCert: /etc/warden/certs/proxy-ca.crt
   longPollWait: 30s         # how long the CP holds /policy open before returning 304
   heartbeatInterval: 10s    # liveness ping cadence
@@ -75,7 +76,6 @@ controlPlane:
 central:
   mode: worker
   endpoint: https://control-plane:7070/central/ingest
-  tokenEnv: WARDEN_WORKER_TOKEN
   proxyID: ${WARDEN_PROXY_ID}   # set per worker so the fleet view can slice by proxy
   caCert: /etc/warden/certs/proxy-ca.crt
   mcpPushInterval: 30s          # forward MCP inventory + observed schema (when mcp.enabled)
