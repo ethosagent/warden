@@ -322,7 +322,7 @@ func New(cfg config.MCPConfig, scanner scan.Scanner, log *slog.Logger, opts ...O
 		opt(g)
 	}
 	if chainFallback && g.findings != nil {
-		g.findings.RecordScanFinding("mcp_config_chain_pattern_unknown")
+		g.findings.RecordScanFinding(mcp.FindingChainPatternUnknown)
 	}
 	if g.store != nil {
 		g.loadFromStore()

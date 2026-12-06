@@ -40,6 +40,12 @@ const (
 	PatternReadThenSend      = "read_then_send"
 )
 
+// FindingChainPatternUnknown is the scan-finding metric kind counted when a
+// distributed mcp.chain.patterns names a pattern this build lacks. It is a
+// config fault, not a detection, so it deliberately stays outside the
+// mcp_chain_<pattern> family and is never a decision reason.
+const FindingChainPatternUnknown = "mcp_config_chain_pattern_unknown"
+
 // builtinChainPatterns is the single list the analyzer runs. A new pattern
 // must be added here (and only here) so ChainPatternNames cannot miss it.
 func builtinChainPatterns() []ChainPattern {
