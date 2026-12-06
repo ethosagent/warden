@@ -361,19 +361,25 @@ func (s *Server) agentsStateHash(ctx context.Context) (string, error) {
 		JKTs     []string `json:"jkts"`
 		Groups   []string `json:"groups"`
 		Scopes   []string `json:"scopes"`
+		Headless bool     `json:"headless"`
+		Owner    string   `json:"service_owner"`
 	}
 	rows := make([]row, 0, len(list))
 	for _, a := range list {
 		rows = append(rows, row{
 			ID: a.ID, Name: a.DisplayName, Status: string(a.Status), Revision: a.Revision,
 			JKTs: agentreg.Thumbprints(a), Groups: a.AllowedGroups, Scopes: a.AllowedScopes,
+			Headless: a.HeadlessEnabled, Owner: a.ServiceOwner,
 		})
 	}
 	return s.stateHashJSON(AgentAuditTarget, rows)
 }
 
 func agentFromInput(in dashboard.AgentInput) agentreg.Agent {
-	ag := agentreg.Agent{ID: in.ID, DisplayName: in.DisplayName, AllowedGroups: in.AllowedGroups, AllowedScopes: in.AllowedScopes}
+	ag := agentreg.Agent{
+		ID: in.ID, DisplayName: in.DisplayName, AllowedGroups: in.AllowedGroups, AllowedScopes: in.AllowedScopes,
+		HeadlessEnabled: in.HeadlessEnabled, ServiceOwner: in.ServiceOwner,
+	}
 	for _, raw := range in.Keys {
 		ag.Keys = append(ag.Keys, agentreg.Key{JWK: raw})
 	}
@@ -386,6 +392,7 @@ func agentView(a agentreg.Agent) dashboard.AgentView {
 		OwnerIss: a.OwnerIss, OwnerSub: a.OwnerSub, OwnerEmail: a.OwnerEmail,
 		Keys:          make([]dashboard.AgentKeyView, 0, len(a.Keys)),
 		AllowedGroups: nonNilStrings(a.AllowedGroups), AllowedScopes: nonNilStrings(a.AllowedScopes),
+		HeadlessEnabled: a.HeadlessEnabled, ServiceOwner: a.ServiceOwner,
 		Status: string(a.Status), Revision: a.Revision,
 		CreatedAt: rfc3339(a.CreatedAt), CreatedBy: a.CreatedBy,
 		UpdatedAt: rfc3339(a.UpdatedAt), UpdatedBy: a.UpdatedBy,

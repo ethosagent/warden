@@ -34,6 +34,7 @@ const (
 	enrollmentsPath      = "/dashboard/api/worker-enrollments"
 
 	grantTypeExchange  = "urn:ietf:params:oauth:grant-type:token-exchange"
+	grantTypeHeadless  = "client_credentials"
 	assertionTypeJWT   = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
 	subjectTypeIDToken = "urn:ietf:params:oauth:token-type:id_token"
 )
@@ -267,6 +268,45 @@ func (s *Stack) RegisterAgent(tb testing.TB, id string, key *fakes.AgentKey, gro
 	s.agents[id] = a
 	s.mu.Unlock()
 	return a
+}
+
+// RegisterHeadlessAgent registers agent id like RegisterAgent with headless
+// issuance on and service owner owner (svc:<name>), as an admin does.
+func (s *Stack) RegisterHeadlessAgent(tb testing.TB, id string, key *fakes.AgentKey, owner string, groups ...string) *Agent {
+	tb.Helper()
+	r := s.AdminSession(tb).Do(tb, http.MethodPost, agentsPath, map[string]any{
+		"id": id, "displayName": id, "keys": []json.RawMessage{key.JWK()}, "allowedGroups": groups,
+		"headlessEnabled": true, "serviceOwner": owner,
+	})
+	if r.Status != http.StatusCreated {
+		tb.Fatalf("security: POST %s for headless agent %s = %d %s", agentsPath, id, r.Status, r.Body)
+	}
+	a := &Agent{ID: id, Key: key}
+	s.mu.Lock()
+	if s.agents == nil {
+		s.agents = map[string]*Agent{}
+	}
+	s.agents[id] = a
+	s.mu.Unlock()
+	return a
+}
+
+// HeadlessForm is the form body of a client_credentials request for agent a:
+// a fresh assertion and no subject token. extra values and assertion options
+// then adjust it.
+func (s *Stack) HeadlessForm(a *Agent, extra url.Values, opts ...fakes.AssertionOption) url.Values {
+	s.tb.Helper()
+	assertion := a.Key.ClientAssertion(a.ID, TokenAudience, s.Clock.Now(), opts...)
+	s.tracker.add("client assertion", assertion)
+	f := url.Values{
+		"grant_type":            {grantTypeHeadless},
+		"client_assertion_type": {assertionTypeJWT},
+		"client_assertion":      {assertion},
+	}
+	for k, v := range extra {
+		f[k] = v
+	}
+	return f
 }
 
 // UserToken mints an OIDC ID token the workers' and the token endpoint's

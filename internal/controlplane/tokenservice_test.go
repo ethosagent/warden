@@ -38,6 +38,7 @@ const testTokenIssuer = "https://warden.example.com"
 type fakeExchanger struct {
 	mu     sync.Mutex
 	calls  []tokensvc.ExchangeRequest
+	heads  []tokensvc.HeadlessRequest
 	issued *tokensvc.Issued
 	err    error
 }
@@ -46,6 +47,13 @@ func (f *fakeExchanger) Exchange(_ context.Context, req tokensvc.ExchangeRequest
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, req)
+	return f.issued, f.err
+}
+
+func (f *fakeExchanger) IssueHeadless(_ context.Context, req tokensvc.HeadlessRequest) (*tokensvc.Issued, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.heads = append(f.heads, req)
 	return f.issued, f.err
 }
 
@@ -424,7 +432,7 @@ func TestASMetadata(t *testing.T) {
 		doc["jwks_uri"] != testTokenIssuer+"/.well-known/jwks.json" {
 		t.Fatalf("urls = %v", doc)
 	}
-	if g := asStrings("grant_types_supported"); len(g) != 1 || g[0] != grantTypeTokenExchange {
+	if g := asStrings("grant_types_supported"); len(g) != 2 || g[0] != grantTypeTokenExchange || g[1] != grantTypeClientCredentials {
 		t.Errorf("grant_types_supported = %v", g)
 	}
 	if m := asStrings("token_endpoint_auth_methods_supported"); len(m) != 1 || m[0] != "private_key_jwt" {
@@ -881,6 +889,10 @@ func TestPolicyUnchangedByTokenService(t *testing.T) {
 type slowExchanger struct {
 	delay     time.Duration
 	cancelled bool
+}
+
+func (f *slowExchanger) IssueHeadless(context.Context, tokensvc.HeadlessRequest) (*tokensvc.Issued, error) {
+	return okIssued(), nil
 }
 
 func (f *slowExchanger) Exchange(ctx context.Context, _ tokensvc.ExchangeRequest) (*tokensvc.Issued, error) {

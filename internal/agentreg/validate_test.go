@@ -211,6 +211,11 @@ func TestValidate_Fields(t *testing.T) {
 		{"long owner", mod(func(a *Agent) { a.OwnerEmail = strings.Repeat("e", 257) }), "owner_email"},
 		{"control in owner", mod(func(a *Agent) { a.OwnerSub = "s\x07" }), "owner_sub"},
 		{"control in iss", mod(func(a *Agent) { a.OwnerIss = "i\n" }), "owner_iss"},
+		{"headless without an owner", mod(func(a *Agent) { a.HeadlessEnabled = true }), "service_owner"},
+		{"owner that looks like a user", mod(func(a *Agent) { a.ServiceOwner = "alice" }), "service_owner"},
+		{"owner with a space", mod(func(a *Agent) { a.ServiceOwner = "svc:a b" }), "service_owner"},
+		{"owner prefix only", mod(func(a *Agent) { a.ServiceOwner = "svc:" }), "service_owner"},
+		{"long owner principal", mod(func(a *Agent) { a.ServiceOwner = "svc:" + strings.Repeat("o", 65) }), "service_owner"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

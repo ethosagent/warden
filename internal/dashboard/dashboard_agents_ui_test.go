@@ -93,6 +93,12 @@ func TestIndexAgentsTab(t *testing.T) {
 		`workers.filter(w=>w.agentID===a.id&&w.online)`,
 		`if(w.online&&w.agentID&&!known[w.agentID])`,
 		`if(!ag.settings) return 'unknown'`,
+		// Headless is replaced by every PUT: the form must carry it, or any
+		// UI edit would silently switch an unattended fleet off.
+		`document.getElementById('ag-headless').checked=!!(a&&a.headlessEnabled)`,
+		`headlessEnabled:document.getElementById('ag-headless').checked`,
+		`serviceOwner:document.getElementById('ag-owner').value.trim()`,
+		`'service ('+(a.serviceOwner||'')+')'`,
 	} {
 		if !strings.Contains(js, want) {
 			t.Errorf("agents script lacks %q", want)

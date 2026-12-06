@@ -62,6 +62,10 @@ const (
 	DetailStatusFrom    = "statusFrom"
 	DetailStatusTo      = "statusTo"
 	DetailTruncated     = "truncated"
+	// DetailHeadless is "enabled" or "disabled" when a write switched an
+	// agent's headless issuance (#377); the service owner's name is never
+	// recorded, only that it changed (changed lists serviceOwner).
+	DetailHeadless = "headless"
 
 	// DetailCountSuffix and DetailSha256Suffix are appended to a list key.
 	DetailCountSuffix  = "Count"
@@ -91,7 +95,7 @@ var annotationKeys = func() map[string]bool {
 		DetailWorkerID: true, DetailCount: true, DetailEnrollTokens: true,
 		DetailBaseVersion: true, DetailAppliedVersion: true, DetailWidening: true,
 		DetailReasons: true, DetailReplayStatus: true, DetailAckNoReplay: true, DetailSource: true,
-		DetailForce: true, DetailCapability: true, DetailChanged: true, DetailStatusFrom: true, DetailStatusTo: true, DetailTruncated: true,
+		DetailForce: true, DetailCapability: true, DetailChanged: true, DetailStatusFrom: true, DetailStatusTo: true, DetailTruncated: true, DetailHeadless: true,
 	}
 	for _, k := range []string{DetailWorkersLacking, DetailKidsAdded, DetailKidsRemoved, DetailJktsAdded, DetailJktsRemoved, DetailGroupsAdded, DetailGroupsRemoved} {
 		m[k] = true

@@ -402,3 +402,20 @@ func TestTokenSessionsListPagesPast200(t *testing.T) {
 		t.Errorf("pages cover %d distinct sessions, want 201", len(seen))
 	}
 }
+
+// Revoking a headless (service principal) session answers with a hint: it only
+// stops the session id, so the kill switches are the block list and the
+// registry.
+func TestTokenSessionRevokeAllHeadlessHint(t *testing.T) {
+	e := newOIDCAuditEnv(t)
+	admin := e.session(t, groupAdmin)
+	const route = "/dashboard/api/token-sessions/revoke"
+	rec := e.send(admin, "", http.MethodPost, route, `{"sub":"svc:team-a"}`)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"hint"`) {
+		t.Fatalf("revoke of a service principal = %d %s, want 200 with a hint", rec.Code, rec.Body)
+	}
+	rec = e.send(admin, "", http.MethodPost, route, `{"agent_id":"agent-a"}`)
+	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), `"hint"`) {
+		t.Fatalf("revoke by agent = %d %s, want no hint", rec.Code, rec.Body)
+	}
+}

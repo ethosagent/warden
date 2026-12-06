@@ -189,7 +189,7 @@ no scope has no `scope` claim. Anything else is `400 invalid_scope`.
 
 Errors are RFC 6749 section 5.2 JSON, `{"error": "...", "error_description": "..."}`.
 `error_description` is one fixed word, never an echo of a token, an assertion or a claim:
-either one of the 31 **reasons** below, or one of these handler words for a request that
+either one of the 32 **reasons** below, or one of these handler words for a request that
 is refused before the exchange: `missing_parameter`, `duplicate_parameter`,
 `unsupported_parameter`, `unsupported_content_type`, `malformed_body`, `body_too_large`,
 `query_parameters_not_allowed`, `authorization_header_not_allowed`, `method_not_allowed`,
@@ -202,7 +202,7 @@ what to do:
 | 400 | `unsupported_grant_type` | no | `unsupported_grant_type` |
 | 400 | `invalid_target` | no | `invalid_target` (`audience` is not `warden-worker`) |
 | 400 | `invalid_grant` | no, sign the user in again | `subject_invalid`, `subject_expired`, `user_blocked`, `session_revoked` |
-| 400 | `unauthorized_client` | no | `group_not_allowed` |
+| 400 | `unauthorized_client` | no | `group_not_allowed`, `headless_not_enabled` |
 | 400 | `invalid_scope` | no | `scope_not_allowed` |
 | 401 | `invalid_client` | no, with a **new** assertion only if you fixed the cause | `client_authentication_failed` (always) |
 | 404 | none | no | the service is disabled; the body is not JSON |
@@ -267,7 +267,7 @@ Retry-After: 5
 #### The reason enum
 
 The reason is the `error_description` of every exchange error except `invalid_client`, and
-the `reason` of every record and metric. It is a closed set of 31 values. The handler
+the `reason` of every record and metric. It is a closed set of 32 values. The handler
 words above appear raw only in the denied and unauthenticated log lines; the metric folds
 them into `malformed` (`body_too_large` into `too_large`). An unexpected internal error is
 counted as `verifier_misconfigured` while the wire says `service_unavailable`. The first 16
@@ -278,10 +278,75 @@ except `unsupported_token_type` and `invalid_target`, which are decided before i
 |---|---|
 | Client authentication (all answer 401 `invalid_client`, except the three stores) | `malformed`, `too_large`, `alg_not_allowed`, `unknown_kid`, `bad_signature`, `wrong_iss`, `wrong_aud`, `expired`, `not_yet_valid`, `lifetime_too_long`, `replay`, `agent_unknown`, `agent_disabled`; `agent_store_unavailable`, `replay_store_unavailable`, `verifier_misconfigured` (503) |
 | Request and subject | `unsupported_token_type`, `invalid_target`, `subject_invalid`, `subject_expired`, `idp_unavailable` (503), `user_blocked`, `block_store_unavailable` (503) |
-| Authorization and minting | `group_not_allowed`, `scope_not_allowed`, `session_revoked`, `session_store_unavailable` (503), `token_too_large`, `signer_unavailable` (503), `event_store_unavailable` (503), `rate_limited` (429) |
+| Authorization and minting | `group_not_allowed`, `scope_not_allowed`, `session_revoked`, `session_store_unavailable` (503), `token_too_large`, `signer_unavailable` (503), `event_store_unavailable` (503), `rate_limited` (429), `headless_not_enabled` (headless grant only) |
 
 On the wire a client authentication failure only ever says
 `client_authentication_failed`; the specific reason is for operators.
+
+## Headless issuance (unattended machines)
+
+Fixed infrastructure has no human at runtime: CI runners, scheduled batch workers, fleet
+sidecars. For these the endpoint also accepts the standard **`client_credentials`** grant
+(RFC 6749 section 4.4) with **`private_key_jwt`** client authentication (RFC 7523): the same
+assertion as an exchange, no `subject_token`, no bearer secret. The machine proves itself
+with the key already registered for its agent id.
+
+```
+POST /oauth2/token
+grant_type=client_credentials
+client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer
+client_assertion=<jwt signed with the registered key>
+scope=read            (optional; default: the agent's allowed scopes)
+```
+
+The result is an ordinary Warden token (`typ wt+jwt`, `aud warden-worker`, `cnf.jkt` bound to
+the agent key, at most 15 minutes), so workers verify it exactly as an exchanged one. What
+differs is who it is about:
+
+| Claim | Headless token |
+|---|---|
+| `sub` | the agent's **service owner**, a `svc:<name>` principal (for example `svc:team-payments`) |
+| `act.sub` | the registry agent id |
+| `idp_iss` | `urn:warden:service-principal`, which is not a URL and never equals `identity.issuer` |
+| `groups` | **all** of the agent's registered `allowedGroups` (the machine is a member of every one) |
+| `email`, `email_verified` | never set: a service principal has no email |
+
+A `svc:` subject cannot collide with an IdP subject: registration refuses a service owner that
+does not match `^svc:[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$`, and nobody can ask an IdP to start a
+subject with `svc:` through this API. The exchange also refuses a human subject token whose
+subject starts with `svc:` (`subject_invalid`), so a person can never share a service owner's
+block entry or limits.
+The console's Agents tab marks a headless agent with a "service (svc:...)" badge. Other views
+(fleet, dashboard top users) do not yet render service principals specially.
+
+**Enabling it.** Headless issuance is **off for every agent**. An admin sets
+`headlessEnabled: true` and a `serviceOwner` on the agent (`POST`/`PUT /dashboard/api/agents`).
+Both fields are replaced by every edit, so an edit that leaves them out switches headless off
+(fail closed). With console approvals on, turning it on or changing the owner is a widening
+change held for a second admin (`agent.headless_enabled`); turning it off applies directly. The
+admin audit row records `headless=enabled|disabled` and lists `headlessEnabled` or
+`serviceOwner` in `changed`; the owner's name is never in a detail value.
+
+**Kill switches** compose with what exists:
+
+- **Block the service owner** on the user block list (`svc:team-payments` by `sub`): every
+  machine it owns is refused (`invalid_grant`, `user_blocked`), and workers refuse its tokens
+  at the next bundle like any blocked user. One entry cuts the whole fleet of that owner.
+- **Disable the agent** in the registry: only that machine is refused (`invalid_client`).
+- **Remove its key**: the assertion no longer verifies (`invalid_client`).
+- **Switch headless off**: `unauthorized_client`, `headless_not_enabled`, for that agent only.
+
+Everything after the machine authenticates is shared with the exchange: the 15-minute TTL, the
+per-agent rate limit (`tokenService.rateLimit.perAgent`), scope rules, the closed reason enum,
+the metrics and the `token_events` rows (the row's `sub_hmac` is the service owner's, and the
+`idp_iss` of a headless row is `urn:warden:service-principal`). A headless token has no
+upstream proof, so it is not capped by one and an old session revoke does not stop a new one:
+the block list and the registry are the kill switches.
+
+Not part of this grant: it takes no `subject_token` or `subject_token_type` (refused as
+`unsupported_parameter`) and any `Authorization` header is still refused. With the control
+plane down a machine keeps using its unexpired token and cannot get a new one, the same story
+as P2.
 
 ## The client assertion
 
@@ -403,7 +468,7 @@ which is for admin actions. Instead:
 
 Metrics are kept in memory by the token service: `warden_cp_tokens_issued_total{agent}`,
 `warden_cp_tokens_denied_total{reason}` and the histogram
-`warden_cp_token_exchange_seconds`. `reason` is one of the 31 values above and
+`warden_cp_token_exchange_seconds`. `reason` is one of the 32 values above and
 `agent` is a registered id, `unknown` or `other`; a subject, email or IP is never
 a label. **The control plane has no `/metrics` endpoint yet**, so these are not
 scrapable until the exporter lands (W-P5-RETN-06).
