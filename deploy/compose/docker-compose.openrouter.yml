@@ -20,7 +20,7 @@ services:
       - "--config=/etc/warden/config.yaml"
       - "--listen=0.0.0.0:8080"
       - "--ca-cert=/etc/warden/certs/proxy-ca.crt"
-      - "--ca-key=/etc/warden/certs/proxy-ca.key"
+      - "--ca-key=/etc/warden/ca-key/proxy-ca.key"
       - "--admin-listen=0.0.0.0:9090"
       - "--admin-token-env=WARDEN_ADMIN_TOKEN"
       - "--db=/tmp/warden.db"

@@ -23,6 +23,12 @@ CERT="${OUT_DIR}/proxy-ca.crt"
 KEY="${OUT_DIR}/proxy-ca.key"
 DAYS="${DAYS:-3650}"
 SUBJECT="${SUBJECT:-/CN=Warden Proxy CA/O=Warden}"
+# The key stays 0600 and owned by you; no other uid is ever granted access to it
+# (the image's warden user is uid 100, a real account such as syslog on many
+# hosts, so no ACL or chown for it). The compose stacks mount ./certs only into
+# their one-shot ca-key-init service, which runs as root, reads the key and copies
+# it into a named volume owned by the warden user (100:101, mode 0400); the proxy
+# mounts that volume. See deploy/compose/docker-compose.yml.
 
 mkdir -p "$OUT_DIR"
 
@@ -48,3 +54,4 @@ chmod 600 "$KEY"
 echo "generated bake-once proxy CA:"
 echo "  cert: $CERT  (distribute to agent trust store)"
 echo "  key : $KEY   (proxy-only; gitignored; never commit)"
+echo "  (mode 0600, owner only; the compose stacks copy it into a container-only volume with ca-key-init)"

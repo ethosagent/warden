@@ -35,6 +35,12 @@ x-warden-build: &warden-build
   dockerfile: Dockerfile
 
 services:
+  # The base file's one-shot ca-key-init copies the dev CA key into the ca-key
+  # volume for the proxy; build it from this repo like the rest.
+  ca-key-init:
+    build: *warden-build
+    image: warden-claude-code:local
+
   # The base file registers its workers' tokens with the published image; use the
   # same build as the control plane so the state dir is written by one version.
   cp-bootstrap:
@@ -65,7 +71,7 @@ services:
       - "--require-worker-tokens"
       - "--admin-token-env=WARDEN_CP_ADMIN_TOKEN"
       - "--ca-cert=/etc/warden/certs/proxy-ca.crt"
-      - "--ca-key=/etc/warden/certs/proxy-ca.key"
+      - "--ca-key=/etc/warden/ca-key/proxy-ca.key"
       - "--tls-host=control-plane,localhost,127.0.0.1"
 
   # One-shot: registers the worker token, enrolls the agent key when none
@@ -104,6 +110,8 @@ services:
     build: *warden-build
     image: warden-claude-code:local
     depends_on:
+      ca-key-init:
+        condition: service_completed_successfully
       control-plane:
         condition: service_started
       identity-bootstrap:
@@ -120,7 +128,8 @@ services:
       - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
     volumes:
       - ../../configs/config.recipe-claude-code-worker.yaml:/etc/warden/config.yaml:ro
-      - ./certs:/etc/warden/certs:ro
+      - ./certs/proxy-ca.crt:/etc/warden/certs/proxy-ca.crt:ro
+      - ca-key:/etc/warden/ca-key:ro   # proxy-ca.key, copied by ca-key-init; never the host file
       - claude-code-bundle-keys:/etc/warden/bundle:ro
       - claude-code-worker-data:/data
     command:
@@ -129,7 +138,7 @@ services:
       - "--agent-id=claude-code"
       - "--listen=0.0.0.0:8080"
       - "--ca-cert=/etc/warden/certs/proxy-ca.crt"
-      - "--ca-key=/etc/warden/certs/proxy-ca.key"
+      - "--ca-key=/etc/warden/ca-key/proxy-ca.key"
       - "--admin-listen=0.0.0.0:9090"
       - "--admin-token-env=WARDEN_ADMIN_TOKEN"
       - "--db=/data/warden.db"

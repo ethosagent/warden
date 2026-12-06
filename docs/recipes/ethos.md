@@ -13,7 +13,23 @@ From the repo root:
 OUT_DIR=deploy/compose/certs ./scripts/gen-certs.sh
 ```
 
+The key stays mode 0600 and owned by you; no other uid is granted access to it (the image's `warden` user is uid 100, a real account such as `syslog` on many hosts, so there is no ACL or chown for it). Each stack's one-shot `ca-key-init` service mounts `deploy/compose/certs` read-only, reads the key as root and copies it into a named volume owned by `100:101` with mode 0400; the proxy and workers mount that volume, never the host file. Do not `chmod 644` it. Container root reads your 0600 file on rootful Docker and, as your own user, under rootless Docker or Podman; under userns-remap it maps to a subuid and cannot, so either disable remap for the dev stack or mount the key as a compose secret. The copy stays in the `<project>_ca-key` volume after `down`; remove it with `down -v` or `docker volume rm`. After regenerating the key, run `up` again (a plain `restart` keeps the old copy). macOS needs nothing extra.
+
 ## 2. Bring it up
+
+Ethos keeps its own state in the named volume `ethos-state` (the container's
+`~/.ethos`), not in your host `~/.ethos`: Docker would create a missing host directory
+root-owned, which the container's uid-1000 `ethos` user cannot write, and mounting your
+real Ethos config would hand its provider keys to the agent container. `down` keeps the
+volume and `down -v` wipes it. To look inside:
+`docker compose -f deploy/compose/docker-compose.ethos.yml cp ethos:/home/ethos/.ethos ./ethos-state`.
+
+Migrating: the volume starts fresh, so state from an earlier run that bound the host
+`~/.ethos` is not picked up. To carry it over, run
+`docker compose -f deploy/compose/docker-compose.ethos.yml cp ~/.ethos/. ethos:/home/ethos/.ethos`
+(only if it holds no real provider keys: the agent container would then see them). An
+empty root-owned `~/.ethos` left behind by an old run can be removed with
+`sudo rmdir ~/.ethos`.
 
 ```sh
 docker compose -f deploy/compose/docker-compose.ethos.yml up

@@ -411,8 +411,8 @@ No label holds a user, agent, proxy id or value.
 ```sh
 # 1. Generate the bake-once proxy CA (the control plane mints its cert from it).
 OUT_DIR=deploy/compose/certs ./scripts/gen-certs.sh
-#    The key is mode 0600 for you; the container's warden user (uid 100) must read it.
-#    Dev only: chmod 644 deploy/compose/certs/proxy-ca.key  (or chown 100:101 it with sudo).
+#    The key stays mode 0600 and owner-only; the stack's one-shot ca-key-init service
+#    copies it into a volume owned by the container's warden user (100:101, 0400).
 
 # 2. Bring up the control plane + two workers + two synthetic agents. The compose
 #    defaults are public dev placeholders (deploy/compose/.env.example); for
