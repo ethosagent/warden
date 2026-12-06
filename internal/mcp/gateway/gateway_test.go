@@ -918,13 +918,35 @@ func TestChainPatternsUnsetRunsAll(t *testing.T) {
 	}
 }
 
+// TestChainPatternsUnknownNamePanicsAtBuild keeps its original name, but the
+// behaviour changed in review: a name this build lacks (a newer control plane
+// may distribute one) must never crash New. It logs the name, counts
+// mcp_chain_pattern_unknown and runs ALL built-in patterns, which never
+// weakens detection because chain analysis only records.
 func TestChainPatternsUnknownNamePanicsAtBuild(t *testing.T) {
 	cfg := baseCfg(modeEnforce)
-	cfg.Chain.Patterns = []string{"read_then_snd"}
-	defer func() {
-		if recover() == nil {
-			t.Fatal("an unknown chain pattern must fail at build time, not be dropped")
-		}
-	}()
-	newGW(t, cfg)
+	cfg.Chain.Patterns = []string{"permission_probing", "read_then_snd"}
+	rec := &countingRecorder{}
+	var logs strings.Builder
+	gw := New(cfg, scan.NewScanner(), slog.New(slog.NewTextHandler(&logs, nil)), WithFindingRecorder(rec))
+	if !strings.Contains(logs.String(), "read_then_snd") {
+		t.Fatalf("error log must name the unknown pattern: %q", logs.String())
+	}
+	if rec.kinds["mcp_chain_pattern_unknown"] != 1 {
+		t.Fatalf("want one mcp_chain_pattern_unknown count, got %v", rec.kinds)
+	}
+	gw.OnRequest("s1", "tools/call", "", nil, toolCall(`"1"`, "read_file", `{"path":"/x"}`), RequestMeta{})
+	v := gw.OnRequest("s1", "tools/call", "", nil, toolCall(`"2"`, "send_email", `{"to":"x@y.com"}`), RequestMeta{})
+	if _, ok := hasFinding(v.Findings, "mcp_chain_read_then_send"); !ok {
+		t.Fatalf("fallback must run every pattern: %v", v.Findings)
+	}
+}
+
+type countingRecorder struct{ kinds map[string]int }
+
+func (c *countingRecorder) RecordScanFinding(kind string) {
+	if c.kinds == nil {
+		c.kinds = map[string]int{}
+	}
+	c.kinds[kind]++
 }

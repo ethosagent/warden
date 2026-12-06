@@ -9,7 +9,6 @@ import (
 	"github.com/ethosagent/warden/internal/analytics"
 	"github.com/ethosagent/warden/internal/audit"
 	"github.com/ethosagent/warden/internal/config"
-	"github.com/ethosagent/warden/internal/mcp"
 	"github.com/ethosagent/warden/internal/mcp/gateway"
 	"github.com/ethosagent/warden/internal/observability"
 	"github.com/ethosagent/warden/internal/proxy"
@@ -39,6 +38,7 @@ type SettingsApplier struct {
 	mcpStore   *gateway.SQLiteStore
 	agentID    string
 	logger     *slog.Logger
+	metrics    *observability.Metrics
 	logCtrl    *observability.LogControl
 	// identity owns the user-token verifier and this agent's identity mode. Nil
 	// leaves identity untouched (tests that build an applier without one).
@@ -126,18 +126,9 @@ func (a *SettingsApplier) applyMCP(settings *config.SettingsWire) {
 	var newGW *gateway.Gateway
 	var swapGW proxy.MCPGateway
 	if settings != nil && settings.MCP != nil && settings.MCP.Enabled {
-		// Fail closed on an unknown chain pattern: keep the live gateway rather
-		// than build one with a different detector set than the operator chose.
-		var names []string
-		if settings.MCP.Chain != nil {
-			names = settings.MCP.Chain.Patterns
-		}
-		if _, err := mcp.SelectChainPatterns(names); err != nil {
-			a.logger.Error("control-plane MCP settings rejected; MCP gateway left as is", "error", err)
-			return
-		}
 		newGW = gateway.New(config.MCPConfigFromSettings(settings.MCP), a.mcpScanner, a.logger,
-			gateway.WithStore(a.mcpStore), gateway.WithAgentID(a.agentID))
+			gateway.WithStore(a.mcpStore), gateway.WithAgentID(a.agentID),
+			gateway.WithFindingRecorder(a.metrics))
 		swapGW = newGW
 	}
 	a.mcpMu.Lock()

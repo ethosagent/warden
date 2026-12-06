@@ -50,6 +50,9 @@ func builtinChainPatterns() []ChainPattern {
 	}
 }
 
+// BuiltinChainPatterns returns every built-in pattern, the default selection.
+func BuiltinChainPatterns() []ChainPattern { return builtinChainPatterns() }
+
 // ChainPatternNames returns the name of every built-in chain pattern.
 func ChainPatternNames() []string {
 	ps := builtinChainPatterns()
