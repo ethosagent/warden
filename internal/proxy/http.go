@@ -1169,7 +1169,9 @@ func (p *Proxy) forward(s *requestScope) (endSession bool) {
 	// first write because no dial is needed here; so a stale-conn redial that
 	// the SSRF dialer then refuses has already been charged (an h2 stream does
 	// not have this gap: forwardH2 reserves its upstream stream, dialing first,
-	// before it charges). That needs a stale keep-alive conn and a
+	// before it charges. Its one retry after a GOAWAY redials after the charge,
+	// so the same rare gap exists there: a retry whose redial is SSRF-refused
+	// was already charged). That needs a stale keep-alive conn and a
 	// destination that started resolving to a refused address: rare.
 	if p.chargeUserLimitNow(s) {
 		return true
