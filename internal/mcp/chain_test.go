@@ -121,3 +121,39 @@ func TestCallChain_WindowSlides(t *testing.T) {
 		}
 	}
 }
+
+// TestChainDetectionsUseListedPatternNames drives every built-in pattern and
+// asserts each emitted detection carries a name from ChainPatternNames, so a
+// detector cannot emit a name the schema test never saw.
+func TestChainDetectionsUseListedPatternNames(t *testing.T) {
+	listed := map[string]bool{}
+	for _, n := range ChainPatternNames() {
+		listed[n] = true
+	}
+	if len(listed) != len(builtinChainPatterns()) {
+		t.Fatalf("duplicate chain pattern names: %v", ChainPatternNames())
+	}
+	now := time.Now()
+	var window []CallRecord
+	for i := 0; i < 12; i++ {
+		window = append(window, CallRecord{ToolName: "get_x", Timestamp: now, Allowed: true})
+	}
+	window = append(window, CallRecord{ToolName: "send_x", Timestamp: now, Allowed: true})
+	for _, d := range []string{"a", "b", "c"} {
+		window = append(window, CallRecord{ToolName: "denied_" + d, Timestamp: now})
+	}
+	seen := map[string]bool{}
+	for _, p := range builtinChainPatterns() {
+		for _, d := range p.Detect(window) {
+			if !listed[d.Pattern] {
+				t.Errorf("detector %q emitted unlisted pattern %q", p.Name, d.Pattern)
+			}
+			seen[d.Pattern] = true
+		}
+	}
+	for n := range listed {
+		if !seen[n] {
+			t.Errorf("pattern %q produced no detection in the fixture", n)
+		}
+	}
+}
