@@ -219,11 +219,46 @@ condition is rejected and the worker keeps its last good policy. A policy with n
 scoped rules produces the same bytes and ETag as before.
 
 So an **old worker denies the scoped destination** (default-deny, `policy_no_match`)
-and the gated tool. One caveat: if that old worker has an LLM judge enabled, an
-unlisted host is judge-eligible like any other unlisted host. Upgrade the worker
-rather than rely on this.
+and the gated tool.
 
-Tests: `TestProjectScoped_Allow`, `TestProjectScoped_MCP`,
+**The LLM judge on an old worker (#618).** With the judge enabled, an unlisted host is
+judge-eligible, so an old worker that merely lacks the scoped entry would hand the
+scoped host to the judge and access would stop depending on group membership. To
+fail closed instead, the control plane also adds an explicit **denylist** entry for
+every host that only scoped allow entries name. The denylist is the one construct an
+old worker honours that is checked before the allowlist and the judge, so the judge
+never sees the host and the request is refused with `policy_denylist` until the
+worker is upgraded. Details:
+
+- The deny repeats the scoped entry's own domain pattern (exact, `*.suffix`, `~regex`)
+  and port. Path- and method-only scoped entries are denied as a whole host: the old
+  worker sees no entry for it at all.
+- The entries are appended to the served `denylist` and counted in
+  `legacyDenyCount`. A current worker (`grouppolicy/v1`) drops exactly that many
+  trailing entries and applies the scoped allow, so it is unaffected. A count out of
+  range fails the pull and the worker keeps its last good policy. Signed bundles carry
+  the same body, so the entries and the count are inside the signature, and there is
+  still one body and one ETag per policy (nothing is keyed by capability).
+- Precision: a deny beats an allow, so no deny is added for a host an unscoped allow
+  entry may also match (same pattern, one covering the other, or a regex whose reach
+  cannot be bounded). That host keeps working on old workers exactly as before. The
+  deny is also left out when the operator's denylist certainly covers it (the same
+  pattern, or a non-regex entry whose wildcard covers it); an operator regex deny never
+  counts, so a duplicate deny is added instead of a gap.
+- Residual gap, which stays judge-visible on an old worker (the `noGroupPolicy` badge
+  still flags it): a scoped entry that overlaps an unscoped allow on a possibly equal
+  port; a single unscoped regex allow on an overlapping port disables the deny for
+  every wildcard or regex scoped entry; an explicit 443 or 80 allow against a port-0
+  scoped entry (or the reverse) also skips, because port 0 may mean the same port.
+- A current worker also checks the marker: `legacyDenyCount` needs a scoped allowlist
+  and every dropped entry must repeat the domain and port of a scoped entry, or the
+  pull fails and the worker keeps its last good policy.
+- The operator's stored policy, the dashboard and the policy diff never show these
+  entries; they exist only on the served wire.
+
+Tests: `TestProjectScoped_Allow`, `TestProjectScoped_MCP`, `TestProjectScoped_LegacyDeny`,
+`TestParseRemotePolicy_LegacyDeny`, `TestOldWire_ScopedDenyBeatsJudge`,
+scenario `scoped_policy_legacy_worker_denied`,
 `TestParseRemotePolicy_Scoped`, `TestParseRemotePolicy_DanglingSentinel`,
 `TestOldWorkerDeniesScoped`.
 

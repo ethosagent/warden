@@ -294,6 +294,10 @@ type policyWire struct {
 	// worker that decodes leniently cannot read one as global. Never stored.
 	ScopedAllowlist []config.AllowlistEntry `json:"scopedAllowlist,omitempty"`
 	ScopedAllowPos  []int                   `json:"scopedAllowPos,omitempty"`
+	// LegacyDenyCount is how many trailing Denylist entries projectScoped
+	// appended for workers that predate group policy (#618). A current worker
+	// strips them; an old one ignores the key and applies them.
+	LegacyDenyCount int `json:"legacyDenyCount,omitempty"`
 }
 
 // Long-poll bounds and the external-edit re-read cadence.

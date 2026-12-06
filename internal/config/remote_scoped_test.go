@@ -191,3 +191,58 @@ func newTestRemote(t *testing.T, body func() string) (*RemoteProvider, func()) {
 	rp.client = srv.Client()
 	return rp, srv.Close
 }
+
+// TestParseRemotePolicy_LegacyDeny (#618): the trailing legacyDenyCount denylist
+// entries exist for workers that predate group policy; this worker drops them,
+// keeps the operator's own denies, and still applies the scoped allow.
+func TestParseRemotePolicy_LegacyDeny(t *testing.T) {
+	body := `{"allowlist":[{"domain":"a.example.com"}],
+	  "denylist":[{"domain":"bad.example.com","port":0},{"domain":"b.example.com","port":0}],
+	  "scopedAllowlist":[{"domain":"b.example.com","groups":["eng"]}],"scopedAllowPos":[1],
+	  "legacyDenyCount":1}`
+	p, _, err := parseRemotePolicy([]byte(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Denylist) != 1 || p.Denylist[0].Domain != "bad.example.com" {
+		t.Errorf("denylist = %+v, want only the operator entry", p.Denylist)
+	}
+	if len(p.Allowlist) != 2 || p.Allowlist[1].Domain != "b.example.com" || len(p.Allowlist[1].Groups) != 1 {
+		t.Errorf("allowlist = %+v", p.Allowlist)
+	}
+}
+
+func TestParseRemotePolicy_LegacyDenyCountBounds(t *testing.T) {
+	for name, body := range map[string]string{
+		"negative":                      `{"allowlist":[],"denylist":[{"domain":"x.example.com"}],"legacyDenyCount":-1}`,
+		"without scoped entries":        `{"allowlist":[],"denylist":[{"domain":"x.example.com"}],"legacyDenyCount":1}`,
+		"entry matches no scoped entry": `{"allowlist":[],"denylist":[{"domain":"x.example.com"}],"scopedAllowlist":[{"domain":"y.example.com","groups":["eng"]}],"legacyDenyCount":1}`,
+		"port differs":                  `{"allowlist":[],"denylist":[{"domain":"y.example.com","port":8443}],"scopedAllowlist":[{"domain":"y.example.com","groups":["eng"]}],"legacyDenyCount":1}`,
+		"more than all":                 `{"allowlist":[],"denylist":[{"domain":"x.example.com"}],"legacyDenyCount":2}`,
+	} {
+		if _, _, err := parseRemotePolicy([]byte(body)); err == nil {
+			t.Errorf("%s: want an error so the worker keeps its last good policy", name)
+		}
+	}
+}
+
+// TestParseRemotePolicy_LegacyDenyNonASCII: the control plane lowercases the
+// scoped domain with strings.ToLower; the worker must compare the same way or a
+// non-ASCII scoped domain would fail every pull.
+func TestParseRemotePolicy_LegacyDenyNonASCII(t *testing.T) {
+	dom := "\u0130.example.com"
+	body, _ := json.Marshal(map[string]any{
+		"allowlist":       []any{},
+		"denylist":        []map[string]any{{"domain": strings.ToLower(dom), "port": 0}},
+		"scopedAllowlist": []map[string]any{{"domain": dom, "groups": []string{"eng"}}},
+		"scopedAllowPos":  []int{0},
+		"legacyDenyCount": 1,
+	})
+	p, _, err := parseRemotePolicy(body)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if len(p.Denylist) != 0 || len(p.Allowlist) != 1 {
+		t.Errorf("denylist %+v allowlist %+v, want the deny stripped and the scoped allow kept", p.Denylist, p.Allowlist)
+	}
+}

@@ -281,3 +281,57 @@ func scopedPolicyFleetFlag(t *testing.T, h *harness.H) {
 		return true
 	})
 }
+
+// scopedPolicyLegacyWorkerDenied (#618): a worker that predates group policy
+// (it reads the wire without scopedAllowlist) runs the LLM judge, and the judge
+// would allow anything it is asked about. The scoped-only host is refused by
+// the explicit deny the control plane added (policy_denylist) and never reaches
+// the judge or the upstream; the unscoped host keeps working; the unlisted host
+// proves the judge is live and would have allowed the scoped one.
+func scopedPolicyLegacyWorkerDenied(t *testing.T, h *harness.H) {
+	scoped := h.Upstream(scopedHost)
+	plain := h.Upstream(plainHost)
+	unlisted := h.Upstream("unlisted.example.com")
+
+	if r := savePolicy(t, h, map[string]any{"domain": scopedHost, "groups": []string{"eng"}}, map[string]any{"domain": plainHost}); r.Status != http.StatusOK {
+		t.Fatalf("scoped save = %d %s, want 200", r.Status, r.Body)
+	}
+	// Wait on the worker's own view of the policy, never on a probe: before the
+	// save lands the judge (which allows) would admit the scoped host, and a
+	// probe would both pass early and cost a judge call. The old worker's view
+	// names the scoped host only through the explicit deny.
+	h.Eventually("the old worker holds the explicit deny", func() bool {
+		code, body := adminDo(t, h, http.MethodGet, "/dashboard/api/policy")
+		return code == http.StatusOK && strings.Contains(string(body), scopedHost)
+	})
+	// The deny refuses the CONNECT itself, so the probe is a CONNECT, not a GET
+	// through a tunnel.
+	if got := connectStatus(t, h, scopedHost+":443"); got != http.StatusForbidden {
+		t.Fatalf("CONNECT %s = %d, want 403 from the explicit deny", scopedHost, got)
+	}
+	h.Eventually("the deny is the explicit denylist, not the judge", func() bool {
+		return denyCount(h, scopedHost, "policy_denylist") >= 1
+	})
+	if n := len(scoped.Requests()); n != 0 {
+		t.Errorf("scoped upstream saw %d requests, want 0", n)
+	}
+	if got := getStatus(t, h.Agent(), plainHost, ""); got != http.StatusOK {
+		t.Errorf("GET %s = %d, want 200: an unscoped allow is unaffected", plainHost, got)
+	}
+	if n := len(plain.Requests()); n == 0 {
+		t.Error("plain upstream saw no request")
+	}
+	if n := h.Judge().Calls(); n != 0 {
+		t.Fatalf("judge received %d calls, want 0 before the control request", n)
+	}
+	// Positive control: an unlisted host goes to the judge, which allows it.
+	if got := getStatus(t, h.Agent(), "unlisted.example.com", ""); got != http.StatusOK {
+		t.Fatalf("unlisted destination = %d, want 200 from the allowing judge", got)
+	}
+	if n := h.Judge().Calls(); n != 1 {
+		t.Errorf("judge calls = %d, want 1 (only the unlisted control)", n)
+	}
+	if len(unlisted.Requests()) == 0 {
+		t.Error("unlisted upstream saw no request")
+	}
+}

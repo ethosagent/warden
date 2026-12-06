@@ -606,6 +606,11 @@ type remoteWire struct {
 	// ScopedAllowPos[i] is the index ScopedAllowlist[i] had in the full
 	// allowlist, strictly ascending. Absent: the entries are appended.
 	ScopedAllowPos []int `json:"scopedAllowPos,omitempty"`
+	// LegacyDenyCount (#618): the last N denylist entries are explicit denies
+	// the control plane added for workers that predate group policy, so their
+	// judge never decides a scoped host. This worker honours the scoped allow
+	// instead and drops them.
+	LegacyDenyCount int `json:"legacyDenyCount,omitempty"`
 }
 
 // parseRemotePolicy decodes a control-plane policy response, applies the same
@@ -617,6 +622,11 @@ func parseRemotePolicy(body []byte) (*Policy, *SettingsWire, error) {
 		return nil, nil, fmt.Errorf("decode json: %w", err)
 	}
 	p := w.Policy
+	stripped, err := stripLegacyDeny(p.Denylist, w.ScopedAllowlist, w.LegacyDenyCount)
+	if err != nil {
+		return nil, nil, err
+	}
+	p.Denylist = stripped
 	if p.LogLevel == "" {
 		p.LogLevel = "info"
 	}
@@ -677,6 +687,42 @@ func parseRemotePolicy(body []byte) (*Policy, *SettingsWire, error) {
 	}
 	return &p, w.Settings, nil
 }
+
+// stripLegacyDeny drops the trailing n denylist entries the control plane added
+// for workers that predate group policy (#618). Defence in depth: a count is only
+// honoured when scoped entries were sent and every dropped entry repeats the
+// domain and port of one of them, so a bad count can never remove an operator
+// deny. Anything else fails the pull and the worker keeps its last good policy.
+func stripLegacyDeny(deny []DenylistEntry, scoped []AllowlistEntry, n int) ([]DenylistEntry, error) {
+	if n == 0 {
+		return deny, nil
+	}
+	if n < 0 || n > len(deny) {
+		return nil, fmt.Errorf("config: remote: legacyDenyCount %d out of range for %d denylist entries", n, len(deny))
+	}
+	if len(scoped) == 0 {
+		return nil, fmt.Errorf("config: remote: legacyDenyCount %d without scopedAllowlist", n)
+	}
+	cut := len(deny) - n
+	for i, d := range deny[cut:] {
+		found := false
+		for _, e := range scoped {
+			// ToLower, the transform the control plane builds the deny with: EqualFold
+			// disagrees with it for some Unicode letters and would freeze every pull.
+			if lowerDomain(e.Domain) == lowerDomain(d.Domain) && e.Port == d.Port {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return nil, fmt.Errorf("config: remote: legacy deny entry %d matches no scoped allow entry", i)
+		}
+	}
+	return deny[:cut], nil
+}
+
+// lowerDomain is the transform the control plane builds the legacy deny with.
+func lowerDomain(d string) string { return strings.ToLower(d) }
 
 // mergeScopedAllow re-inserts the scoped allow entries into the plain list at
 // their original positions (appended when the control plane sent none) and

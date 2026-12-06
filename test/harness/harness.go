@@ -308,6 +308,9 @@ type H struct {
 	// bundleTamper (WithTamperingBundleProxy) is the proxy workers reach the
 	// control plane through; nil unless the option is set.
 	bundleTamper *tamperProxy
+	// legacyWire (WithLegacyWireWorkers) is the proxy that serves workers the
+	// policy wire as a worker without grouppolicy/v1 decodes it.
+	legacyWire   *legacyWireProxy
 	bundleExpiry config.BundleExpiry
 	// bundleCache (WithBundleCache) gives each pinned worker a state dir.
 	bundleCache bool

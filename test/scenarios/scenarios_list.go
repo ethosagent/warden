@@ -243,6 +243,9 @@ var All = slices.Concat(
 		// Fleet flag (W-P1-GPOL-07): workers of this build advertise
 		// grouppolicy/v1; only a legacy worker is flagged noGroupPolicy while
 		// scoped rules are served.
+		// An old worker (no grouppolicy/v1) with the judge on: the control plane
+		// denies scoped-only hosts explicitly so the judge never decides them (#618).
+		{Name: "scoped_policy_legacy_worker_denied", Opts: []harness.Option{harness.WithLegacyWireWorkers(), harness.WithAllowingFakeJudge()}, Run: scopedPolicyLegacyWorkerDenied},
 		{Name: "scoped_policy_fleet_flag", Opts: []harness.Option{harness.Fleet(1)}, Run: scopedPolicyFleetFlag},
 		{Name: "scoped_policy_replay_affected_users", Opts: identityOpts(), Run: scopedPolicyReplayAffectedUsers},
 		// Per-user rate limits (W-P3-PUL-09): every request is charged with its
