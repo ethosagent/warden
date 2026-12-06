@@ -2162,7 +2162,7 @@ function renderActivity(){
   const evs=filteredActivity();
   body.innerHTML='';
   if(!evs.length){
-    body.innerHTML='<tr><td colspan="12" class="muted" style="text-align:center;padding:18px">No requests match this filter.</td></tr>';
+    body.innerHTML='<tr><td colspan="11" class="muted" style="text-align:center;padding:18px">No requests match this filter.</td></tr>';
     return;
   }
   evs.forEach((e,i)=>{
@@ -2183,7 +2183,7 @@ function renderActivity(){
     tr.insertBefore(ut, tr.children[2]);
     body.appendChild(tr);
     const dr=document.createElement('tr'); dr.className='detail-row';
-    dr.innerHTML='<td colspan="12"><div class="detail-inner" id="adet'+i+'">'+activityDetail(e,dec)+'</div></td>';
+    dr.innerHTML='<td colspan="11"><div class="detail-inner" id="adet'+i+'">'+activityDetail(e,dec)+'</div></td>';
     tr.addEventListener('click', ()=>{ const d=document.getElementById('adet'+i); if(d) d.classList.toggle('open'); });
     body.appendChild(dr);
   });
@@ -2197,7 +2197,7 @@ function csvCell(v){
   if(typeof v==='string' && /^\s*[=+\-@]|^[\t\r]/.test(s)) s="'"+s;
   return /[",\r\n]/.test(s)? '"'+s.replace(/"/g,'""')+'"' : s;
 }
-/* Same columns as the table: user_sub/user_email are appended last so positional consumers don't shift; both are blank for events with no user. */
+/* user_sub/user_email are appended last so positional readers don't shift (the table shows a merged User column after Worker); both are blank for events with no user. */
 function activityCSV(evs){
   const header=['Timestamp','ProxyID','Method','Domain','Protocol','Decision','Reason','DataClasses','SwappedRefs','CostUSD','LatencyMs','user_sub','user_email'];
   const rows=evs.map(e=>[
