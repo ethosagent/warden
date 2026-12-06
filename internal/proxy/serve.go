@@ -324,7 +324,7 @@ func (p *Proxy) handleConn(conn net.Conn) {
 	// Resolve who is asking before the policy check, so a CONNECT deny is
 	// attributable too. A CONNECT with no token (the common case) does no work
 	// here; one with a token is bounded by identityVerifyTimeout.
-	ci := p.resolveConnIdentity(proxyAuthLines, proxyAuth)
+	ci := p.resolveConnIdentity(proxyAuthLines, proxyAuth, zci.cert)
 	ci.zone = zci.zone
 	ci.cert = zci.cert
 

@@ -235,6 +235,13 @@ Ports 443/80 are privileged. From least to most invasive:
    `sysctls: { net.ipv4.ip_unprivileged_port_start: "0" }` — unprivileged
    low ports inside the container's own network namespace, no capabilities.
 
+## Client certificates
+
+With `proxy.mode: both` and `proxy.clientCerts` on, the :443 listener asks the workload's
+intercepted TLS handshake for a client certificate and attributes the connection to the
+agent it maps to; plain :80 cannot present one. What this does and does not cover, and the
+`require` consequences, are in [client-certificate identity](client-cert-identity.md#transparent-listeners).
+
 ## What the e2e suite proves
 
 `make e2e` runs the two-network L2 proof on every change: agent-3 (no proxy

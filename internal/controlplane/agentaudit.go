@@ -3,6 +3,7 @@ package controlplane
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -89,7 +90,47 @@ func AgentAuditDetails(before *agentreg.Agent, after agentreg.Agent) map[string]
 		putList(d, l.added, added)
 		putList(d, l.removed, removed)
 	}
+	putCertRefs(d, prev, after)
 	return d
+}
+
+// certRefLen is how much of a certificate thumbprint an audit row keeps: enough
+// to tell two apart, never the whole value.
+const certRefLen = 12
+
+// putCertRefs records which machine certificates (#378) an edit trusted,
+// dropped and revoked, by thumbprint prefix. Empty lists are omitted, so a
+// row about an agent without certificates carries nothing new.
+func putCertRefs(d map[string]string, before, after agentreg.Agent) {
+	added, removed := setDiff(before.CertThumbprints, after.CertThumbprints)
+	revoked, _ := setDiff(before.RevokedCertThumbprints, after.RevokedCertThumbprints)
+	// A thumbprint that moved from trusted to revoked is a revocation, not a removal.
+	removed = slices.DeleteFunc(removed, func(t string) bool { return slices.Contains(after.RevokedCertThumbprints, t) })
+	_, forgotten := setDiff(before.RevokedCertThumbprints, after.RevokedCertThumbprints)
+	for _, l := range []struct {
+		key  string
+		list []string
+	}{{adminaudit.DetailCertsAdded, added}, {adminaudit.DetailCertsRemoved, removed}, {adminaudit.DetailCertsRevoked, revoked}, {adminaudit.DetailCertsForgotten, forgotten}} {
+		if len(l.list) == 0 {
+			continue
+		}
+		refs := make([]string, len(l.list))
+		for i, t := range l.list {
+			refs[i] = t[:min(certRefLen, len(t))]
+		}
+		var b strings.Builder
+		for i, r := range refs {
+			if b.Len()+len(r)+1 > adminaudit.MaxDetailValueLen {
+				d[adminaudit.DetailTruncated] = "true"
+				break
+			}
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			b.WriteString(r)
+		}
+		d[l.key] = b.String()
+	}
 }
 
 // AgentStatusAuditDetails builds the audit details of a disable or enable: op
@@ -180,6 +221,11 @@ func changedFields(before, after agentreg.Agent) []string {
 	}
 	if a, r := setDiff(before.AllowedScopes, after.AllowedScopes); len(a)+len(r) > 0 {
 		out = append(out, "allowedScopes")
+	}
+	ca, cr := setDiff(before.CertThumbprints, after.CertThumbprints)
+	va, vr := setDiff(before.RevokedCertThumbprints, after.RevokedCertThumbprints)
+	if len(ca)+len(cr)+len(va)+len(vr) > 0 {
+		out = append(out, "machineCerts")
 	}
 	if before.Status != after.Status {
 		out = append(out, "status")

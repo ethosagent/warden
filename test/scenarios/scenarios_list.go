@@ -45,6 +45,9 @@ var All = slices.Concat(
 		{Name: "client_cert_require", Opts: clientCertRequireOpts(), Run: clientCertRequire},
 		{Name: "client_cert_attribute", Opts: clientCertAttributeOpts(), Run: clientCertAttribute},
 		{Name: "client_cert_disabled_agent", Opts: clientCertDisabledOpts(), Run: clientCertDisabledAgent},
+		// Registry-held machine certificates, live revocation and token binding.
+		{Name: "client_cert_midflight_revocation", Opts: clientCertRegistryRequireOpts(), Run: clientCertMidflightRevocation},
+		{Name: "client_cert_token_binding", Opts: clientCertRegistryAttributeOpts(), Run: clientCertTokenBinding},
 
 		// Fail closed: the control plane is down when the worker boots.
 		{Name: "fail_closed_at_boot", Opts: []harness.Option{harness.Fleet(1), harness.ControlPlaneDownAtBoot()}, Run: failClosedAtBoot},

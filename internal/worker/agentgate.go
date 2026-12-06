@@ -59,6 +59,11 @@ func (g *agentGate) apply(pol config.Policy) {
 	// its own zone. Every disabled registry id goes down; the proxy consults
 	// only the ids its zone map names.
 	g.p.SetZoneAgentsDisabled(disabledAgentIDs(pol))
+	// Machine client certificates (#378): the registry's thumbprints map a
+	// verified certificate to its agent and its revocations cut open
+	// connections, live on every applied policy, merged with the local
+	// proxy.clientCerts mappings and revoked list by the proxy.
+	g.p.SetClientCertRegistry(pol.RegisteredAgents)
 	now := agentDisabled(pol, g.agentID)
 	was := g.disabled
 	g.disabled = now

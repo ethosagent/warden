@@ -29,12 +29,14 @@ import (
 // shape: Path names the entity and the field, Detail never holds a user,
 // group, scope or key value.
 const (
-	CodeBlockRemoved    = "blocklist.removed" // a block-list entry removed: that user is unblocked
-	CodeAgentCreated    = "agent.created"     // a new agent registered
-	CodeAgentEnabled    = "agent.enabled"     // a disabled agent switched back on
-	CodeAgentKeyAdded   = "agent.key_added"   // a key the agent did not have (added or replaced)
-	CodeAgentGroupAdded = "agent.group_added" // a group may now delegate to the agent
-	CodeAgentScopeAdded = "agent.scope_added" // a delegation may now carry another scope
+	CodeBlockRemoved       = "blocklist.removed"    // a block-list entry removed: that user is unblocked
+	CodeAgentCreated       = "agent.created"        // a new agent registered
+	CodeAgentEnabled       = "agent.enabled"        // a disabled agent switched back on
+	CodeAgentKeyAdded      = "agent.key_added"      // a key the agent did not have (added or replaced)
+	CodeAgentGroupAdded    = "agent.group_added"    // a group may now delegate to the agent
+	CodeAgentScopeAdded    = "agent.scope_added"    // a delegation may now carry another scope
+	CodeAgentCertForgotten = "agent.cert_unrevoked" // a revoked machine certificate was forgotten (no longer revoked)
+	CodeAgentCertAdded     = "agent.cert_added"     // a machine certificate may now identify the agent (added or re-trusted)
 	// CodeAgentHeadlessEnabled: the agent may now get tokens with no human login.
 	CodeAgentHeadlessEnabled = "agent.headless_enabled"
 )

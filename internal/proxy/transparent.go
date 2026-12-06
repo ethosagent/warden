@@ -128,7 +128,7 @@ func (p *Proxy) handleTransparentTLS(conn net.Conn) {
 	// in br, then the conn itself — into the same post-ClientHello path forward
 	// mode uses.
 	replay := io.MultiReader(bytes.NewReader(helloWire), br, conn)
-	p.terminateAndDispatch(conn, replay, domain, transparentHTTPSPort, g.defers, zci)
+	p.terminateAndDispatch(conn, replay, domain, transparentHTTPSPort, g.defers, zci, p.transparentCerts())
 }
 
 // handleTransparentHTTP serves one connection on the transparent :80 listener:
@@ -141,6 +141,11 @@ func (p *Proxy) handleTransparentHTTP(conn net.Conn) {
 	defer func() { _ = conn.Close() }()
 	zci, ok := p.admitSource(conn, "http", transparentHTTPPort)
 	if !ok {
+		return
+	}
+	// Plain HTTP cannot present a client certificate (#378): refused in require
+	// mode, anonymous on the certificate rung in attribute mode.
+	if zci, ok = p.admitTransparentPlain(zci, transparentHTTPPort); !ok {
 		return
 	}
 

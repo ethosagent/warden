@@ -307,6 +307,7 @@ strings never become a reason.
 | `agent_disabled` | Warden token, but the bound agent is disabled in the current bundle |
 | `agent_mismatch` | Warden token whose `act.sub` is not the worker's bound agent |
 | `cnf_mismatch` | Warden token whose `cnf.jkt` is not one of the bound agent's registered key thumbprints |
+| `cert_binding_mismatch` | Warden token bound to a machine certificate (`cnf` `x5t#S256`) over a connection that did not present that certificate: another thumbprint, or no verified client certificate (a worker without `proxy.clientCerts` has none). Refused with `403 cert_binding_mismatch` in every identity mode. See [client-certificate identity](client-cert-identity.md#binding-a-token-to-a-machine-certificate) |
 
 ### Challenge mode: 407 with a sign-in URL
 
@@ -494,7 +495,7 @@ Connection: close
 ```
 
 - `reason` is the verifier's reason (`unbound_token`, `agent_unregistered`,
-  `agent_disabled`, `agent_mismatch`, `cnf_mismatch`, `bad_signature`,
+  `agent_disabled`, `agent_mismatch`, `cnf_mismatch`, `cert_binding_mismatch`, `bad_signature`,
   `jwks_unavailable`, ...) or, with none, the status: `none`, `expired`,
   `invalid` or `unverified`. It is never token text or a library error.
 - An IdP (Dex) token is `invalid` with reason `unbound_token` whatever
@@ -575,6 +576,11 @@ order, and the first failure is the reason:
 2. the agent is disabled: `agent_disabled`;
 3. `act.sub` is another agent: `agent_mismatch`;
 4. `cnf.jkt` is not one of the agent's registered key thumbprints: `cnf_mismatch`.
+
+A token that also carries `cnf` `x5t#S256` (bound to a machine certificate) is checked
+against the connection's client certificate first (`cert_binding_mismatch`), and is then
+bound to the agent that certificate maps to instead of the worker's own agent in steps 1
+to 4; see [client-certificate identity](client-cert-identity.md#binding-a-token-to-a-machine-certificate).
 
 A failure gives status `invalid` and no subject. In `attribute` mode the request
 continues as anonymous under policy, so identity-scoped allow entries deny with

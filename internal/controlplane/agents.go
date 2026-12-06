@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -29,15 +30,16 @@ const (
 	agentActionDisable = "disable"
 	agentActionEnable  = "enable"
 
-	agentOutcomeOK       = "ok"
-	agentOutcomeHeld     = "held" // a widening write held as a draft (W-P2-APPR-08)
-	agentOutcomeInvalid  = "invalid"
-	agentOutcomeNotFound = "not_found"
-	agentOutcomeExists   = "exists"
-	agentOutcomeKeyInUse = "key_in_use"
-	agentOutcomeConflict = "conflict"
-	agentOutcomeFull     = "full"
-	agentOutcomeError    = "error"
+	agentOutcomeOK        = "ok"
+	agentOutcomeHeld      = "held" // a widening write held as a draft (W-P2-APPR-08)
+	agentOutcomeInvalid   = "invalid"
+	agentOutcomeNotFound  = "not_found"
+	agentOutcomeExists    = "exists"
+	agentOutcomeKeyInUse  = "key_in_use"
+	agentOutcomeCertInUse = "cert_in_use"
+	agentOutcomeConflict  = "conflict"
+	agentOutcomeFull      = "full"
+	agentOutcomeError     = "error"
 )
 
 // AgentWriteKey labels one warden_cp_agent_registry_writes_total series.
@@ -209,6 +211,7 @@ func (a agentRegistryAPI) Update(ctx context.Context, id string, revision int64,
 	}
 	ag := agentFromInput(in)
 	ag.ID = id
+	ag.CertThumbprints, ag.RevokedCertThumbprints = mergeCertInput(cur, in)
 	ag.OwnerIss, ag.OwnerSub, ag.OwnerEmail = cur.OwnerIss, cur.OwnerSub, cur.OwnerEmail
 	ag.Revision = revision
 	proposed := ag
@@ -272,6 +275,8 @@ func agentOutcome(err error) string {
 		return agentOutcomeExists
 	case errors.Is(err, agentreg.ErrKeyInUse):
 		return agentOutcomeKeyInUse
+	case errors.Is(err, agentreg.ErrCertInUse):
+		return agentOutcomeCertInUse
 	case errors.Is(err, agentreg.ErrConflict):
 		return agentOutcomeConflict
 	case errors.Is(err, agentreg.ErrRegistryFull):
@@ -294,6 +299,8 @@ func (a agentRegistryAPI) mapErr(op, id string, err error) error {
 		return dashboard.ErrAgentExists
 	case errors.Is(err, agentreg.ErrKeyInUse):
 		return dashboard.ErrAgentKeyInUse
+	case errors.Is(err, agentreg.ErrCertInUse):
+		return dashboard.ErrAgentCertInUse
 	case errors.Is(err, agentreg.ErrConflict):
 		return dashboard.ErrAgentConflict
 	case errors.Is(err, agentreg.ErrRegistryFull):
@@ -363,6 +370,8 @@ func (s *Server) agentsStateHash(ctx context.Context) (string, error) {
 		Scopes   []string `json:"scopes"`
 		Headless bool     `json:"headless"`
 		Owner    string   `json:"service_owner"`
+		Certs    []string `json:"certs,omitempty"`
+		Revoked  []string `json:"revokedCerts,omitempty"`
 	}
 	rows := make([]row, 0, len(list))
 	for _, a := range list {
@@ -370,15 +379,52 @@ func (s *Server) agentsStateHash(ctx context.Context) (string, error) {
 			ID: a.ID, Name: a.DisplayName, Status: string(a.Status), Revision: a.Revision,
 			JKTs: agentreg.Thumbprints(a), Groups: a.AllowedGroups, Scopes: a.AllowedScopes,
 			Headless: a.HeadlessEnabled, Owner: a.ServiceOwner,
+			Certs: a.CertThumbprints, Revoked: a.RevokedCertThumbprints,
 		})
 	}
 	return s.stateHashJSON(AgentAuditTarget, rows)
+}
+
+// mergeCertInput resolves the machine certificate lists of an edit against the
+// stored agent: a list the body leaves out stays as stored, and a thumbprint
+// the body revokes leaves the trusted list it was carried over from (a body
+// that lists one thumbprint on both lists is refused by the store).
+func mergeCertInput(cur agentreg.Agent, in dashboard.AgentInput) (trusted, revoked []string) {
+	trusted, revoked = cur.CertThumbprints, cur.RevokedCertThumbprints
+	if in.RevokedCertThumbprints != nil {
+		revoked = *in.RevokedCertThumbprints
+	} else if in.ForgetRevokedCertThumbprints != nil {
+		// Carried over from the stored list, minus what the edit forgets.
+		forget := *in.ForgetRevokedCertThumbprints
+		revoked = slices.DeleteFunc(slices.Clone(revoked), func(t string) bool {
+			return slices.ContainsFunc(forget, func(f string) bool { n, _ := agentreg.NormalizeCertThumbprint(f); return n == t })
+		})
+	}
+	if in.CertThumbprints != nil {
+		return *in.CertThumbprints, revoked
+	}
+	kept := make([]string, 0, len(trusted))
+	for _, t := range trusted {
+		if !slices.Contains(revoked, t) {
+			kept = append(kept, t)
+		}
+	}
+	return kept, revoked
 }
 
 func agentFromInput(in dashboard.AgentInput) agentreg.Agent {
 	ag := agentreg.Agent{
 		ID: in.ID, DisplayName: in.DisplayName, AllowedGroups: in.AllowedGroups, AllowedScopes: in.AllowedScopes,
 		HeadlessEnabled: in.HeadlessEnabled, ServiceOwner: in.ServiceOwner,
+	}
+	if in.CertThumbprints != nil {
+		ag.CertThumbprints = *in.CertThumbprints
+	}
+	if in.RevokedCertThumbprints != nil {
+		ag.RevokedCertThumbprints = *in.RevokedCertThumbprints
+	}
+	if in.ForgetRevokedCertThumbprints != nil {
+		ag.ForgetRevokedCertThumbprints = *in.ForgetRevokedCertThumbprints
 	}
 	for _, raw := range in.Keys {
 		ag.Keys = append(ag.Keys, agentreg.Key{JWK: raw})
@@ -393,6 +439,7 @@ func agentView(a agentreg.Agent) dashboard.AgentView {
 		Keys:          make([]dashboard.AgentKeyView, 0, len(a.Keys)),
 		AllowedGroups: nonNilStrings(a.AllowedGroups), AllowedScopes: nonNilStrings(a.AllowedScopes),
 		HeadlessEnabled: a.HeadlessEnabled, ServiceOwner: a.ServiceOwner,
+		CertThumbprints: nonNilStrings(a.CertThumbprints), RevokedCertThumbprints: nonNilStrings(a.RevokedCertThumbprints),
 		Status: string(a.Status), Revision: a.Revision,
 		CreatedAt: rfc3339(a.CreatedAt), CreatedBy: a.CreatedBy,
 		UpdatedAt: rfc3339(a.UpdatedAt), UpdatedBy: a.UpdatedBy,

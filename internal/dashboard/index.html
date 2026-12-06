@@ -1356,6 +1356,11 @@ NODE_EXTRA_CA_CERTS=/certs/proxy-ca.crt</code><button class="copy" onclick="copy
             <div class="field"><label for="ag-headless"><input type="checkbox" id="ag-headless" /> Headless issuance (unattended machine, no human login)</label><div class="note">Off by default. When on, this agent gets tokens whose subject is the service owner below, carrying all of the allowed groups above.</div></div>
             <div class="field"><label for="ag-owner">Service owner (svc:name)</label><input type="text" id="ag-owner" maxlength="68" autocomplete="off" placeholder="e.g. svc:team-payments" /></div>
           </div>
+          <div class="note" style="margin:8px 0">Machine client certificates (optional): the SHA-256 of each certificate's DER, 64 hex characters, one per line. A worker with client certificates on attributes a connection presenting one to this agent. A revoked certificate is refused everywhere, on open connections too; it stays revoked even if its line is deleted (to trust it again, list it under Trusted).</div>
+          <div class="form-row">
+            <div class="field"><label for="ag-certs">Trusted certificate thumbprints</label><textarea id="ag-certs" rows="3" maxlength="2048" spellcheck="false" autocomplete="off" class="mono"></textarea></div>
+            <div class="field"><label for="ag-revoked-certs">Revoked certificate thumbprints</label><textarea id="ag-revoked-certs" rows="3" maxlength="20000" spellcheck="false" autocomplete="off" class="mono"></textarea></div>
+          </div>
           <div class="note" style="margin:8px 0">Paste the agent's PUBLIC key as a JWK (up to two, so a key can be rotated). A JWK with a private member (d) is refused. When editing, leave a slot empty to keep its registered key.</div>
           <div class="form-row">
             <div class="field"><label for="ag-key0">Public JWK 1</label><textarea id="ag-key0" rows="4" maxlength="8192" spellcheck="false" autocomplete="off" class="mono"></textarea><div class="note" id="ag-key0-cur"></div><label class="note" id="ag-key0-rm-wrap" style="display:none"><input type="checkbox" id="ag-key0-rm" /> remove this key</label></div>
@@ -2354,6 +2359,7 @@ function renderFleet(ws){
     if(w.noIdentityRequire) pending+=(pending?' ':'')+'<span class="pill p-high" title="This worker cannot apply identity require mode and keeps attribute mode, letting token-less traffic through. Upgrade it.">identity: require not supported, still allowing</span>';
     if(w.noSignedBundles) pending+=(pending?' ':'')+'<span class="pill p-high" title="This worker asked for a signed bundle but the control plane serves none (bundles off), so it cannot load policy. Run the control plane with signed bundles or remove the worker\'s bundle key pins.">signed bundle requested, control plane unsigned</span>';
     if(w.noSourceZones) pending+=(pending?' ':'')+'<span class="pill p-high" title="This worker cannot apply source-IP zones and ignores the strict unmappedSource: deny fence, admitting connections from unmapped sources. Upgrade it.">source zones: fence not supported, still allowing</span>';
+    if(w.noClientCertRegistry) pending+=(pending?' ':'')+'<span class="pill p-high" title="This worker cannot apply the registry machine certificates: a revoked certificate stays accepted and a certificate-bound token works as a plain bearer token. Upgrade it.">client-cert registry: revocation and token binding not applied</span>';
     if(w.noUserSecrets) pending+=(pending?' ':'')+'<span class="pill p-high" title="This worker cannot apply per-user secrets (usersecrets/v1): it forwards the placeholder and may keep a cached user token after a revoke. Upgrade it.">per-user secrets not supported</span>';
     if(w.online&&!w.agentID) pending+=(pending?' ':'')+'<span class="pill p-redact" title="This worker reports no agent id, so a per-agent require switch does not wait for it. Set --agent-id or central.agentID.">agent unknown</span>';
     if(w.bundleSeqAhead) pending+=(pending?' ':'')+'<span class="pill p-high" title="The worker reports a bundle seq above the control plane head: the control plane may have been restored to an older state.">bundle seq ahead of control plane</span>';
@@ -2717,6 +2723,7 @@ function agEl(tag,text,cls){
 function agMsg(text){ const m=document.getElementById('ag-msg'); if(!m) return; m.style.display=text?'':'none'; m.textContent=text||''; }
 function agFormErr(text){ const m=document.getElementById('ag-form-err'); m.style.display=text?'':'none'; m.textContent=text||''; }
 function agSplit(v){ return v.split(',').map(x=>x.trim()).filter(x=>x); }
+function agSplitLines(v){ return v.split(/[\s,]+/).map(x=>x.trim()).filter(x=>x); }
 /* The identity mode served for an agent: its own settings agents[].identity, else identity.defaultMode, else off. */
 function agMode(id){
   if(!ag.settings) return 'unknown'; // settings could not be read: do not claim off
@@ -2779,7 +2786,7 @@ function agRenderList(){
   const list=document.getElementById('ag-list'); list.textContent='';
   if(!ag.rows.length){ list.appendChild(agEl('div','No agents registered yet.','card-pad note')); return; }
   const table=agEl('table'), head=agEl('tr');
-  ['Agent','Owner','Groups','Scopes','Keys','Status','Rev','Identity mode','Bound workers',''].forEach(h=>head.appendChild(agEl('th',h)));
+  ['Agent','Owner','Groups','Scopes','Keys','Machine certs','Status','Rev','Identity mode','Bound workers',''].forEach(h=>head.appendChild(agEl('th',h)));
   const thead=agEl('thead'); thead.appendChild(head); table.appendChild(thead);
   const tb=agEl('tbody');
   ag.rows.forEach(a=>{
@@ -2793,6 +2800,7 @@ function agRenderList(){
     const ck=agEl('td');
     (a.keys||[]).forEach(k=>{ ck.appendChild(agEl('div',k.kid+' · '+k.alg+' · '+String(k.jkt||'').slice(0,8),'mono')); });
     tr.appendChild(ck);
+    tr.appendChild(agEl('td',((a.certThumbprints||[]).length+' trusted')+((a.revokedCertThumbprints||[]).length?' · '+(a.revokedCertThumbprints||[]).length+' revoked':'')));
     const cs=agEl('td'); cs.appendChild(agEl('span',a.status,'pill '+(a.status==='active'?'p-allow':'p-redact'))); tr.appendChild(cs);
     tr.appendChild(agEl('td',a.revision));
     tr.appendChild(agEl('td',agMode(a.id),'mono'));
@@ -2822,6 +2830,8 @@ function agShowForm(a){
   document.getElementById('ag-scopes').value=a?(a.allowedScopes||[]).join(', '):'';
   document.getElementById('ag-headless').checked=!!(a&&a.headlessEnabled);
   document.getElementById('ag-owner').value=a?(a.serviceOwner||''):'';
+  document.getElementById('ag-certs').value=a?(a.certThumbprints||[]).join('\n'):'';
+  document.getElementById('ag-revoked-certs').value=a?(a.revokedCertThumbprints||[]).join('\n'):'';
   for(let i=0;i<2;i++){
     const k=a&&a.keys&&a.keys[i];
     document.getElementById('ag-key'+i).value='';
@@ -2857,9 +2867,17 @@ async function agSave(){
     }
   }
   if(!keys.length){ agFormErr('At least one public JWK is required.'); return; }
+  /* A thumbprint already revoked and now listed under Trusted is an explicit re-trust; one newly listed under Revoked is a revocation and leaves Trusted. */
+  const prevRevoked=(e&&e.revokedCertThumbprints)||[];
+  const typedTrusted=agSplitLines(document.getElementById('ag-certs').value).map(x=>x.toLowerCase());
+  const typedRevoked=agSplitLines(document.getElementById('ag-revoked-certs').value).map(x=>x.toLowerCase());
+  const newlyRevoked=typedRevoked.filter(x=>!prevRevoked.includes(x));
+  const certsTrusted=typedTrusted.filter(x=>!newlyRevoked.includes(x));
+  const certsRevoked=typedRevoked.filter(x=>!(prevRevoked.includes(x)&&typedTrusted.includes(x)));
   const body={id:id,displayName:document.getElementById('ag-name').value.trim(),keys:keys,
     allowedGroups:agSplit(document.getElementById('ag-groups').value),allowedScopes:agSplit(document.getElementById('ag-scopes').value),
-    headlessEnabled:document.getElementById('ag-headless').checked,serviceOwner:document.getElementById('ag-owner').value.trim()};
+    headlessEnabled:document.getElementById('ag-headless').checked,serviceOwner:document.getElementById('ag-owner').value.trim(),
+    certThumbprints:certsTrusted,revokedCertThumbprints:certsRevoked};
   const btn=document.getElementById('ag-save'); btn.disabled=true;
   let r=null;
   try{
@@ -2880,6 +2898,7 @@ async function agShowWriteError(r){
   else if(code==='agent_conflict'){ why='this agent was changed elsewhere since you opened it. Reload it and apply your edit again.'; document.getElementById('ag-reload').style.display=''; }
   else if(code==='agent_exists') why='an agent with this id already exists.';
   else if(code==='key_in_use') why='a key is already bound to another agent.';
+  else if(code==='cert_in_use') why='a certificate is already bound to another agent.';
   else if(code==='use_cli') why='this console has no sign-in; use warden control-plane agent on the control plane host.';
   else if(code) why=code;
   agFormErr('Save failed: '+why);

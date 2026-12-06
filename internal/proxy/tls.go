@@ -150,7 +150,7 @@ func (p *Proxy) handleTLS(clientConn net.Conn, br *bufio.Reader, domain string, 
 		return
 	}
 
-	p.terminateAndDispatch(clientConn, br, domain, port, d, ci)
+	p.terminateAndDispatch(clientConn, br, domain, port, d, ci, nil)
 }
 
 // terminateAndDispatch terminates TLS for domain with the MITM leaf cert and
@@ -161,7 +161,14 @@ func (p *Proxy) handleTLS(clientConn net.Conn, br *bufio.Reader, domain string, 
 // destination — the CONNECT tunnel (handleTLS) and the transparent :443
 // listener (handleTransparentTLS, #376) — so policy, swap, scan, MCP and
 // analytics CANNOT diverge between the two modes.
-func (p *Proxy) terminateAndDispatch(clientConn net.Conn, firstBytes io.Reader, domain string, port int, d deferred, ci connIdentity) {
+//
+// certs is the client-certificate verifier to hold the workload's own TLS
+// handshake to (#378), non-nil only for the transparent listener while client
+// certificates are on: it asks the workload for a certificate in that handshake,
+// verifies and maps it like a CONNECT client's and applies the same gate. The
+// CONNECT path passes nil: its machine certificate was checked on the listener
+// before the CONNECT, and the tunnel's inner handshake is the workload's.
+func (p *Proxy) terminateAndDispatch(clientConn net.Conn, firstBytes io.Reader, domain string, port int, d deferred, ci connIdentity, certs *ClientCerts) {
 	leaf, err := p.getOrCreateCert(domain)
 	if err != nil {
 		return
@@ -170,6 +177,13 @@ func (p *Proxy) terminateAndDispatch(clientConn net.Conn, firstBytes io.Reader, 
 	tlsCfg := &tls.Config{
 		Certificates: []tls.Certificate{*leaf},
 		NextProtos:   []string{"h2", "http/1.1"},
+	}
+	if certs != nil {
+		// Asked for, not demanded: the gate below decides what a missing or
+		// untrusted certificate means. No resumption, so every connection
+		// proves its key and a revoked certificate cannot ride a ticket.
+		tlsCfg.ClientAuth = tls.RequestClientCert
+		tlsCfg.SessionTicketsDisabled = true
 	}
 	bc := bufferedConn{Reader: firstBytes, Conn: clientConn}
 	tlsConn := tls.Server(bc, tlsCfg)
@@ -184,6 +198,13 @@ func (p *Proxy) terminateAndDispatch(clientConn net.Conn, firstBytes io.Reader, 
 	}
 	_ = clientConn.SetDeadline(time.Time{})
 	defer tlsConn.Close()
+
+	if certs != nil {
+		var ok bool
+		if ci, ok = p.applyCertDecision(certs, ci, p.classify(certs, tlsConn.ConnectionState().PeerCertificates), domain, port); !ok {
+			return
+		}
+	}
 
 	plainReader := bufio.NewReader(tlsConn)
 

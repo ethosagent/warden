@@ -3,7 +3,9 @@ package identity_test
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"log/slog"
 	"strings"
@@ -505,4 +507,41 @@ func BenchmarkWardenVerify(b *testing.B) {
 			}
 		}
 	})
+}
+
+// cnf x5t#S256 (#378): a token bound to a machine certificate carries the
+// thumbprint through verification; a malformed one is malformed, never silently
+// unbound.
+func TestWardenVerifier_CnfX5tS256(t *testing.T) {
+	k1 := newSigner(t, keys.AlgEdDSA)
+	v := newWarden(t, nil)
+	install(t, v, 1, testIssuer, nil, k1)
+	sum := sha256.Sum256([]byte("machine certificate"))
+	bound := func(x5t string) string {
+		c := goodClaims()
+		c["cnf"] = map[string]string{"jkt": testJKT, "x5t#S256": x5t}
+		return mint(t, k1, wardenHdr(), c)
+	}
+
+	c, st, r := v.Verify(context.Background(), bound(identity.FormatX5tS256(sum)))
+	if st != identity.StatusValid || r != "" {
+		t.Fatalf("a bound token = %s/%s, want valid", st, r)
+	}
+	if !c.HasCnfX5tS256 || c.CnfX5tS256 != sum {
+		t.Errorf("claims = has %v digest %x, want the bound thumbprint", c.HasCnfX5tS256, c.CnfX5tS256)
+	}
+	if c, st, _ = v.Verify(context.Background(), mint(t, k1, wardenHdr(), goodClaims())); st != identity.StatusValid || c.HasCnfX5tS256 {
+		t.Errorf("an unbound token = %s with has=%v, want valid and unbound", st, c.HasCnfX5tS256)
+	}
+	for name, x5t := range map[string]string{
+		"hex":       hex.EncodeToString(sum[:]),
+		"short":     identity.FormatX5tS256(sum)[:20],
+		"not b64":   strings.Repeat("*", 43),
+		"with pad":  identity.FormatX5tS256(sum) + "=",
+		"too short": "a",
+	} {
+		if _, st, r := v.Verify(context.Background(), bound(x5t)); st != identity.StatusInvalid || r != identity.ReasonMalformed {
+			t.Errorf("%s: %s/%s, want invalid/malformed", name, st, r)
+		}
+	}
 }

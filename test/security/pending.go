@@ -53,6 +53,14 @@ var exclusions = []Exclusion{{
 		"between the two reaches; driving it needs a seam inside the applier. Covered by " +
 		"internal/proxy/identity_binding_test.go and internal/worker/binding_longpoll_test.go",
 }, {
+	Item: CoverIdentity("cert_binding_mismatch"),
+	Reason: "the reason needs a worker that serves client certificates (local proxy.clientCerts, a CONNECT " +
+		"listener over TLS) and a token bound to a registered machine certificate; this suite's stack runs plain " +
+		"workers, and the registry here holds no certificates. It is refused in every identity mode with the " +
+		"denyreason cert_binding_mismatch. Covered by internal/proxy/clientcert_binding_test.go (match, mismatch, " +
+		"no certificate, wrong agent, every identity mode, terminated header and CONNECT) and the L1 scenarios " +
+		"client_cert_token_binding and client_cert_midflight_revocation in test/scenarios/client_cert_binding.go",
+}, {
 	Item: CoverToken("block_store_unavailable"),
 	Reason: "the block list is held in memory once loaded and keeps its previous contents when a reload fails, " +
 		"so the only way for the token endpoint to see it unavailable is a control plane that serves before " +

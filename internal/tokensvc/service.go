@@ -3,6 +3,7 @@ package tokensvc
 import (
 	"context"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"net/netip"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -208,6 +210,12 @@ type ExchangeRequest struct {
 	Scope              string
 	Audience           string
 	RequestedTokenType string
+	// CertThumbprint is the optional x5t_s256 parameter: the SHA-256 of the
+	// machine client certificate to bind the token to (cnf x5t#S256), 64 hex
+	// characters or 43 base64url characters. It must be one of the thumbprints
+	// the authenticated agent has registered and not revoked; otherwise the
+	// exchange is refused (cert_not_registered).
+	CertThumbprint string
 }
 
 // Issued is a successful exchange. AccessToken is a bearer credential: Issued
@@ -426,6 +434,11 @@ func (s *Service) exchange(ctx context.Context, req ExchangeRequest, st *exchang
 		return deny(CodeInvalidClient, ReasonUnknownKID)
 	}
 
+	boundCert, ok := s.certBinding(agent, req.CertThumbprint)
+	if !ok {
+		return deny(CodeInvalidRequest, ReasonCertNotRegistered)
+	}
+
 	blockEmail := ""
 	if user.EmailVerified {
 		blockEmail = user.Email
@@ -445,6 +458,7 @@ func (s *Service) exchange(ctx context.Context, req ExchangeRequest, st *exchang
 	return s.mint(ctx, client, agent, principal{
 		subject: user, idpIss: subj.IdPIss, idpSID: subj.IdPSID,
 		issuedAt: subj.IssuedAt, expiry: subj.Expiry, groups: user.Groups, groupsTruncated: user.GroupsTruncated,
+		boundCert: boundCert,
 	}, req.Scope)
 }
 
@@ -457,6 +471,10 @@ type principal struct {
 	// issuedAt is the proof's issue time, for the session revocation check;
 	// expiry caps the token (the zero time is no cap beyond the ttl).
 	issuedAt, expiry time.Time
+	// boundCert is the x5t_s256 the token is bound to (#378): the machine
+	// certificate the exchange named, already checked against the registry. Empty
+	// for a headless token and for an exchange that named none.
+	boundCert string
 }
 
 // mint authorizes the scope, creates or continues the session and signs the
@@ -505,7 +523,7 @@ func (s *Service) mint(ctx context.Context, client Client, agent agentreg.Agent,
 		SID: newSID, IdPSID: p.idpSID, JTI: jti,
 		Iat: iat.Unix(), Nbf: iat.Unix(), Exp: exp.Unix(),
 		Scope: scope,
-		Cnf:   identity.WardenConfirmation{JKT: client.JKT},
+		Cnf:   identity.WardenConfirmation{JKT: client.JKT, X5tS256: p.boundCert},
 	}
 	if user.EmailVerified && user.Email != "" {
 		claims.Email, claims.EmailVerified = user.Email, true
@@ -540,6 +558,30 @@ func (s *Service) mint(ctx context.Context, client Client, agent agentreg.Agent,
 		ExpiresIn: exp.Unix() - iat.Unix(), Scope: scope,
 		Sub: user.Sub, Agent: client.AgentID, SID: sid, JTI: jti, KID: signer.KID(), Exp: exp,
 	}, nil
+}
+
+// certBinding resolves the optional certificate binding of an exchange: "" when
+// none was asked for, else the cnf x5t#S256 text of the requested thumbprint.
+// ok is false when it is not a thumbprint or not one the agent has registered
+// (a revoked thumbprint is not in CertThumbprints).
+func (s *Service) certBinding(a agentreg.Agent, requested string) (x5t string, ok bool) {
+	if requested == "" {
+		return "", true
+	}
+	var sum [32]byte
+	if hexSum, isHex := agentreg.NormalizeCertThumbprint(requested); isHex {
+		if _, err := hex.Decode(sum[:], []byte(hexSum)); err != nil {
+			return "", false
+		}
+	} else if v, has, valid := identity.ParseX5tS256(requested); valid && has {
+		sum = v
+	} else {
+		return "", false
+	}
+	if !slices.Contains(a.CertThumbprints, hex.EncodeToString(sum[:])) {
+		return "", false
+	}
+	return identity.FormatX5tS256(sum), true
 }
 
 // estimateSize returns the length of the compact JWS SignCompact would make

@@ -212,6 +212,8 @@ func (r *RemoteProvider) BindingInputs() (BindingInputs, bool) {
 		for i, a := range r.policy.RegisteredAgents {
 			in.Agents[i] = a
 			in.Agents[i].JKT = append([]string(nil), a.JKT...)
+			in.Agents[i].Certs = append([]string(nil), a.Certs...)
+			in.Agents[i].RevokedCerts = append([]string(nil), a.RevokedCerts...)
 		}
 	}
 	return in, true

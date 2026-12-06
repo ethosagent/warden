@@ -69,6 +69,11 @@ const (
 	// ReasonCnfMismatch: cnf.jkt is not one of the bound agent's registered key
 	// thumbprints (the key was rotated away or removed).
 	ReasonCnfMismatch Reason = "cnf_mismatch"
+
+	// ReasonCertBindingMismatch: the token carries cnf x5t#S256 and the
+	// connection's verified client certificate has another thumbprint, or the
+	// connection has no verified client certificate (#378).
+	ReasonCertBindingMismatch Reason = "cert_binding_mismatch"
 )
 
 // Reasons returns the complete bounded Reason set.
@@ -79,6 +84,7 @@ func Reasons() []Reason {
 		ReasonTTLTooLong, ReasonJWKSUnavailable, ReasonWrongNonce,
 		ReasonMissingClaim, ReasonUnboundToken,
 		ReasonAgentUnregistered, ReasonAgentDisabled, ReasonAgentMismatch, ReasonCnfMismatch,
+		ReasonCertBindingMismatch,
 	}
 }
 
@@ -117,6 +123,10 @@ type Claims struct {
 	// CnfJKT is cnf.jkt: the RFC 7638 thumbprint of the agent key the token is
 	// bound to. It is a key-liveness check input, not proof of possession.
 	CnfJKT string
+	// CnfX5tS256 is cnf x5t#S256 decoded: the SHA-256 of the machine client
+	// certificate the token is bound to (#378). Valid only when HasCnfX5tS256.
+	CnfX5tS256    [32]byte
+	HasCnfX5tS256 bool
 	// Scope is the space-delimited scope claim; parsed, not enforced.
 	Scope string
 	// KID is the key id the token was signed with.
