@@ -336,9 +336,9 @@ func TestAgentDisabledTransparentPlainHTTP(t *testing.T) {
 
 	raw := "GET /plain HTTP/1.1\r\nHost: " + invHost + "\r\nConnection: close\r\n\r\n"
 	_, _, _ = e.plainDo(invHost, raw) // the connection is closed; the status is irrelevant
-	evs := waitAgentDisabledEvents(t, e.store, 1)
+	waitAgentDisabledEvents(t, e.store, 1)
 	time.Sleep(50 * time.Millisecond) // a second, duplicate event would land by now
-	evs = agentDisabledEvents(e.store)
+	evs := agentDisabledEvents(e.store)
 	if len(evs) != 1 || evs[0].Domain != invHost {
 		t.Fatalf("agent_disabled events = %+v, want exactly one for %s", e.store.snapshot(), invHost)
 	}
