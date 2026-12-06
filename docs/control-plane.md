@@ -170,8 +170,9 @@ as `unsigned`, and an unpinned worker does not start without the opt-out.
 3. **Upgrade the control plane**, keeping `--bundles=offer` until the fleet view
    shows no worker without `bundle/v1`. Then remove the flag: the control plane
    resolves to `require` and answers an unpinned request `406 signed_bundle_required`.
-   (`docker-compose.bundles.yml` is this path in compose: it exports the pins and
-   starts each worker pinned.)
+   (The stock recipe `docker-compose.control-plane.yml` is already at the end of
+   this path: it exports the pins with its `cp-pins` service, starts each worker
+   pinned and runs the control plane with the flag unset, so it resolves to `require`.)
 
 **Opting out, temporarily.** Both opt-outs are explicit and log a WARN (the
 control plane's unset-flag fallback above logs one too):
@@ -393,6 +394,13 @@ the image from the repo (the published image predates the worker CA commands). A
 without a client certificate gets `401`. The e2e stack and the other recipes still run on per-worker
 `wwt_` tokens.
 
+**Signed bundles.** The recipe is signed by default. The control plane runs `--policy-store=versioned`
+with `keys.enabled` and no `--bundles` flag, so its startup log shows `control plane bundles mode` with
+`mode=require`. A one-shot `cp-pins` service waits for the control plane's first start (which creates
+the bundle key), exports the public bundle JWKS into the `cp-pins` volume, and each worker starts only
+after it, pinning that file, so each worker logs `bundle applied`. `down -v` regenerates the bundle key and
+the pins together; a plain `down` and `up` keeps both. Rotation: [key rotation runbook](runbooks/key-rotation.md).
+
 **Recovery.** A certificate lives 24h and is renewed at about 12h, an enrollment token is good for one\
 use and one hour, and the CA for one year. A stack left stopped past a certificate's expiry, a first `up`\
 retried after the token's hour, or a CA past its year leaves workers unable to enroll, and `cp-bootstrap`\
@@ -434,15 +442,16 @@ a new token ([re-enroll a worker](runbooks/worker-certs.md#re-enroll-a-worker)).
   worker. The **policy panel is live** — it reflects the current served policy.
 - Per-worker dashboards: http://localhost:9091/dashboard/ and http://localhost:9092/dashboard/.
 
-Edit [`configs/config.control-plane.yaml`](../configs/config.control-plane.yaml)
-(add/remove an allowed domain) and within one poll interval both workers enforce
-the change — no restart.
+Edit the policy in the dashboard (add/remove an allowed domain; the versioned store saves each change
+as a new version) and within one poll interval both workers enforce the change — no restart.
+[`configs/config.control-plane.yaml`](../configs/config.control-plane.yaml) is only the seed for the first start.
 
 ## Standalone (no Docker)
 
 ```sh
 # Control plane (HTTPS, minted from the proxy CA):
 warden control-plane --config configs/config.control-plane.yaml \
+  --state-dir /var/lib/warden-cp --policy-store=versioned \
   --listen 0.0.0.0:7070 --legacy-token-env WARDEN_CP_TOKEN \
   --admin-token-env WARDEN_CP_ADMIN_TOKEN \
   --ca-cert certs/proxy-ca.crt --ca-key certs/proxy-ca.key --tls-host control-plane
@@ -3652,8 +3661,8 @@ A worker that pins the key and verifies the envelope is described in
   `--bundle-seq-floor` after a restore are in the
   [key rotation runbook](runbooks/key-rotation.md#6-staged-bundle-rotation); the
   compose recipe
-  [`deploy/compose/docker-compose.bundles.yml`](../deploy/compose/docker-compose.bundles.yml)
-  exports the public JWKS and pins every worker to it.
+  [`deploy/compose/docker-compose.control-plane.yml`](../deploy/compose/docker-compose.control-plane.yml)
+  exports the public JWKS (its `cp-pins` service) and pins every worker to it.
 - **Failure.** If signing fails, the control plane keeps serving the last
   envelope until it expires, logs `bundle sign failed` with the seq and kid, and
   `/healthz` answers `200 degraded: bundle signing failed`. With no envelope,

@@ -59,6 +59,14 @@
 name: warden-e2e
 
 services:
+  # The base recipe is signed by default (cp-pins exports the control plane's bundle
+  # keys for its workers to pin). The e2e control plane keeps the unsigned file
+  # policy store and its workers opt out explicitly (configs/config.e2e-worker.yaml),
+  # so the exporter is parked behind a profile nobody enables, and the workers drop
+  # their dependency on it below.
+  cp-pins:
+    profiles: ["signed-bundles-off-in-e2e"]
+
   # Registers all three workers' tokens (see the base recipe). Built from the
   # same source image as everything else, so harness and code cannot drift.
   cp-bootstrap:
@@ -121,7 +129,9 @@ services:
       context: ../..
       dockerfile: Dockerfile
     image: ${WARDEN_IMAGE:-warden-e2e:local}
-    depends_on:
+    # !override drops the base worker's cp-pins dependency (the signed-bundles pin
+    # exporter; the e2e control plane serves the unsigned policy, see below).
+    depends_on: !override
       control-plane:
         condition: service_healthy
       cp-bootstrap:
@@ -159,7 +169,9 @@ services:
       context: ../..
       dockerfile: Dockerfile
     image: ${WARDEN_IMAGE:-warden-e2e:local}
-    depends_on:
+    # !override drops the base worker's cp-pins dependency (the signed-bundles pin
+    # exporter; the e2e control plane serves the unsigned policy, see below).
+    depends_on: !override
       control-plane:
         condition: service_healthy
       cp-bootstrap:
