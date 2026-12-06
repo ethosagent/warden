@@ -7258,7 +7258,7 @@
           "Minting: header typ `wgt+jwt`; sub, idp_iss, email, groups from the snapshot; act.sub = agent; sid from SessionStore.Touch(iss, sub, agent) so session revoke and offboarding apply; cnf.jkt from the assertion key; extra claims grant_id, tools (sorted) and providers (sorted) added to identity.WardenClaims with omitempty; exp = min(iat+ttl, grant expires_at). Over 12 KiB gives token_too_large.",
           "Delegation mode: new `agents[].delegation: optional|required` (default optional) in SettingsWire with DeepCopy and round-trip support, admin-only in the W-P1-SSO-10 per-field settings check. When required, id_token exchange for that agent gives invalid_grant/grant_required.",
           "Rollout guard: grant exchange gives temporarily_unavailable/grant_unenforceable while any connected worker reporting that agentID lacks heartbeat cap `grants/v1`, using the per-worker agentID and caps stored by W-P2-AREG-03 and W-P1-BLOCK-10; the settings save that enables grants or delegation required returns 409 workers_lack_capability unless an admin passes force=true (audited), as in W-P2-WBND-07.",
-          "Add grant_not_found, grant_pending, grant_denied, grant_revoked, grant_expired, grant_agent_mismatch, grant_required, grant_unenforceable, grant_store_unavailable and user_offboarded to the closed Reason enum, docs/token-service.md and the p2-security-tests pin. cpstate migration tokensvc/0004 adds grant_id to token_events; the warden.token.v1 line gains grant_id. Tools and purpose are never logged.",
+          "Add grant_not_found, grant_pending, grant_denied, grant_revoked, grant_expired, grant_agent_mismatch, grant_required, grant_unenforceable, grant_store_unavailable and user_offboarded to the closed Reason enum, docs/token-service.md and the p2-security-tests pin. cpstate migration tokensvc/0005 adds grant_id to token_events; the warden.token.v1 line gains grant_id. Tools and purpose are never logged.",
           "An optional GrantBlockedHook(grant_id, reason) is called on grant_revoked and grant_expired denials for W-P4-DGR-09 and never blocks the response. Exchange p99 stays at or under 25ms with one extra indexed read."
         ],
         "plan": [
@@ -7267,7 +7267,7 @@
           "internal/tokensvc reasons file: add the new reasons; update docs/token-service.md and the pinned list in the security tests.",
           "internal/config: add AgentSettings.Delegation with validation, DeepCopy and SettingsWire round-trip; mark it admin-only in the per-field settings check.",
           "internal/tokensvc exchange path: refuse id_token exchange for delegation-required agents; add the grants/v1 capability guard through a WorkerCaps interface wired from the worker registry.",
-          "cpstate migration tokensvc/0004 and the token_events writer carry grant_id.",
+          "cpstate migration tokensvc/0005 and the token_events writer carry grant_id.",
           "Tests in new internal/tokensvc/subject_grant_test.go: TestGrantExchangeClaims (golden), TestGrantExchangeStates (table), TestGrantTokenExpNeverExceedsGrant, TestGrantBlockedUserRefused, TestDelegationRequiredRefusesIDToken, TestGrantRefusedWhileWorkerLacksCap, TestNonGrantTokensUnchanged (golden)."
         ],
         "acceptance": [

@@ -177,7 +177,19 @@ func TestApprovalsAgentsServiceGroups(t *testing.T) {
 	if got := e.agent(t, "bot"); len(got.ServiceGroups) != 1 {
 		t.Fatalf("a held widening was applied: %+v", got)
 	}
-	_ = w
+	if rec := e.approveTarget(t, "admin2", w.ID); rec.Code != http.StatusOK {
+		t.Fatalf("approve widening = %d %s", rec.Code, rec.Body.String())
+	}
+	if got := e.agent(t, "bot"); len(got.ServiceGroups) != 2 {
+		t.Fatalf("the approved widening was not applied: %+v", got)
+	}
+	// Narrowing the machine's groups from [devs ops] to [devs] needs no second person: 200, no draft.
+	if rec := e.do("admin", http.MethodPut, agentPathBase+"/bot", edit(`"devs","ops"`, `,"serviceGroups":["devs"]`), agentRev(e.agent(t, "bot").Revision)...); rec.Code != http.StatusOK {
+		t.Fatalf("narrowing serviceGroups = %d %s, want 200 applied directly", rec.Code, rec.Body.String())
+	}
+	if got := e.agent(t, "bot"); len(got.ServiceGroups) != 1 || got.ServiceGroups[0] != "devs" {
+		t.Fatalf("narrowed agent = %+v", got)
+	}
 	// Dropping serviceGroups would widen to all allowed groups: held. Narrowing is not.
 	e.heldBy(t, e.do("admin", http.MethodPut, agentPathBase+"/bot", edit(`"devs","ops"`, ``), agentRev(e.agent(t, "bot").Revision)...), "agents", approvals.CodeAgentGroupAdded)
 }

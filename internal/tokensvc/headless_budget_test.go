@@ -245,3 +245,19 @@ func TestExchangeRecordsNoKeyThumbprint(t *testing.T) {
 		t.Fatalf("events = %+v, want one with no key_jkt", evs)
 	}
 }
+
+// A forged or wrong-key assertion never verifies, so it records no row and in
+// particular no key thumbprint.
+func TestHeadlessUnverifiedAssertionRecordsNoKeyThumbprint(t *testing.T) {
+	rec := &memRecorder{}
+	e := newSvcEnvWith(t, func(c *tokensvc.Config) { c.Recorder = rec })
+	e.enableHeadless()
+	forged := tokensvc.HeadlessRequest{ClientAssertion: e.sign(fixedSigner(t, "forger"), e.claimsFor("agent-1"))}
+	_, err := e.svc.IssueHeadless(context.Background(), forged)
+	wantErr(t, err, tokensvc.CodeInvalidClient, tokensvc.ReasonUnknownKID)
+	for _, ev := range rec.all() {
+		if ev.KeyJKT != "" {
+			t.Errorf("an unverified assertion recorded key_jkt %q", ev.KeyJKT)
+		}
+	}
+}

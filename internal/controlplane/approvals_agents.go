@@ -169,7 +169,7 @@ func (t agentTarget) Classify(ctx context.Context, ref string, raw json.RawMessa
 	// a new service owner moves its accountability: both widen.
 	if doc.HeadlessEnabled && (!cur.HeadlessEnabled || doc.ServiceOwner != cur.ServiceOwner) {
 		reasons = append(reasons, approvals.Reason{Code: approvals.CodeAgentHeadlessEnabled, Path: path("headless"),
-			Detail: fmt.Sprintf("headless issuance enabled or its service owner changed; the machine carries all %d allowed group(s)", len(doc.AllowedGroups))})
+			Detail: fmt.Sprintf("headless issuance enabled or its service owner changed; the machine carries %d group(s)", len(effectiveServiceGroups(doc.ServiceGroups, doc.AllowedGroups)))})
 	}
 	// A headless machine's effective groups are serviceGroups, else all of
 	// allowedGroups. Gaining one while headless is on widens what it can do

@@ -143,7 +143,10 @@ func headlessGroups(a agentreg.Agent) ([]string, bool) {
 }
 
 // OwnerLimiter is the per-service-owner budget of headless issuance. Unlike a
-// ratelimit.RateLimiter it can fail; a failure denies (fail closed).
+// ratelimit.RateLimiter it can fail; a failure denies (fail closed). It is
+// also the seam for a future limiter shared across control plane replicas
+// (whose backing store can be unreachable): implement it and set
+// Config.OwnerLimiter; today's in-memory one is per replica.
 type OwnerLimiter interface {
 	Allow(key string, now time.Time) (ok bool, retryAfter time.Duration, err error)
 }
