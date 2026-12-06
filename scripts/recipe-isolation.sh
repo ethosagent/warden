@@ -210,8 +210,7 @@ setup() {
 		[ -d "$CERTS_DIR" ] || CREATED_CERTS_DIR=1
 		CREATED_CERTS=1 # set before gen-certs so a half-written CA is still removed
 		OUT_DIR="$CERTS_DIR" "$ROOT/scripts/gen-certs.sh" >/dev/null 2>&1 || fail setup "gen-certs failed"
-		# Dev only, throwaway CA: the worker's user (uid 100) must read the key.
-		chmod 644 "$CERTS_DIR/proxy-ca.key"
+		# gen-certs.sh already granted the worker's user (uid 100) read access to the key.
 	elif ! present "$CERTS_DIR/proxy-ca.crt" || ! present "$CERTS_DIR/proxy-ca.key"; then
 		fail setup "$CERTS_DIR holds only one of proxy-ca.crt and proxy-ca.key"
 	fi

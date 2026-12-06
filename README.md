@@ -76,7 +76,10 @@ Full walkthrough — including how the agent trusts the proxy cert and how to dr
 service — is in **[docs/docker-end-to-end.md](docs/docker-end-to-end.md)**. The short version:
 
 ```sh
-# 1. Generate the bake-once proxy CA into the dir the compose files mount
+# 1. Generate the bake-once proxy CA into the dir the compose files mount.
+#    On Linux it also grants the image's warden user (uid 100) read access to the key
+#    (setfacl ACL, or a chown to 100:101 via docker), keeping mode 0600. If it warns it
+#    could do neither: sudo chown 100:101 deploy/compose/certs/proxy-ca.key (never chmod 644)
 OUT_DIR=deploy/compose/certs ./scripts/gen-certs.sh
 
 # 2. Bring up the proxy + an isolated demo agent
@@ -115,7 +118,8 @@ Warden ships drop-in Docker Compose recipes that put a popular agent runtime beh
 | **[ZeroClaw](docs/recipes/zeroclaw.md)** | Rust, single binary | `docker compose -f deploy/compose/docker-compose.zeroclaw.yml up` | http://localhost:42617 | http://localhost:9090/dashboard/ |
 
 ```sh
-# One-time: generate the proxy CA the compose files mount
+# One-time: generate the proxy CA the compose files mount (key access for the
+# container user is granted for you; see docs/docker-end-to-end.md)
 OUT_DIR=deploy/compose/certs ./scripts/gen-certs.sh
 
 # Bring up any recipe — the first `up` builds Warden from this checkout:

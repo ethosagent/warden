@@ -49,6 +49,8 @@ directory the compose files mount (`deploy/compose/certs`):
 OUT_DIR=deploy/compose/certs ./scripts/gen-certs.sh
 ```
 
+On Linux the script also lets the image's `warden` user (uid 100, gid 101) read the key without making it world-readable: it adds a read ACL for uid 100 (`setfacl`), or, if that is unavailable, chowns the key to `100:101` through a throwaway container (needs docker, not sudo). The key stays mode 0600. If it warns that it could not do either, run `sudo chown 100:101 deploy/compose/certs/proxy-ca.key`. Do not `chmod 644` it.
+
 This writes:
 - `deploy/compose/certs/proxy-ca.crt` — the CA the **agent trusts** (mounted into both containers).
 - `deploy/compose/certs/proxy-ca.key` — proxy-only signing key. Gitignored; **never commit it**.

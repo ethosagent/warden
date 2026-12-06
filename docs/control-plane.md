@@ -369,8 +369,9 @@ A pinned worker reports its bundle state three ways.
 ```sh
 # 1. Generate the bake-once proxy CA (the control plane mints its cert from it).
 OUT_DIR=deploy/compose/certs ./scripts/gen-certs.sh
-#    The key is mode 0600 for you; the container's warden user (uid 100) must read it.
-#    Dev only: chmod 644 deploy/compose/certs/proxy-ca.key  (or chown 100:101 it with sudo).
+#    The key stays mode 0600; gen-certs.sh grants the container's warden user (uid 100)
+#    read access with a setfacl ACL, or chowns it to 100:101 via docker. If it warns
+#    it could do neither: sudo chown 100:101 deploy/compose/certs/proxy-ca.key
 
 # 2. Bring up the control plane + two workers + two synthetic agents. The compose
 #    defaults are public dev placeholders (deploy/compose/.env.example); for

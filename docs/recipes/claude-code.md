@@ -74,17 +74,7 @@ OUT_DIR=deploy/compose/certs ./scripts/gen-certs.sh
 ```
 
 The worker and control plane use `proxy-ca.crt` and `proxy-ca.key`. The agent and the
-sidecar mount **only** `proxy-ca.crt`. The script writes the key mode 0600 for the
-host user, which the container's `warden` user (uid 100) cannot read, so for this dev
-stack make it readable:
-
-```sh
-sudo chown 100:101 deploy/compose/certs/proxy-ca.key   # the container's warden user; keeps mode 0600
-```
-
-If you cannot use `sudo`, `chmod 644 deploy/compose/certs/proxy-ca.key` works as a
-**dev-only** fallback (any local user can then read the CA key). Real deployments mount
-the key as a secret.
+sidecar mount **only** `proxy-ca.crt`. `gen-certs.sh` writes the key mode 0600 and, on Linux, lets the container's `warden` user (uid 100, gid 101) read it without making it world-readable: it adds a read ACL for uid 100 (`setfacl`), or, if that is unavailable, chowns the key to `100:101` through a throwaway container (needs docker, not sudo). If it warns that it could do neither, run `sudo chown 100:101 deploy/compose/certs/proxy-ca.key`. Do not `chmod 644` the key. Real deployments mount the key as a secret.
 
 ## 2. Settings
 
