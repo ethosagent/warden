@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -77,11 +78,20 @@ func identityHeadlessClient(t *testing.T, h *harness.H) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
+	// inflight counts the token pokes the run loop is inside of (a poke blocks
+	// until any exchange it started is stored), so step 3 can hold the clock
+	// still while a renewal is being made.
+	var inflight atomic.Int32
 	go func() {
 		defer close(done)
 		_ = identityclient.RunForwarder(ctx, identityclient.ForwardRun{
 			Forwarder: fwd, Listener: ln, Health: hl, State: src.State, Log: log, Clock: h.Clock(),
-			Poke: func(ctx context.Context) { _, _ = src.Token(ctx) }, Grace: time.Second,
+			Poke: func(ctx context.Context) {
+				inflight.Add(1)
+				defer inflight.Add(-1)
+				_, _ = src.Token(ctx)
+			},
+			Grace: time.Second,
 		})
 	}()
 	t.Cleanup(func() {
@@ -168,13 +178,34 @@ func identityHeadlessClient(t *testing.T, h *harness.H) {
 
 	// 3. Renewal at about 50% of the lifetime (900s): between 405s and 450s
 	// after receipt, well before the 2/3 point of an attended agent.
+	//
+	// The renewal is measured by the clock at which the exchange was stored, so
+	// the clock must not move while the run loop is acting on a tick: a bigger
+	// Advance returns before the loop's goroutine has run, and under load the
+	// clock would have gone on well past the instant the renewal was due. The
+	// clock therefore advances one run-loop tick at a time, and only when the
+	// loop is idle with its tick timer armed (PendingTimers back at its idle
+	// level, no poke in flight).
 	held, _ := src.Current()
+	var idle int
+	stable := 0
+	h.Eventually("the run loop to be idle", func() bool {
+		n := h.Clock().PendingTimers()
+		if n == idle && inflight.Load() == 0 {
+			stable++
+		} else {
+			idle, stable = n, 0
+		}
+		return stable >= 5
+	})
 	var second identityclient.WardenToken
-	advanceUntil("the headless token to be renewed", 5*time.Second, func() bool {
-		cur, ok := src.Current()
-		if ok && cur.AccessToken != held.AccessToken {
+	h.Eventually("the headless token to be renewed", func() bool {
+		if cur, ok := src.Current(); ok && cur.AccessToken != held.AccessToken {
 			second = cur
 			return true
+		}
+		if inflight.Load() == 0 && h.Clock().PendingTimers() == idle {
+			h.Clock().Advance(time.Second)
 		}
 		return false
 	})
