@@ -43,9 +43,11 @@ var documentedComposeStacks = [][]string{
 	{"docker-compose.control-plane.yml", "docker-compose.e2e.yml", "docker-compose.identity.yml", "docker-compose.e2e-identity.yml"},
 }
 
-// pendingFix lists stacks whose worker config is known not to be satisfiable
-// yet; each is skipped with its tracking issue and must be removed when fixed.
-var pendingFix = map[string]string{
+// knownUnsatisfiable lists stacks whose worker config is known not to be
+// satisfiable yet (stack key -> tracking issue). The test computes their
+// problems and only logs them; it fails if one turns out to be satisfiable, so
+// the entry is removed together with the fix.
+var knownUnsatisfiable = map[string]string{
 	"docker-compose.ethos.yml":                             "#786",
 	"docker-compose.ethos.yml+docker-compose.identity.yml": "#786",
 }
@@ -59,26 +61,46 @@ type composeSvc struct {
 func loadComposeStack(t *testing.T, root string, files []string) map[string]*composeSvc {
 	t.Helper()
 	dir := filepath.Join(root, "deploy", "compose")
-	type volKey = string
-	vols := map[string]map[volKey]string{} // service -> target -> source
-	envs := map[string]map[string]bool{}
+	var docs [][]byte
 	for _, f := range files {
 		raw, err := os.ReadFile(filepath.Join(dir, f))
 		if err != nil {
 			t.Fatal(err)
 		}
+		docs = append(docs, raw)
+	}
+	return mergeComposeDocs(t, dir, docs)
+}
+
+// clearsBase reports whether a compose merge tag makes the node replace (or
+// drop) what the earlier files set instead of merging into it.
+func clearsBase(n *yaml.Node) bool {
+	return n.Tag == "!override" || n.Tag == "!reset"
+}
+
+// mergeComposeDocs merges compose documents in order. Environment merges by
+// name and volumes by mount target; a service's environment or volumes node
+// tagged !override or !reset first clears what the earlier files gave it.
+func mergeComposeDocs(t *testing.T, dir string, docs [][]byte) map[string]*composeSvc {
+	t.Helper()
+	vols := map[string]map[string]string{} // service -> target -> source
+	envs := map[string]map[string]bool{}
+	for i, raw := range docs {
 		var doc struct {
 			Services map[string]struct {
 				Environment yaml.Node `yaml:"environment"`
-				Volumes     []any     `yaml:"volumes"`
+				Volumes     yaml.Node `yaml:"volumes"`
 			} `yaml:"services"`
 		}
 		if err := yaml.Unmarshal(raw, &doc); err != nil {
-			t.Fatalf("%s: %v", f, err)
+			t.Fatalf("compose document %d: %v", i, err)
 		}
 		for name, s := range doc.Services {
 			if vols[name] == nil {
 				vols[name] = map[string]string{}
+				envs[name] = map[string]bool{}
+			}
+			if clearsBase(&s.Environment) {
 				envs[name] = map[string]bool{}
 			}
 			switch s.Environment.Kind {
@@ -87,18 +109,20 @@ func loadComposeStack(t *testing.T, root string, files []string) map[string]*com
 					envs[name][strings.SplitN(n.Value, "=", 2)[0]] = true
 				}
 			case yaml.MappingNode:
-				for i := 0; i+1 < len(s.Environment.Content); i += 2 {
-					envs[name][s.Environment.Content[i].Value] = true
+				for j := 0; j+1 < len(s.Environment.Content); j += 2 {
+					envs[name][s.Environment.Content[j].Value] = true
 				}
 			}
-			for _, v := range s.Volumes {
-				str, ok := v.(string)
-				if !ok {
-					t.Fatalf("%s: service %s has a long-form volume; extend the test", f, name)
+			if clearsBase(&s.Volumes) {
+				vols[name] = map[string]string{}
+			}
+			for _, n := range s.Volumes.Content {
+				if n.Kind != yaml.ScalarNode {
+					t.Fatalf("compose document %d: service %s has a long-form volume; extend the test", i, name)
 				}
-				parts := strings.Split(str, ":")
+				parts := strings.Split(n.Value, ":")
 				if len(parts) < 2 {
-					t.Fatalf("%s: service %s volume %q has no target", f, name, str)
+					t.Fatalf("compose document %d: service %s volume %q has no target", i, name, n.Value)
 				}
 				vols[name][parts[1]] = parts[0]
 			}
@@ -221,20 +245,72 @@ func TestComposeWorkerConfigsAreSatisfiedByTheirStack(t *testing.T) {
 	for _, files := range documentedComposeStacks {
 		key := strings.Join(files, "+")
 		t.Run(key, func(t *testing.T) {
-			if issue, ok := pendingFix[key]; ok {
-				t.Skipf("worker config not satisfiable yet, tracked in %s", issue)
-			}
+			issue, known := knownUnsatisfiable[key]
+			var all []string
 			for name, svc := range loadComposeStack(t, root, files) {
 				if svc.Config == "" {
 					continue
 				}
 				cfg := readYAMLMap(t, svc.Config)
-				probs := workerConfigProblems(cfg, svc)
-				for _, p := range probs {
-					t.Errorf("service %s mounts %s: %s", name, strings.TrimPrefix(svc.Config, root+"/"), p)
+				for _, p := range workerConfigProblems(cfg, svc) {
+					all = append(all, fmt.Sprintf("service %s mounts %s: %s", name, strings.TrimPrefix(svc.Config, root+"/"), p))
+				}
+			}
+			switch {
+			case known && len(all) == 0:
+				t.Errorf("%s is listed as broken (%s) but is now satisfiable; remove it from knownUnsatisfiable", key, issue)
+			case known:
+				t.Logf("expected problems (%s): %s", issue, strings.Join(all, "; "))
+			default:
+				for _, p := range all {
+					t.Error(p)
 				}
 			}
 		})
+	}
+}
+
+func TestMergeComposeDocsHonoursOverrideAndReset(t *testing.T) {
+	base := []byte(`services:
+  w:
+    environment:
+      - A=1
+      - B=2
+    volumes:
+      - ./x:/etc/warden/config.yaml:ro
+      - ./c:/etc/warden/certs:ro
+  z:
+    environment:
+      - Z=1
+`)
+	merged := mergeComposeDocs(t, "/d", [][]byte{base, []byte(`services:
+  w:
+    environment:
+      - C=3
+  z:
+    environment: !reset null
+`)})
+	if env := merged["w"].Env; !env["A"] || !env["B"] || !env["C"] {
+		t.Errorf("plain overlay should merge environment, got %v", env)
+	}
+	if len(merged["z"].Env) != 0 {
+		t.Errorf("!reset should clear environment, got %v", merged["z"].Env)
+	}
+	merged = mergeComposeDocs(t, "/d", [][]byte{base, []byte(`services:
+  w:
+    environment: !override
+      - C=3
+    volumes: !override
+      - ./y:/etc/warden/config.yaml:ro
+`)})
+	if env := merged["w"].Env; env["A"] || env["B"] || !env["C"] {
+		t.Errorf("!override should replace environment, got %v", env)
+	}
+	if got := merged["w"].Targets; len(got) != 1 || got[0] != "/etc/warden/config.yaml" {
+		t.Errorf("!override should replace volumes, got %v", got)
+	}
+	if merged["w"].Config != "/d/y" {
+		t.Errorf("config = %q, want /d/y", merged["w"].Config)
 	}
 }
 
