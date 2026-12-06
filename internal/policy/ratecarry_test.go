@@ -89,8 +89,10 @@ func TestRateCarry_DuplicateEntriesKeepSeparateBuckets(t *testing.T) {
 	dup := carryEntry("d.com", nil, "1/hour")
 	e := newCarryEval(c, dup, dup)
 	// Two identical entries: each admits one (capacity adds up, #648).
-	if carryReq(e, "d.com", "GET") != Allow || carryReq(e, "d.com", "GET") != Allow {
-		t.Fatal("identical entries share one bucket")
+	for i := 0; i < 2; i++ {
+		if carryReq(e, "d.com", "GET") != Allow {
+			t.Fatalf("request %d denied: identical entries share one bucket", i)
+		}
 	}
 	if carryReq(e, "d.com", "GET") != Deny {
 		t.Fatal("third request admitted")
