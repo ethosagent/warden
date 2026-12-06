@@ -640,7 +640,13 @@ The unverified `sub` or `email` of an expired or invalid token is never stored.
 Filter by user with `/dashboard/api/traffic?user=<sub or email>` (an exact
 `sub` match or a case-insensitive email match). Filter by agent with
 `/dashboard/api/traffic?act=<agent id>` (an exact `user_act` match; events
-without a Warden token never match). The control plane's fleet store keeps
+without a Warden token never match). `/dashboard/api/analytics`,
+`/dashboard/api/endpoints` and `/dashboard/api/mcp` accept the same `?user=`
+(at most 320 characters, no NUL). On the MCP view it narrows only the
+event-derived data (calls, allowed/denied, last seen, findings, servers): the
+gateway inventory and observed schema are per tool, not per user, so they only
+enrich the tools that user called, and tools the user never called are omitted.
+The control plane's fleet store keeps
 `user_act` and `identity_token_type` in the same-named columns; an older fleet
 database gains them, empty, the first time it is opened, and events from older
 workers store empty values. It also keeps `agent_id` and `limit_rule`: the fleet
