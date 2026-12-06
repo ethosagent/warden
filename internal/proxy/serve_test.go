@@ -287,14 +287,17 @@ func TestServe_NonConnectLoggedDeny(t *testing.T) {
 }
 
 func TestServe_GracefulShutdown(t *testing.T) {
-	p, _ := startTestProxy(t, []string{"allowed.example.com"}, nil, nil)
-	_ = p // proxy is running
-
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
 	p2, err := New(Config{
 		ListenAddr: "127.0.0.1:0",
+		Listener:   ln,
 		Policy:     policy.NewEvaluator(config.Policy{Allowlist: []config.AllowlistEntry{{Domain: "x", Port: 443}}}),
 		Secrets:    &fakes.FakeSecretProvider{Values: map[string]string{}},
 		Analytics:  &fakes.FakeAnalyticsStore{},
@@ -304,12 +307,6 @@ func TestServe_GracefulShutdown(t *testing.T) {
 	}
 
 	go func() { done <- p2.Serve(ctx) }()
-	for i := 0; i < 100; i++ {
-		if p2.Addr() != nil {
-			break
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
 
 	cancel()
 	select {

@@ -9,7 +9,7 @@ import (
 	"github.com/ethosagent/warden/internal/config"
 )
 
-// serveProxy starts p.Serve on pre-bound loopback listeners and registers a
+// serveProxy starts p.Serve on pre-bound listeners and registers a
 // cleanup that stops it and fails the test if Serve returned an error.
 //
 // Readiness is deterministic, not polled: each listener a mode needs is bound
@@ -25,10 +25,16 @@ import (
 // return fails the test.
 func serveProxy(t testing.TB, p *Proxy) {
 	t.Helper()
-	bind := func() net.Listener {
-		ln, err := net.Listen("tcp", "127.0.0.1:0")
+	// bind honours the address the test configured (a wildcard bind must stay a
+	// wildcard bind: the loop guard's wildcard branch depends on it) and falls
+	// back to loopback port 0.
+	bind := func(addr string) net.Listener {
+		if addr == "" {
+			addr = "127.0.0.1:0"
+		}
+		ln, err := net.Listen("tcp", addr)
 		if err != nil {
-			t.Fatalf("bind loopback listener: %v", err)
+			t.Fatalf("bind listener %q: %v", addr, err)
 		}
 		// Serve closes injected listeners on ctx-done; this is the backstop for
 		// a test that fails before Serve starts.
@@ -38,7 +44,7 @@ func serveProxy(t testing.TB, p *Proxy) {
 	cfg := &p.cfg
 	if cfg.Mode != config.ProxyModeTransparent {
 		if cfg.Listener == nil {
-			cfg.Listener = bind()
+			cfg.Listener = bind(cfg.ListenAddr)
 		}
 		p.listenerMu.Lock()
 		p.listener = cfg.Listener
@@ -46,10 +52,10 @@ func serveProxy(t testing.TB, p *Proxy) {
 	}
 	if cfg.Mode == config.ProxyModeTransparent || cfg.Mode == config.ProxyModeBoth {
 		if cfg.TransparentHTTPSListener == nil {
-			cfg.TransparentHTTPSListener = bind()
+			cfg.TransparentHTTPSListener = bind(cfg.TransparentHTTPSListen)
 		}
 		if cfg.TransparentHTTPListener == nil && cfg.TransparentHTTPListen != "" {
-			cfg.TransparentHTTPListener = bind()
+			cfg.TransparentHTTPListener = bind(cfg.TransparentHTTPListen)
 		}
 		p.setTransparentAddrs(cfg.TransparentHTTPSListener.Addr(), httpAddr(cfg.TransparentHTTPListener))
 	}
