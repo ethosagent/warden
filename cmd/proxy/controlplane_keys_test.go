@@ -349,10 +349,12 @@ func TestKeysRotateEmergencyStood(t *testing.T) {
 	}
 }
 
-// TestKeysRotateStoodScheduled: a manual rotation whose promotion commits but
-// whose fresh next key cannot be inserted (every new signing_keys row fails)
-// exits exitKeysRotationStood, says the old key was retired — never that it
-// was revoked — and appends its audit row with outcome error.
+// TestKeysRotateStoodScheduled: a manual rotation whose fresh next key cannot
+// be inserted (every new signing_keys row fails) no longer stands. The
+// promotion and the next row are one transaction, so it rolls back whole: the
+// old key keeps signing, the command exits 1 (not exitKeysRotationStood) and
+// appends no audit row, like any refusal that changed nothing. (The name is
+// kept from when this case stood.)
 func TestKeysRotateStoodScheduled(t *testing.T) {
 	stateDir := filepath.Join(t.TempDir(), "state")
 	_, stop := startKeysCP(t, stateDir)
@@ -362,34 +364,28 @@ func TestKeysRotateStoodScheduled(t *testing.T) {
 		t.Fatalf("token rows = %v, want an active and a next key", before)
 	}
 	backdateNextPublish(t, stateDir, "token")
-	// Stopped, so nothing refills the empty next slot under the assertions.
 	if err := stop(); err != nil {
 		t.Fatalf("stop: %v", err)
 	}
-	// The promotion's UPDATEs commit; every INSERT INTO signing_keys aborts.
 	execInDB(t, stateDir,
 		`CREATE TRIGGER keys_next_insert_fails BEFORE INSERT ON signing_keys BEGIN SELECT RAISE(ABORT, 'injected'); END`)
 
 	stdout, stderr, code := runWarden(t, "control-plane", "keys", "rotate", "--purpose", "token",
 		"--state-dir", stateDir, "--config", writeTempConfig(t, keysCLIConfig))
-	if code != exitKeysRotationStood {
-		t.Fatalf("stood scheduled exit = %d, want %d (stderr %q)", code, exitKeysRotationStood, stderr)
+	if code != 1 {
+		t.Fatalf("exit = %d, want 1 (stderr %q)", code, stderr)
 	}
-	if !strings.Contains(stderr, "was retired") {
-		t.Errorf("the stood message does not say the old key was retired:\n%s", stderr)
-	}
-	if strings.Contains(stderr, "revoked") {
-		t.Errorf("a scheduled rotation's message claims a revocation:\n%s", stderr)
+	for _, outcome := range []string{adminaudit.OutcomeError, adminaudit.OutcomeOK} {
+		if n := auditOutcomeCount(t, stateDir, "keys.rotate_requested", outcome); n != 0 {
+			t.Errorf("a rolled-back rotation appended %d %s audit rows, want none", n, outcome)
+		}
 	}
 	after := keyStates(t, stateDir, "token")
-	if stateKid(after, "active") != oldNext || stateKid(after, "retired") != oldActive || stateKid(after, "next") != "" {
-		t.Errorf("token rows = %v, want %s retired and %s active with no next", after, oldActive, oldNext)
-	}
-	if n := auditOutcomeCount(t, stateDir, "keys.rotate_requested", adminaudit.OutcomeError); n != 1 {
-		t.Errorf("stood rotate audit rows = %d, want the one error row", n)
+	if stateKid(after, "active") != oldActive || stateKid(after, "next") != oldNext || stateKid(after, "retired") != "" {
+		t.Errorf("token rows = %v, want %s active and %s next, untouched", after, oldActive, oldNext)
 	}
 	if stdout != "" {
-		t.Errorf("a stood rotation printed to stdout: %q", stdout)
+		t.Errorf("a failed rotation printed to stdout: %q", stdout)
 	}
 }
 

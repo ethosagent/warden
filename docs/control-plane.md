@@ -2819,7 +2819,7 @@ Exit codes:
 | 0 | Applied. |
 | 1 | Nothing changed — a refusal: no or too-young `next` key, a bundle rotation without `--stage` or `--activate`, an `--activate` the pin check refused, or `reset` under the running control plane's state-dir lock. A reset that partially applied also exits 1: its rows are gone and its audit row has outcome `error` with the removed count. |
 | 2 | Usage error: a bad flag, a missing or unopenable state dir or audit key, a missing `--yes` or a declined confirmation, or `rotate --purpose ca`. |
-| 3 | A stood rotation: the promotion committed, so the old key is out of the signing slot — revoked under `--emergency`, retired otherwise — and only the fresh `next` key is missing. |
+| 3 | A stood `--emergency` rotation: the promotion committed, so the compromised key is revoked and out of the signing slot, and only the fresh `next` key is missing. A scheduled or manual rotation never stands: its fresh `next` row commits in the promotion's transaction, so it either completes or changes nothing (exit 1). |
 
 Key material never appears in the database, logs, errors or audit entries.
 
