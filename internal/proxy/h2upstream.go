@@ -167,11 +167,12 @@ func h2NeverProcessed(err error) bool {
 	m := err.Error()
 	return m == "http2: client conn not usable" ||
 		m == "http2: Transport received Server's graceful shutdown GOAWAY" ||
-		(strings.HasPrefix(m, "stream error: stream ID ") && strings.HasSuffix(m, "; REFUSED_STREAM"))
+		(strings.HasPrefix(m, "stream error: stream ID ") &&
+			(strings.HasSuffix(m, "; REFUSED_STREAM") || strings.HasSuffix(m, "; REFUSED_STREAM; received from peer")))
 }
 
-// h2RetryBody wraps a request body so forwardH2 knows whether the transport read
-// any of it, and keeps a body the transport closed unread usable for one retry:
+// h2RetryBody wraps a request body so forwardH2 knows whether the transport
+// consumed any of it, and keeps a body the transport closed unread usable for one retry:
 // Close before the first Read is deferred (closeNow closes it for real once
 // the retry decision is made).
 type h2RetryBody struct {
@@ -183,10 +184,16 @@ type h2RetryBody struct {
 }
 
 func (b *h2RetryBody) Read(p []byte) (int, error) {
-	b.mu.Lock()
-	b.read = true
-	b.mu.Unlock()
-	return b.rc.Read(p)
+	n, err := b.rc.Read(p)
+	// An immediate EOF is the transport probing a request without a body (the
+	// h2 server hands a bodyless request a non-nil Body): nothing was consumed,
+	// so it can still be replayed. Any byte, or any other error, is not.
+	if n > 0 || (err != nil && err != io.EOF) {
+		b.mu.Lock()
+		b.read = true
+		b.mu.Unlock()
+	}
+	return n, err
 }
 
 func (b *h2RetryBody) Close() error {

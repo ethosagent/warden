@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -15,6 +16,8 @@ import (
 	"time"
 
 	"github.com/ethosagent/warden/internal/config"
+	"golang.org/x/net/http2"
+	"golang.org/x/net/http2/hpack"
 )
 
 // h2Origin is a real HTTP/2 origin that counts connections, accepted streams
@@ -28,6 +31,10 @@ type h2Origin struct {
 	streams atomic.Int64 // handler invocations
 	mu      sync.Mutex
 	servers []*http.Server
+	// script, set before the first dial, makes the first accepted conn answer
+	// its first request with "rst" (RST_STREAM REFUSED_STREAM) or "goaway"
+	// (GOAWAY, last stream 0, NO_ERROR) instead of serving it.
+	script atomic.Pointer[string]
 }
 
 // h2OneConnListener yields one conn, then blocks until closed.
@@ -76,6 +83,11 @@ func startH2Origin(t *testing.T) *h2Origin {
 				_ = raw.Close()
 				continue
 			}
+			if mode := o.script.Swap(nil); mode != nil {
+				o.conns.Add(1)
+				go serveScripted(o, tc, *mode)
+				continue
+			}
 			o.conns.Add(1)
 			o.open.Add(1)
 			var protos http.Protocols
@@ -104,6 +116,47 @@ func startH2Origin(t *testing.T) *h2Origin {
 		}
 	})
 	return o
+}
+
+// serveScripted speaks just enough HTTP/2 to refuse the first request after its
+// HEADERS arrived: RST_STREAM(REFUSED_STREAM) or GOAWAY(last stream 0, NO_ERROR).
+// Either way the request was not processed, so a retry on another conn is safe.
+func serveScripted(o *h2Origin, tc *tls.Conn, mode string) {
+	defer func() { _ = tc.Close() }()
+	if _, err := io.ReadFull(tc, make([]byte, len(http2.ClientPreface))); err != nil {
+		return
+	}
+	fr := http2.NewFramer(tc, tc)
+	if fr.WriteSettings() != nil {
+		return
+	}
+	refused := false
+	for {
+		f, err := fr.ReadFrame()
+		if err != nil {
+			return
+		}
+		switch f := f.(type) {
+		case *http2.SettingsFrame:
+			if !f.IsAck() && fr.WriteSettingsAck() != nil {
+				return
+			}
+		case *http2.HeadersFrame:
+			switch {
+			case !refused && mode == "rst":
+				refused = true
+				_ = fr.WriteRSTStream(f.StreamID, http2.ErrCodeRefusedStream)
+			case !refused:
+				refused = true
+				_ = fr.WriteGoAway(0, http2.ErrCodeNo, nil)
+			default: // a later stream (the retry on this conn) is served: 200, no body
+				o.streams.Add(1)
+				var hb bytes.Buffer
+				_ = hpack.NewEncoder(&hb).WriteField(hpack.HeaderField{Name: ":status", Value: "200"})
+				_ = fr.WriteHeaders(http2.HeadersFrameParam{StreamID: f.StreamID, BlockFragment: hb.Bytes(), EndStream: true, EndHeaders: true})
+			}
+		}
+	}
 }
 
 // goAway sends GOAWAY on the i-th accepted connection (graceful shutdown).
@@ -592,15 +645,6 @@ func TestH2Upstream_StreamCtxDoesNotOwnTheConn(t *testing.T) {
 	if dl.count() != 1 {
 		t.Errorf("dials = %d, want 1", dl.count())
 	}
-	// A context cancelled before the dial yields no conn.
-	ctx2, cancel2 := context.WithCancel(context.Background())
-	cancel2()
-	u2 := newH2Upstream(p, "b.test", 443)
-	t.Cleanup(u2.close)
-	if c, err := u2.reserve(ctx2, "b.test:443"); err == nil {
-		u2.release(c)
-		t.Log("dial under a cancelled context still completed (dialer ignores ctx)")
-	}
 }
 
 // h2NeverProcessed accepts only the errors where the upstream cannot have run
@@ -613,6 +657,8 @@ func TestH2Upstream_RetryDecision(t *testing.T) {
 		{"http2: client conn not usable", true},
 		{"http2: Transport received Server's graceful shutdown GOAWAY", true},
 		{"stream error: stream ID 7; REFUSED_STREAM", true},
+		{"stream error: stream ID 7; REFUSED_STREAM; received from peer", true},
+		{"stream error: stream ID 7; PROTOCOL_ERROR; received from peer", false},
 		{"stream error: stream ID 7; INTERNAL_ERROR", false},
 		{"http2: client conn is closed", false},
 		{"EOF", false},
@@ -632,6 +678,10 @@ func TestH2Upstream_RetryDecision(t *testing.T) {
 	_ = rb.Close() // transport closed it unread: deferred, still readable
 	if b, err := io.ReadAll(rb.rc); err != nil || string(b) != "abc" {
 		t.Fatalf("deferred close broke the body: %q %v", b, err)
+	}
+	empty := &h2RetryBody{rc: io.NopCloser(strings.NewReader(""))}
+	if n, err := empty.Read(make([]byte, 1)); n != 0 || err != io.EOF || !empty.unread() {
+		t.Fatalf("probing an empty body: n=%d err=%v unread=%v, want 0/EOF/true", n, err, empty.unread())
 	}
 	rb2 := &h2RetryBody{rc: io.NopCloser(strings.NewReader("abc"))}
 	_, _ = rb2.Read(make([]byte, 1))
@@ -706,6 +756,53 @@ func TestUserLimit_H2GoAwayBetweenReserveAndSendRetriesOnce(t *testing.T) {
 				t.Fatal(err)
 			}
 			assertRateLimited(t, resp, 3600)
+		})
+	}
+}
+
+// The origin refuses the stream after the HEADERS frame was sent (a peer
+// RST_STREAM REFUSED_STREAM, or a graceful-shutdown GOAWAY below the stream id):
+// it did not process the request, so a bodyless request is retried once on a
+// fresh conn, charged once, and the origin handles it exactly once.
+func TestUserLimit_H2RefusedAfterHeadersRetriesOnce(t *testing.T) {
+	for _, mode := range []string{"rst", "goaway"} {
+		t.Run(mode, func(t *testing.T) {
+			e := newH2LimitEnv(t, "2/hour")
+			o := startH2Origin(t)
+			m := mode
+			o.script.Store(&m)
+			dl := &dialLog{}
+			e.p.dialTLS = dialOrigin(t, o, dl, nil)
+			cc := e.h2("")
+			do := func() *http.Response {
+				req, _ := http.NewRequest("GET", "https://"+idHost+"/x", nil)
+				req.Header.Set("X-Warden-Identity", "Bearer tok-alice")
+				resp, err := cc.RoundTrip(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return resp
+			}
+			resp := do()
+			_, _ = io.Copy(io.Discard, resp.Body)
+			_ = resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("refused stream = %d, want 200 via the retry", resp.StatusCode)
+			}
+			if n := o.streams.Load(); n != 1 {
+				t.Errorf("origin processed %d requests, want exactly 1", n)
+			}
+			// rst leaves the conn healthy (retried on it); goaway forces a redial.
+			if want := map[string]int{"rst": 1, "goaway": 2}[mode]; dl.count() != want {
+				t.Errorf("dials = %d, want %d", dl.count(), want)
+			}
+			// 2/hour: the retried stream cost one charge, one more is allowed.
+			resp = do()
+			_ = resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				t.Errorf("second stream = %d, want 200 (the retry must not charge twice)", resp.StatusCode)
+			}
+			assertRateLimited(t, do(), 3600)
 		})
 	}
 }
