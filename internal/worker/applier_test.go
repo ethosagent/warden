@@ -133,6 +133,28 @@ func TestApplier_MCPEnableThenDisable(t *testing.T) {
 	}
 }
 
+// TestApplier_MCPUnknownChainPatternKeepsLiveGateway: a distributed settings
+// block naming an unknown chain pattern is refused (fail closed) and the live
+// gateway is left exactly as it was, never swapped for one running a different
+// detector set.
+func TestApplier_MCPUnknownChainPatternKeepsLiveGateway(t *testing.T) {
+	a, fake, _ := newTestApplier(t)
+	fake.settings = &config.SettingsWire{MCP: &config.MCPSettings{Enabled: true, Mode: "monitor"}}
+	a.Apply()
+	live := *a.liveMCPGW
+	if live == nil {
+		t.Fatal("mcp.enabled settings should build a live gateway")
+	}
+	fake.settings = &config.SettingsWire{MCP: &config.MCPSettings{
+		Enabled: true, Mode: "monitor",
+		Chain: &config.MCPChainSettings{Enabled: true, WindowSize: 50, Patterns: []string{"read_then_snd"}},
+	}}
+	a.Apply()
+	if *a.liveMCPGW != live {
+		t.Error("an unknown chain pattern must leave the live gateway untouched")
+	}
+}
+
 // TestApplier_DLPEnableThenDisable drives the DLP scanner swap in both directions
 // over the applier: a distributed dlp block with an active mode + rules rebuilds
 // and swaps in a live scanner (observed via the proxy's live DLPMode), a later

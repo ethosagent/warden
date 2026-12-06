@@ -128,7 +128,11 @@ func (a *SettingsApplier) applyMCP(settings *config.SettingsWire) {
 	if settings != nil && settings.MCP != nil && settings.MCP.Enabled {
 		// Fail closed on an unknown chain pattern: keep the live gateway rather
 		// than build one with a different detector set than the operator chose.
-		if _, err := mcp.SelectChainPatterns(settings.MCP.Chain.Patterns); err != nil {
+		var names []string
+		if settings.MCP.Chain != nil {
+			names = settings.MCP.Chain.Patterns
+		}
+		if _, err := mcp.SelectChainPatterns(names); err != nil {
 			a.logger.Error("control-plane MCP settings rejected; MCP gateway left as is", "error", err)
 			return
 		}
