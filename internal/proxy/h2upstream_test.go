@@ -858,7 +858,8 @@ func TestUserLimit_H2RefusedStreamWithLiveBodyIsNotRetried(t *testing.T) {
 				// retry). If it lands before the transport's first Read, the body is
 				// untouched and the one retry is legitimate (200 from the scripted
 				// conn, which serves later streams): either way, never a hang.
-				if r.err != nil || (r.status != http.StatusBadGateway && !(tc.send == "" && r.status == http.StatusOK)) {
+				okRetry := tc.send == "" && r.status == http.StatusOK
+				if r.err != nil || (r.status != http.StatusBadGateway && !okRetry) {
 					t.Fatalf("refused stream = %d, %v; want 502", r.status, r.err)
 				}
 				if r.status == http.StatusOK {
