@@ -324,8 +324,8 @@ block entry or limits. A worker that accepts raw IdP tokens (`identity.acceptDex
 `require` mode) holds the same line: an IdP token whose `sub` starts with `svc:` is refused as
 `invalid` with reason `reserved_subject`, on every path (CONNECT and header, HTTP/1.1, HTTP/2, MCP),
 and records no user.
-The console's Agents tab marks a headless agent with a "service (svc:...)" badge. Other views
-(fleet, dashboard top users) do not yet render service principals specially.
+The console marks a service principal with the same "service (svc:...)" badge everywhere it
+appears: the Agents tab, the fleet users usage table, Top users and the Activity user column.
 
 **Enabling it.** Headless issuance is **off for every agent**. An admin sets
 `headlessEnabled: true` and a `serviceOwner` on the agent (`POST`/`PUT /dashboard/api/agents`).

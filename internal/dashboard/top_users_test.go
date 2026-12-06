@@ -227,8 +227,13 @@ func TestIndexRendersClaimsAsText(t *testing.T) {
 	if v := claimMarkupViolations(html); len(v) > 0 {
 		t.Fatalf("claim-derived values reach markup:\n%s", strings.Join(v, "\n"))
 	}
-	// The user cells really are written with textContent.
-	for _, want := range []string{"ut.textContent=who", "who.textContent=userCell(u.email, u.sub)"} {
+	// The user cells really are written with textContent: every user view goes
+	// through setUserCell, which sets text (or builds the service badge with
+	// textContent) and never parses markup.
+	for _, want := range []string{
+		"setUserCell(ut, e.user_email, e.user_sub)", "setUserCell(who, u.email, u.sub)",
+		"td.textContent=userCell(email, sub)",
+	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("index.html lacks %q", want)
 		}
