@@ -184,8 +184,18 @@ often one allow entry admits requests. It is a fixed window, counted per worker.
   two rated entries both admit gets the sum of their limits: `{1/minute}` next
   to `{3/minute}` admits 4 per minute, whichever comes first in the list. Order
   decides only which entry's budget a request spends first.
-- **Policy changes.** Any policy update applied by a worker starts fresh
-  windows for every entry, as before, so budgets never carry over a reorder.
+- **Policy changes (#820).** A policy update applied by a worker keeps the
+  window and count of every rate-limited entry whose rate-relevant identity is
+  unchanged, so publishing an unrelated edit, adding or removing other entries,
+  or reordering never refills a budget. The identity is a fingerprint of the
+  entry's pattern, `port`, `methods`, `paths`, `groups`, `users`, `timeWindow`
+  and `rateLimit` (lists compare as sets). An entry that is new or whose
+  fingerprint changed, including any change to its rate, gets a fresh bucket:
+  an edited entry never inherits another budget, and a changed limit starts its
+  own window. Two identical entries in one policy keep separate buckets, matched
+  by their order among the identical ones. Buckets of removed entries are
+  dropped. Counters are per worker and in memory, so a worker restart still
+  starts fresh windows.
 
 **Behaviour change (#648).** Before this change, all unscoped rate-limited
 entries for one host and port shared a single bucket. The entry that opened it

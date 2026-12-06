@@ -128,10 +128,10 @@ func TestRateBuckets_DeniedEntryIsNotCharged(t *testing.T) {
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if got := e.counters["#0|d.com:443"].count; got != 1 {
+	if got := e.counters[e.bucketIDs[0]+"|d.com:443"].count; got != 1 {
 		t.Fatalf("entry 0 count = %d, want 1 (it allowed one request)", got)
 	}
-	if got := e.counters["#1|d.com:443"].count; got != 5 {
+	if got := e.counters[e.bucketIDs[1]+"|d.com:443"].count; got != 5 {
 		t.Fatalf("entry 1 count = %d, want 5", got)
 	}
 }
@@ -154,7 +154,7 @@ func TestRateBuckets_NonMatchingAndExhaustedFailClosed(t *testing.T) {
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if _, ok := e.counters["#1|d.com:443"]; ok {
+	if _, ok := e.counters[e.bucketIDs[1]+"|d.com:443"]; ok {
 		t.Fatal("PUT entry was charged by requests it does not match")
 	}
 }

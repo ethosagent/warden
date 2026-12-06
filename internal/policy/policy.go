@@ -5,8 +5,11 @@
 package policy
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -161,7 +164,13 @@ type Evaluator struct {
 	// Rate limiting (fixed-window).
 	mu         sync.Mutex
 	rateLimits map[int]RateLimit     // index into allowlist -> parsed limit
-	counters   map[string]*rateState // key: "#<index>|pattern:port" (one bucket per allowlist entry) -> state
+	counters   map[string]*rateState // key: "<bucket id>|pattern:port" (one bucket per allowlist entry) -> state
+	// bucketIDs is the stable bucket id of each rate-limited allowlist entry
+	// (index -> id): a fingerprint of everything that decides which requests
+	// the entry admits and its budget, plus an occurrence ordinal so identical
+	// entries stay distinct. Unlike the index it survives edits elsewhere in
+	// the list, so counters carry across Replace (#820).
+	bucketIDs map[int]string
 
 	// Time-window rules.
 	timeWindows map[int]parsedTimeWindow // index into allowlist -> parsed window
@@ -223,8 +232,10 @@ func NewEvaluator(p config.Policy) *Evaluator {
 // In-flight Evaluate calls either see the old policy fully or the new policy
 // fully — never a mix. This preserves the default-deny invariant: p is a
 // validated policy and a swap only exchanges one allow/deny set for another.
-// Allowlist rate-limit counters are reset, so a policy change starts fresh
-// windows for them. Per-user limit buckets are kept, except those of rules that
+// Allowlist rate-limit counters are carried across the swap for every entry
+// whose rate-relevant identity is unchanged (#820): a publish that edits or
+// reorders other entries never refills a window. An entry whose matcher, scope
+// or rate changed gets a fresh bucket. Per-user limit buckets are kept, except those of rules that
 // were removed or whose definition changed (W-P3-PUL-03), so a block-list or
 // cost-block change never resets a user's window.
 func (e *Evaluator) Replace(p config.Policy) {
@@ -296,6 +307,8 @@ func (e *Evaluator) load(p config.Policy) {
 	}
 
 	// Parse rate limits and time windows (indexed into allowlist).
+	bucketIDs := make(map[int]string)
+	seen := make(map[string]int)
 	for i, entry := range allowlist {
 		if len(entry.Groups) > 0 || len(entry.Users) > 0 {
 			if principals == nil {
@@ -308,6 +321,10 @@ func (e *Evaluator) load(p config.Policy) {
 		if entry.RateLimit != "" {
 			if rl, err := ParseRateLimit(entry.RateLimit); err == nil {
 				rateLimits[i] = rl
+				fp := entryFingerprint(entry)
+				ord := seen[fp]
+				seen[fp] = ord + 1
+				bucketIDs[i] = fmt.Sprintf("%s.%d", fp, ord)
 			}
 		}
 		if entry.TimeWindow != "" {
@@ -346,9 +363,24 @@ func (e *Evaluator) load(p config.Policy) {
 	e.hasScoped = hasScoped
 	e.userLimits = compileUserLimits(p)
 	e.costBlocked = compileCostBlocked(p.CostBlockedUsers)
-	// Reset rate-limit counters: a policy swap starts fresh fixed windows.
+	// Carry rate-limit counters for buckets whose id survives (#820); drop the
+	// rest. Checks hold swapMu.RLock (or run before the evaluator is shared),
+	// and e.mu orders the counter map itself.
 	e.mu.Lock()
-	e.counters = make(map[string]*rateState)
+	kept := make(map[string]*rateState, len(e.counters))
+	live := make(map[string]struct{}, len(bucketIDs))
+	for _, id := range bucketIDs {
+		live[id] = struct{}{}
+	}
+	for k, st := range e.counters {
+		if id, _, ok := strings.Cut(k, "|"); ok {
+			if _, ok := live[id]; ok {
+				kept[k] = st
+			}
+		}
+	}
+	e.counters = kept
+	e.bucketIDs = bucketIDs
 	e.mu.Unlock()
 }
 
@@ -357,8 +389,8 @@ func (e *Evaluator) load(p config.Policy) {
 // when identity is resolved). It takes one read lock and does at most two map
 // lookups, allocating nothing. It reads the same snapshot Replace swaps, so a
 // block or unblock lands atomically with the allow/deny set. Empty claims never
-// match. Every Replace also resets the allowlist rate-limit windows, so a block
-// change resets those fleet-wide; per-user limit windows survive it.
+// match. A Replace keeps the rate-limit windows of unchanged allowlist entries
+// (#820) and the per-user limit windows, so a block change refills neither.
 func (e *Evaluator) IsBlocked(sub, email string) bool {
 	e.swapMu.RLock()
 	defer e.swapMu.RUnlock()
@@ -575,7 +607,7 @@ func (e *Evaluator) evaluate(rc RequestContext, mode evalMode, peek bool) Reques
 		// not) owns a bucket of its own with its own window and limit, and is
 		// charged only when it is the entry that allows the request (#648).
 		if rl, ok := e.rateLimits[i]; ok {
-			key := fmt.Sprintf("#%d|%s", i, rateBucketKey(entry.Domain, inferredPort(entry.Port, scheme)))
+			key := fmt.Sprintf("%s|%s", e.bucketIDs[i], rateBucketKey(entry.Domain, inferredPort(entry.Port, scheme)))
 			if count {
 				if !e.checkRateLimit(key, rl) {
 					rateLimited = true
@@ -657,7 +689,8 @@ func NormalizeHost(host string) string {
 }
 
 // rateBucketKey is the destination part of an entry's rate bucket key; the
-// evaluator prefixes it with "#<entry index>|" so no two entries share a bucket.
+// evaluator prefixes it with the entry's bucket id (entryFingerprint plus an
+// occurrence ordinal) so no two entries share a bucket.
 func rateBucketKey(pattern string, port int) string {
 	return fmt.Sprintf("%s:%d", rateLimitPattern(pattern), port)
 }
@@ -859,4 +892,35 @@ func (m *HostMatcher) Matches(host string) bool {
 		}
 	}
 	return false
+}
+
+// entryFingerprint is a stable digest of every allowlist field that decides
+// which requests an entry admits or what budget it has: pattern (normalised as
+// the bucket name is), port, methods, paths, groups, users, time window and
+// rate limit. Set-like lists are sorted so a reorder inside a list is not a
+// change. Fields are length-prefixed so none can bleed into the next. Two
+// entries that differ in any of them get different fingerprints, so an edited
+// entry never inherits another budget (fail closed), while an unchanged entry
+// keeps its bucket wherever it moves in the list (#820).
+func entryFingerprint(en config.AllowlistEntry) string {
+	h := sha256.New()
+	w := func(s string) { fmt.Fprintf(h, "%d:%s;", len(s), s) }
+	ws := func(l []string) {
+		c := slices.Clone(l)
+		slices.Sort(c)
+		fmt.Fprintf(h, "[%d", len(c))
+		for _, s := range c {
+			w(s)
+		}
+		h.Write([]byte("]"))
+	}
+	w(rateLimitPattern(en.Domain))
+	w(strconv.Itoa(en.Port))
+	ws(en.Methods)
+	ws(en.Paths)
+	ws(en.Groups)
+	ws(en.Users)
+	w(en.TimeWindow)
+	w(strings.TrimSpace(en.RateLimit))
+	return hex.EncodeToString(h.Sum(nil)[:12])
 }

@@ -363,7 +363,7 @@ func TestReplace_KeepsUserBuckets(t *testing.T) {
 	e.Replace(base())
 	wantLimit(t, e.ChargeUserLimit(ulReq("api.openai.com", olga), "a"), Allow, "ops")
 
-	// Allowlist counters keep today's behaviour: a Replace resets them.
+	// Allowlist counters survive a Replace for an unchanged entry (#820).
 	e2, _ := ulEval(t, config.Policy{Allowlist: []config.AllowlistEntry{{Domain: "r.test", RateLimit: "1/minute"}}})
 	if d := e2.Evaluate("r.test", 443, SchemeHTTPS); d != Allow {
 		t.Fatalf("first = %v", d)
@@ -372,8 +372,8 @@ func TestReplace_KeepsUserBuckets(t *testing.T) {
 		t.Fatalf("second = %v", d)
 	}
 	e2.Replace(config.Policy{Allowlist: []config.AllowlistEntry{{Domain: "r.test", RateLimit: "1/minute"}}})
-	if d := e2.Evaluate("r.test", 443, SchemeHTTPS); d != Allow {
-		t.Fatalf("after Replace = %v, want the allowlist window reset", d)
+	if d := e2.Evaluate("r.test", 443, SchemeHTTPS); d != Deny {
+		t.Fatalf("after Replace = %v, want the allowlist window kept (#820)", d)
 	}
 }
 
