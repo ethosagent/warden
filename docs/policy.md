@@ -184,8 +184,32 @@ often one allow entry admits requests. It is a fixed window, counted per worker.
   two rated entries both admit gets the sum of their limits: `{1/minute}` next
   to `{3/minute}` admits 4 per minute, whichever comes first in the list. Order
   decides only which entry's budget a request spends first.
-- **Policy changes.** Any policy update applied by a worker starts fresh
-  windows for every entry, as before, so budgets never carry over a reorder.
+- **Policy changes (#820).** A policy update applied by a worker never refills
+  a spent rate budget. Each rated entry has an identity: a fingerprint of its
+  pattern, `port`, `methods`, `paths`, `groups`, `users`, `timeWindow` and
+  parsed `rateLimit`, plus its order among identical entries (so two identical
+  entries keep separate buckets). The lists compare as sets, and a respelling
+  that means the same (`01/hour`, a repeated method) is no change. On reload:
+  - an entry whose identity is unchanged keeps its count and window, wherever
+    it moves in the list and whatever else is edited;
+  - an entry that was edited (its rate, methods, paths, scope or time window)
+    inherits from the buckets on the same destination (host pattern and
+    effective port) whose window is still running: the highest count and the
+    latest window start among them. Buckets whose window already ended are
+    not inherited. Tightening, narrowing or scoping an entry therefore never
+    refills it. The carried count is judged against the new limit (3 used,
+    then a change to `2/hour`, denies), and the window ends at the latest
+    start plus the new window length, so a longer window extends it. A
+    widening edit (`1/hour` to `3/hour`) keeps the count and gains only the
+    headroom;
+  - an entry on a destination with no running bucket starts fresh (a new
+    destination is a widening change, which needs a second approver);
+  - buckets of removed entries are dropped.
+
+  Because a new rated entry on a host that already had a spent bucket inherits
+  that count, it can start already spent. That is deliberate (fail closed) and
+  lasts at most one window. Counters are per worker and in memory, so a worker
+  restart still starts fresh windows.
 
 **Behaviour change (#648).** Before this change, all unscoped rate-limited
 entries for one host and port shared a single bucket. The entry that opened it

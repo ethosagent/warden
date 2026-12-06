@@ -5,8 +5,11 @@
 package policy
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -161,7 +164,13 @@ type Evaluator struct {
 	// Rate limiting (fixed-window).
 	mu         sync.Mutex
 	rateLimits map[int]RateLimit     // index into allowlist -> parsed limit
-	counters   map[string]*rateState // key: "#<index>|pattern:port" (one bucket per allowlist entry) -> state
+	counters   map[string]*rateState // key: "<bucket id>|pattern:port" (one bucket per allowlist entry) -> state
+	// bucketIDs is the stable bucket id of each rate-limited allowlist entry
+	// (index -> id): a fingerprint of everything that decides which requests
+	// the entry admits and its budget, plus an occurrence ordinal so identical
+	// entries stay distinct. Unlike the index it survives edits elsewhere in
+	// the list, so counters carry across Replace (#820).
+	bucketIDs map[int]string
 
 	// Time-window rules.
 	timeWindows map[int]parsedTimeWindow // index into allowlist -> parsed window
@@ -192,8 +201,9 @@ type RateLimit struct {
 }
 
 type rateState struct {
-	count     int
-	windowEnd time.Time
+	count       int
+	windowStart time.Time
+	windowEnd   time.Time
 }
 
 type parsedTimeWindow struct {
@@ -223,8 +233,10 @@ func NewEvaluator(p config.Policy) *Evaluator {
 // In-flight Evaluate calls either see the old policy fully or the new policy
 // fully — never a mix. This preserves the default-deny invariant: p is a
 // validated policy and a swap only exchanges one allow/deny set for another.
-// Allowlist rate-limit counters are reset, so a policy change starts fresh
-// windows for them. Per-user limit buckets are kept, except those of rules that
+// Allowlist rate-limit counters are carried across the swap for every entry
+// whose rate-relevant identity is unchanged (#820): a publish that edits or
+// reorders other entries never refills a window. An entry whose matcher, scope
+// or rate changed gets a fresh bucket. Per-user limit buckets are kept, except those of rules that
 // were removed or whose definition changed (W-P3-PUL-03), so a block-list or
 // cost-block change never resets a user's window.
 func (e *Evaluator) Replace(p config.Policy) {
@@ -296,6 +308,8 @@ func (e *Evaluator) load(p config.Policy) {
 	}
 
 	// Parse rate limits and time windows (indexed into allowlist).
+	bucketIDs := make(map[int]string)
+	seen := make(map[string]int)
 	for i, entry := range allowlist {
 		if len(entry.Groups) > 0 || len(entry.Users) > 0 {
 			if principals == nil {
@@ -308,6 +322,10 @@ func (e *Evaluator) load(p config.Policy) {
 		if entry.RateLimit != "" {
 			if rl, err := ParseRateLimit(entry.RateLimit); err == nil {
 				rateLimits[i] = rl
+				fp := entryFingerprint(entry, rl)
+				ord := seen[fp]
+				seen[fp] = ord + 1
+				bucketIDs[i] = fmt.Sprintf("%s.%d", fp, ord)
 			}
 		}
 		if entry.TimeWindow != "" {
@@ -346,9 +364,11 @@ func (e *Evaluator) load(p config.Policy) {
 	e.hasScoped = hasScoped
 	e.userLimits = compileUserLimits(p)
 	e.costBlocked = compileCostBlocked(p.CostBlockedUsers)
-	// Reset rate-limit counters: a policy swap starts fresh fixed windows.
+	// Carry rate-limit counters (#820). Checks hold swapMu.RLock (or run before
+	// the evaluator is shared); e.mu orders the counter map itself.
 	e.mu.Lock()
-	e.counters = make(map[string]*rateState)
+	e.counters = carryCounters(e.counters, allowlist, bucketIDs, rateLimits, e.now())
+	e.bucketIDs = bucketIDs
 	e.mu.Unlock()
 }
 
@@ -357,8 +377,8 @@ func (e *Evaluator) load(p config.Policy) {
 // when identity is resolved). It takes one read lock and does at most two map
 // lookups, allocating nothing. It reads the same snapshot Replace swaps, so a
 // block or unblock lands atomically with the allow/deny set. Empty claims never
-// match. Every Replace also resets the allowlist rate-limit windows, so a block
-// change resets those fleet-wide; per-user limit windows survive it.
+// match. A Replace keeps the rate-limit windows of unchanged allowlist entries
+// (#820) and the per-user limit windows, so a block change refills neither.
 func (e *Evaluator) IsBlocked(sub, email string) bool {
 	e.swapMu.RLock()
 	defer e.swapMu.RUnlock()
@@ -575,7 +595,7 @@ func (e *Evaluator) evaluate(rc RequestContext, mode evalMode, peek bool) Reques
 		// not) owns a bucket of its own with its own window and limit, and is
 		// charged only when it is the entry that allows the request (#648).
 		if rl, ok := e.rateLimits[i]; ok {
-			key := fmt.Sprintf("#%d|%s", i, rateBucketKey(entry.Domain, inferredPort(entry.Port, scheme)))
+			key := fmt.Sprintf("%s|%s", e.bucketIDs[i], rateBucketKey(entry.Domain, inferredPort(entry.Port, scheme)))
 			if count {
 				if !e.checkRateLimit(key, rl) {
 					rateLimited = true
@@ -657,7 +677,8 @@ func NormalizeHost(host string) string {
 }
 
 // rateBucketKey is the destination part of an entry's rate bucket key; the
-// evaluator prefixes it with "#<entry index>|" so no two entries share a bucket.
+// evaluator prefixes it with the entry's bucket id (entryFingerprint plus an
+// occurrence ordinal) so no two entries share a bucket.
 func rateBucketKey(pattern string, port int) string {
 	return fmt.Sprintf("%s:%d", rateLimitPattern(pattern), port)
 }
@@ -735,8 +756,9 @@ func (e *Evaluator) checkRateLimit(key string, rl RateLimit) bool {
 	state, ok := e.counters[key]
 	if !ok || now.After(state.windowEnd) {
 		e.counters[key] = &rateState{
-			count:     1,
-			windowEnd: now.Add(rl.Window),
+			count:       1,
+			windowStart: now,
+			windowEnd:   now.Add(rl.Window),
 		}
 		return true
 	}
@@ -859,4 +881,111 @@ func (m *HostMatcher) Matches(host string) bool {
 		}
 	}
 	return false
+}
+
+// carryCounters builds the new counter map from old for a reload (#820).
+//
+// An entry whose bucket id (fingerprint plus occurrence ordinal) also existed
+// before keeps its state as is. Any other rated entry (its rate, methods,
+// paths, scope or time window changed) takes ONE merged COPY of the old
+// buckets on the same destination key whose window is still running (count =
+// the highest, windowStart = the latest), so a single-approver edit of an entry
+// (tightening, narrowing, a respelling) never refills its budget. Expired
+// buckets are ignored: they carry nothing, and a stale start would end the new
+// window in the past. The carried count is judged against the NEW limit, and
+// the window ends at the merged start plus the NEW window length. An entry
+// with no live old bucket on its destination starts fresh (a new destination
+// is a widening that needs a second approver). A new rated entry on a host
+// that already had a spent bucket may therefore start spent, for at most one
+// window (fail closed). Buckets of removed entries are dropped.
+func carryCounters(old map[string]*rateState, allowlist []config.AllowlistEntry, ids map[int]string, limits map[int]RateLimit, now time.Time) map[string]*rateState {
+	kept := make(map[string]*rateState, len(old))
+	if len(old) == 0 {
+		return kept
+	}
+	exact := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		exact[id] = struct{}{}
+	}
+	oldIDs := make(map[string]struct{})
+	for k, st := range old {
+		id, _, ok := strings.Cut(k, "|")
+		if !ok {
+			continue
+		}
+		oldIDs[id] = struct{}{}
+		if _, ok := exact[id]; ok {
+			kept[k] = st
+		}
+	}
+	for i, id := range ids {
+		if _, ok := oldIDs[id]; ok {
+			continue // exact carry above
+		}
+		en := allowlist[i]
+		for _, dest := range RateBucketKeys(en.Domain, en.Port) {
+			// Merge the buckets on this destination whose window is still
+			// running, conservatively: the highest count and the latest start.
+			// An expired bucket carries nothing (it would refill anyway, and
+			// its stale start would end the new window in the past).
+			var c *rateState
+			for k, st := range old {
+				if _, d, ok := strings.Cut(k, "|"); !ok || d != dest || now.After(st.windowEnd) {
+					continue
+				}
+				if c == nil {
+					cp := *st
+					c = &cp
+					continue
+				}
+				c.count = max(c.count, st.count)
+				if st.windowStart.After(c.windowStart) {
+					c.windowStart = st.windowStart
+				}
+			}
+			if c == nil {
+				continue
+			}
+			c.windowEnd = c.windowStart.Add(limits[i].Window)
+			kept[id+"|"+dest] = c
+		}
+	}
+	return kept
+}
+
+// entryFingerprint is a stable digest of every allowlist field that decides
+// which requests an entry admits or what budget it has: pattern (normalised as
+// the bucket name is), port, methods, paths, groups, users, time window and the
+// parsed rate limit. Fields are canonical: lists are sorted and deduplicated,
+// and the rate and time window are hashed as parsed values, so a respelling
+// that changes nothing ("01/hour", a repeated method) keeps the bucket. Fields
+// are length-prefixed so none can bleed into the next. An entry that differs in
+// any of them gets a different id; carryCounters decides what it inherits
+// (#820).
+func entryFingerprint(en config.AllowlistEntry, rl RateLimit) string {
+	h := sha256.New()
+	w := func(s string) { fmt.Fprintf(h, "%d:%s;", len(s), s) }
+	ws := func(l []string) {
+		c := slices.Clone(l)
+		slices.Sort(c)
+		c = slices.Compact(c)
+		fmt.Fprintf(h, "[%d", len(c))
+		for _, s := range c {
+			w(s)
+		}
+		h.Write([]byte("]"))
+	}
+	w(rateLimitPattern(en.Domain))
+	w(strconv.Itoa(en.Port))
+	ws(en.Methods)
+	ws(en.Paths)
+	ws(en.Groups)
+	ws(en.Users)
+	if tw, err := parseTimeWindow(en.TimeWindow); err == nil {
+		w(fmt.Sprintf("%d-%d", tw.startHour, tw.endHour))
+	} else {
+		w(en.TimeWindow)
+	}
+	w(fmt.Sprintf("%d/%d", rl.Limit, int64(rl.Window)))
+	return hex.EncodeToString(h.Sum(nil)[:12])
 }

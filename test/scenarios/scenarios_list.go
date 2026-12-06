@@ -251,6 +251,9 @@ var All = slices.Concat(
 		// Per-entry rate buckets (#648): two rate-limited allow entries for one
 		// host spend separate budgets, each with its own limit.
 		{Name: "rate_entries_independent", Opts: rateEntriesOpts(), Run: rateEntriesIndependent},
+		// Rate windows survive a policy publish (#820): a narrowing edit
+		// mid-window does not refill an unchanged rated entry's budget.
+		{Name: "rate_counters_survive_publish", Opts: rateCountersSurvivePublishOpts(), Run: rateCountersSurvivePublish},
 		// Per-user rate limits (W-P3-PUL-09): every request is charged with its
 		// own verified subject, so two users on one client have two budgets, a
 		// token-less request uses the anonymous rule, and only the user over the
