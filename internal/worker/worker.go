@@ -147,6 +147,11 @@ type Overrides struct {
 	// drain instead of racing the post-response record (#363). Production never
 	// sets it — nil means the proxy runs untracked (one nil check per request).
 	Inflight *proxy.Inflight
+	// SessionInflight is installed as proxy.Config.SessionInflight: one unit per
+	// open session until it is released, so the harness can wait for every
+	// closed client connection to be fully torn down server-side before it
+	// moves the fake clock. Production never sets it.
+	SessionInflight *proxy.Inflight
 	// BeforeTerminal is installed as the proxy's terminal-bookkeeping hook
 	// (proxy.Config.BeforeTerminal): called at the top of every terminal
 	// bookkeeping section, it is a TEST-ONLY trap the harness parks in to make
@@ -961,6 +966,7 @@ func Run(ctx context.Context, out io.Writer, p Params) error {
 		cfg.Dialer = p.Overrides.Dialer
 		cfg.UpstreamRootCAs = p.Overrides.UpstreamRootCAs
 		cfg.Inflight = p.Overrides.Inflight
+		cfg.SessionInflight = p.Overrides.SessionInflight
 		if p.Overrides.Clock != nil {
 			cfg.IdentityClock = p.Overrides.Clock.Now
 			cfg.Now = p.Overrides.Clock.Now

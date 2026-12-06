@@ -58,6 +58,9 @@ type sessionRegistry struct {
 	// tells the expiry loop it changed (expiry.go).
 	expiry expiryHeap
 	wake   chan struct{}
+
+	// open, when set, holds one unit per open session (Config.SessionInflight).
+	open *Inflight
 }
 
 func newSessionRegistry() *sessionRegistry {
@@ -110,12 +113,17 @@ type session struct {
 	// pending is set from newSession until the creator has bound the identity
 	// and called armExpiry; the recheck sweep leaves a pending session alone.
 	pending bool
+	// done leaves reg.track when the session is released (nil without a tracker).
+	done func()
 }
 
 // newSession builds an unregistered session; it joins the registry when bind
 // sees the first identity.
 func (r *sessionRegistry) newSession(proto, domain string, port int, interruptible bool, c io.Closer) *session {
 	s := &session{reg: r, proto: proto, domain: domain, port: port, interruptible: interruptible, closers: []io.Closer{c}, heapIdx: -1, pending: true}
+	if r.open != nil {
+		s.done = r.open.Start("session " + proto + " " + domain)
+	}
 	r.mu.Lock()
 	r.all[s] = struct{}{}
 	refused := r.refuse
@@ -220,6 +228,7 @@ func (s *session) release() {
 		return
 	}
 	r := s.reg
+	defer runInflight(s.done)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	s.released = true

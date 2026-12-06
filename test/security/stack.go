@@ -271,6 +271,8 @@ type Worker struct {
 	// inflight tracks the worker's request scopes until their terminal
 	// bookkeeping (event, decision log, metrics) is done.
 	inflight *proxy.Inflight
+	// sessions tracks the worker's open sessions until they are released.
+	sessions *proxy.Inflight
 
 	flushMu sync.Mutex
 	flush   func() error
@@ -651,6 +653,7 @@ func (s *Stack) startWorker(agent string) {
 		Name: "worker-" + suffix, AgentID: agent,
 		TokenEnv: "WARDEN_SECURITY_ENROLL_" + s.id + "_" + strings.ToUpper(sanitizeEnv(suffix)),
 		inflight: proxy.NewInflight(),
+		sessions: proxy.NewInflight(),
 		StateDir: filepath.Join(s.root, "worker-"+suffix, "state"),
 		DBPath:   filepath.Join(s.root, "worker-"+suffix, "analytics.db"),
 	}
@@ -725,6 +728,7 @@ func (s *Stack) runWorker(w *Worker, proxyAddr, adminAddr string) {
 			UpstreamRootCAs: s.UpstreamCA.Pool(),
 			Clock:           s.Clock,
 			Inflight:        w.inflight,
+			SessionInflight: w.sessions,
 			OnAnalyticsWriter: func(f worker.AnalyticsFlusher) {
 				w.flushMu.Lock()
 				w.flush = f.Flush
@@ -829,6 +833,25 @@ func (s *Stack) WaitIdle(tb testing.TB) {
 		cancel()
 		if err != nil {
 			tb.Fatalf("security: %s still had requests in flight after 10s: %v", w.Name, w.inflight.InFlight())
+		}
+	}
+}
+
+// WaitSessionsClosed blocks until every worker has released every session it
+// registered, i.e. until the server side of every connection a client closed
+// is torn down. WaitIdle drains request scopes, which finish before the
+// session does; a session still registered when the fake clock passes its
+// token's exp is cut by the expiry loop and counted as one more expired
+// identity. Call it before advancing the clock past an expiry. It fails when a
+// tunnel the test still holds open keeps a session alive: close those first.
+func (s *Stack) WaitSessionsClosed(tb testing.TB) {
+	tb.Helper()
+	for _, w := range s.Workers {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		err := w.sessions.WaitIdle(ctx)
+		cancel()
+		if err != nil {
+			tb.Fatalf("security: %s still had sessions open after 10s: %v", w.Name, w.sessions.InFlight())
 		}
 	}
 }

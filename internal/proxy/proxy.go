@@ -218,6 +218,17 @@ type Config struct {
 	// request and no allocation. Assembly-only (worker.Overrides.Inflight).
 	Inflight *Inflight
 
+	// SessionInflight, when set, receives one Start per registered session
+	// (tunnel, MITM'd HTTP/1 or HTTP/2 connection, raw TLS) from creation until
+	// the session is released, which happens when the handler notices the
+	// client connection ended, a moment AFTER the client closed it. A request
+	// scope's Inflight drains before that, so a harness that advances a fake
+	// clock past a token's expiry waits on this tracker first: a session still
+	// registered then is cut by the expiry loop and counted as an expired
+	// identity next to the request under test. Production NEVER sets it (nil =
+	// one nil check per session). Assembly-only (worker.Overrides.SessionInflight).
+	SessionInflight *Inflight
+
 	// BeforeTerminal, when set, is called at the top of every terminal
 	// bookkeeping section (the analytics event, metric and decision log a
 	// request, stream or session records) — a test-only hook the harness parks
@@ -685,6 +696,7 @@ func New(cfg Config) (*Proxy, error) {
 		return nil, err
 	}
 	p := &Proxy{cfg: cfg, scopes: scopes, sessions: newSessionRegistry()}
+	p.sessions.open = cfg.SessionInflight
 	p.sessions.blocked, p.sessions.onCut = p.claimsBlocked, p.finishBlockedCut
 	// Seed the swappable gateway from the configured one so an unmanaged worker's
 	// behavior is unchanged; a managed worker's long-poll apply loop replaces it.
