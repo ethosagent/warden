@@ -707,7 +707,9 @@ func stripLegacyDeny(deny []DenylistEntry, scoped []AllowlistEntry, n int) ([]De
 	for i, d := range deny[cut:] {
 		found := false
 		for _, e := range scoped {
-			if strings.EqualFold(e.Domain, d.Domain) && e.Port == d.Port {
+			// ToLower, the transform the control plane builds the deny with: EqualFold
+			// disagrees with it for some Unicode letters and would freeze every pull.
+			if strings.ToLower(e.Domain) == strings.ToLower(d.Domain) && e.Port == d.Port {
 				found = true
 				break
 			}

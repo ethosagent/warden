@@ -225,3 +225,24 @@ func TestParseRemotePolicy_LegacyDenyCountBounds(t *testing.T) {
 		}
 	}
 }
+
+// TestParseRemotePolicy_LegacyDenyNonASCII: the control plane lowercases the
+// scoped domain with strings.ToLower; the worker must compare the same way or a
+// non-ASCII scoped domain would fail every pull.
+func TestParseRemotePolicy_LegacyDenyNonASCII(t *testing.T) {
+	dom := "\u0130.example.com"
+	body, _ := json.Marshal(map[string]any{
+		"allowlist":       []any{},
+		"denylist":        []map[string]any{{"domain": strings.ToLower(dom), "port": 0}},
+		"scopedAllowlist": []map[string]any{{"domain": dom, "groups": []string{"eng"}}},
+		"scopedAllowPos":  []int{0},
+		"legacyDenyCount": 1,
+	})
+	p, _, err := parseRemotePolicy(body)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if len(p.Denylist) != 0 || len(p.Allowlist) != 1 {
+		t.Errorf("denylist %+v allowlist %+v, want the deny stripped and the scoped allow kept", p.Denylist, p.Allowlist)
+	}
+}

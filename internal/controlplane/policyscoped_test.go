@@ -339,3 +339,13 @@ func TestBundlePolicy_CarriesLegacyDeny(t *testing.T) {
 		t.Fatalf("bundle policy = %+v", got)
 	}
 }
+
+// TestProjectScoped_LegacyDenyNonASCII: the projected deny is the ToLower of the
+// scoped domain (what the worker's marker check compares against).
+func TestProjectScoped_LegacyDenyNonASCII(t *testing.T) {
+	dom := "\u0130.example.com"
+	out := projectScoped(policyWire{Allowlist: []config.AllowlistEntry{scopedEntry(dom, "eng")}})
+	if out.LegacyDenyCount != 1 || out.Denylist[0].Domain != strings.ToLower(dom) {
+		t.Fatalf("denylist = %+v count %d", out.Denylist, out.LegacyDenyCount)
+	}
+}
