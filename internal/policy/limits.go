@@ -26,8 +26,9 @@ func TimeWindowHours(s string) (uint32, error) {
 // rate-limited allow entry draws on, normalised as the evaluator does (case and
 // trailing dots on non-regex patterns; the scheme default port when the entry
 // has none, which is both 443 and 80). Current workers give every rated entry
-// its own bucket (a stable entry-fingerprint id, "|", then this key; #820), but workers older than #648 share
-// one bucket among unscoped entries with equal keys. The approvals classifier
+// its own bucket (a stable entry-fingerprint id, "|", then this key; #820), and
+// carry a changed entry's spent count over by this key. Workers older than #648
+// share one bucket among unscoped entries with equal keys. The approvals classifier
 // uses it to stay fail-closed for those workers until they are unsupported.
 func RateBucketKeys(domain string, port int) []string {
 	if port != 0 {

@@ -184,18 +184,30 @@ often one allow entry admits requests. It is a fixed window, counted per worker.
   two rated entries both admit gets the sum of their limits: `{1/minute}` next
   to `{3/minute}` admits 4 per minute, whichever comes first in the list. Order
   decides only which entry's budget a request spends first.
-- **Policy changes (#820).** A policy update applied by a worker keeps the
-  window and count of every rate-limited entry whose rate-relevant identity is
-  unchanged, so publishing an unrelated edit, adding or removing other entries,
-  or reordering never refills a budget. The identity is a fingerprint of the
-  entry's pattern, `port`, `methods`, `paths`, `groups`, `users`, `timeWindow`
-  and `rateLimit` (lists compare as sets). An entry that is new or whose
-  fingerprint changed, including any change to its rate, gets a fresh bucket:
-  an edited entry never inherits another budget, and a changed limit starts its
-  own window. Two identical entries in one policy keep separate buckets, matched
-  by their order among the identical ones. Buckets of removed entries are
-  dropped. Counters are per worker and in memory, so a worker restart still
-  starts fresh windows.
+- **Policy changes (#820).** A policy update applied by a worker never refills
+  a spent rate budget. Each rated entry has an identity: a fingerprint of its
+  pattern, `port`, `methods`, `paths`, `groups`, `users`, `timeWindow` and
+  parsed `rateLimit`, plus its order among identical entries (so two identical
+  entries keep separate buckets). The lists compare as sets, and a respelling
+  that means the same (`01/hour`, a repeated method) is no change. On reload:
+  - an entry whose identity is unchanged keeps its count and window, wherever
+    it moves in the list and whatever else is edited;
+  - an entry that was edited (its rate, methods, paths, scope or time window)
+    takes a copy of the most-spent bucket on the same destination (host
+    pattern and effective port). Tightening, narrowing or scoping an entry
+    therefore never refills it. The carried count is judged against the new
+    limit (3 used, then a change to `2/hour`, denies), and the window ends at
+    its original start plus the new window length, so a longer window extends
+    it and a shorter one shortens it. A widening edit (`1/hour` to `3/hour`)
+    keeps the count and gains only the headroom;
+  - an entry on a destination that had no rated bucket starts fresh (a new
+    destination is a widening change, which needs a second approver);
+  - buckets of removed entries are dropped.
+
+  Because a new rated entry on a host that already had a spent bucket inherits
+  that count, it can start already spent. That is deliberate (fail closed) and
+  lasts at most one window. Counters are per worker and in memory, so a worker
+  restart still starts fresh windows.
 
 **Behaviour change (#648).** Before this change, all unscoped rate-limited
 entries for one host and port shared a single bucket. The entry that opened it

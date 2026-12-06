@@ -201,8 +201,9 @@ type RateLimit struct {
 }
 
 type rateState struct {
-	count     int
-	windowEnd time.Time
+	count       int
+	windowStart time.Time
+	windowEnd   time.Time
 }
 
 type parsedTimeWindow struct {
@@ -321,7 +322,7 @@ func (e *Evaluator) load(p config.Policy) {
 		if entry.RateLimit != "" {
 			if rl, err := ParseRateLimit(entry.RateLimit); err == nil {
 				rateLimits[i] = rl
-				fp := entryFingerprint(entry)
+				fp := entryFingerprint(entry, rl)
 				ord := seen[fp]
 				seen[fp] = ord + 1
 				bucketIDs[i] = fmt.Sprintf("%s.%d", fp, ord)
@@ -363,23 +364,10 @@ func (e *Evaluator) load(p config.Policy) {
 	e.hasScoped = hasScoped
 	e.userLimits = compileUserLimits(p)
 	e.costBlocked = compileCostBlocked(p.CostBlockedUsers)
-	// Carry rate-limit counters for buckets whose id survives (#820); drop the
-	// rest. Checks hold swapMu.RLock (or run before the evaluator is shared),
-	// and e.mu orders the counter map itself.
+	// Carry rate-limit counters (#820). Checks hold swapMu.RLock (or run before
+	// the evaluator is shared); e.mu orders the counter map itself.
 	e.mu.Lock()
-	kept := make(map[string]*rateState, len(e.counters))
-	live := make(map[string]struct{}, len(bucketIDs))
-	for _, id := range bucketIDs {
-		live[id] = struct{}{}
-	}
-	for k, st := range e.counters {
-		if id, _, ok := strings.Cut(k, "|"); ok {
-			if _, ok := live[id]; ok {
-				kept[k] = st
-			}
-		}
-	}
-	e.counters = kept
+	e.counters = carryCounters(e.counters, allowlist, bucketIDs, rateLimits)
 	e.bucketIDs = bucketIDs
 	e.mu.Unlock()
 }
@@ -768,8 +756,9 @@ func (e *Evaluator) checkRateLimit(key string, rl RateLimit) bool {
 	state, ok := e.counters[key]
 	if !ok || now.After(state.windowEnd) {
 		e.counters[key] = &rateState{
-			count:     1,
-			windowEnd: now.Add(rl.Window),
+			count:       1,
+			windowStart: now,
+			windowEnd:   now.Add(rl.Window),
 		}
 		return true
 	}
@@ -894,20 +883,81 @@ func (m *HostMatcher) Matches(host string) bool {
 	return false
 }
 
+// carryCounters builds the new counter map from old for a reload (#820).
+//
+// An entry whose bucket id (fingerprint plus occurrence ordinal) also existed
+// before keeps its state as is. Any other rated entry (its rate, methods,
+// paths, scope or time window changed) takes a COPY of the most-spent old
+// bucket on the same destination key, so a single-approver edit of an entry
+// (tightening, narrowing, a spelling change that means the same) never refills
+// its budget. The carried count is then judged against the NEW limit, and the
+// window ends windowStart plus the NEW window length. An entry with no old
+// bucket on its destination starts fresh: a new destination is a widening that
+// needs a second approver. A new rated entry on a host that already had a
+// spent bucket may therefore start spent, for at most one window (fail
+// closed). Buckets of removed entries are dropped.
+func carryCounters(old map[string]*rateState, allowlist []config.AllowlistEntry, ids map[int]string, limits map[int]RateLimit) map[string]*rateState {
+	kept := make(map[string]*rateState, len(old))
+	if len(old) == 0 {
+		return kept
+	}
+	exact := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		exact[id] = struct{}{}
+	}
+	oldIDs := make(map[string]struct{})
+	for k, st := range old {
+		id, _, ok := strings.Cut(k, "|")
+		if !ok {
+			continue
+		}
+		oldIDs[id] = struct{}{}
+		if _, ok := exact[id]; ok {
+			kept[k] = st
+		}
+	}
+	for i, id := range ids {
+		if _, ok := oldIDs[id]; ok {
+			continue // exact carry above
+		}
+		en := allowlist[i]
+		for _, dest := range RateBucketKeys(en.Domain, en.Port) {
+			var best *rateState
+			for k, st := range old {
+				if _, d, ok := strings.Cut(k, "|"); !ok || d != dest {
+					continue
+				}
+				if best == nil || st.count > best.count || (st.count == best.count && st.windowEnd.After(best.windowEnd)) {
+					best = st
+				}
+			}
+			if best == nil {
+				continue
+			}
+			c := *best
+			c.windowEnd = c.windowStart.Add(limits[i].Window)
+			kept[id+"|"+dest] = &c
+		}
+	}
+	return kept
+}
+
 // entryFingerprint is a stable digest of every allowlist field that decides
 // which requests an entry admits or what budget it has: pattern (normalised as
-// the bucket name is), port, methods, paths, groups, users, time window and
-// rate limit. Set-like lists are sorted so a reorder inside a list is not a
-// change. Fields are length-prefixed so none can bleed into the next. Two
-// entries that differ in any of them get different fingerprints, so an edited
-// entry never inherits another budget (fail closed), while an unchanged entry
-// keeps its bucket wherever it moves in the list (#820).
-func entryFingerprint(en config.AllowlistEntry) string {
+// the bucket name is), port, methods, paths, groups, users, time window and the
+// parsed rate limit. Fields are canonical: lists are sorted and deduplicated,
+// and the rate and time window are hashed as parsed values, so a respelling
+// that changes nothing ("01/hour", a repeated method) keeps the bucket. Fields
+// are length-prefixed so none can bleed into the next. An entry that differs in
+// any of them gets a different id; carryCounters decides what it inherits
+// (#820).
+func entryFingerprint(en config.AllowlistEntry, rl RateLimit) string {
 	h := sha256.New()
 	w := func(s string) { fmt.Fprintf(h, "%d:%s;", len(s), s) }
 	ws := func(l []string) {
 		c := slices.Clone(l)
 		slices.Sort(c)
+		c = slices.Compact(c)
 		fmt.Fprintf(h, "[%d", len(c))
 		for _, s := range c {
 			w(s)
@@ -920,7 +970,11 @@ func entryFingerprint(en config.AllowlistEntry) string {
 	ws(en.Paths)
 	ws(en.Groups)
 	ws(en.Users)
-	w(en.TimeWindow)
-	w(strings.TrimSpace(en.RateLimit))
+	if tw, err := parseTimeWindow(en.TimeWindow); err == nil {
+		w(fmt.Sprintf("%d-%d", tw.startHour, tw.endHour))
+	} else {
+		w(en.TimeWindow)
+	}
+	w(fmt.Sprintf("%d/%d", rl.Limit, int64(rl.Window)))
 	return hex.EncodeToString(h.Sum(nil)[:12])
 }

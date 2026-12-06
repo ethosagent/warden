@@ -5,6 +5,9 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/ethosagent/warden/internal/approvals"
+	"github.com/ethosagent/warden/internal/config"
+	"github.com/ethosagent/warden/internal/dashboard"
 	"github.com/ethosagent/warden/test/harness"
 )
 
@@ -89,5 +92,49 @@ func rateCountersSurvivePublish(t *testing.T, h *harness.H) {
 
 	if got := get(); got == http.StatusOK {
 		t.Fatal("budget refilled by the publish: request admitted after the window was spent")
+	}
+
+	// A second publish edits the rated entry itself: 2/hour -> 1/hour. The
+	// classifier calls it non-widening (one approver), so it must not refill.
+	toEntries := func(m []map[string]any) []config.AllowlistEntry {
+		var out []config.AllowlistEntry
+		raw, err := json.Marshal(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(raw, &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	tight := make([]map[string]any, len(kept))
+	for i, e := range kept {
+		tight[i] = map[string]any{}
+		for k, v := range e {
+			tight[i][k] = v
+		}
+		if tight[i]["domain"] == carryRatedHost {
+			tight[i]["rateLimit"] = "1/hour"
+		}
+	}
+	if c := approvals.Classify(approvals.Doc{Allowlist: toEntries(kept)}, approvals.Doc{Allowlist: toEntries(tight)}); c.Widening {
+		t.Fatalf("tightening the rate classified as widening: %+v", c.Reasons)
+	}
+	body, err = json.Marshal(map[string]any{"allowlist": tight, "denylist": cur.Denylist})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hdr = http.Header{}
+	hdr.Set("If-Match", `"v`+r.Header.Get(dashboard.PolicyVersionHeader)+`"`)
+	r, err = cp.SendBearer(h.ControlPlaneAdminToken(), http.MethodPost, "/dashboard/api/policy", hdr, body)
+	if err != nil || r.Status != http.StatusOK {
+		t.Fatalf("second publish = %d %s, %v; want 200", r.Status, r.Body, err)
+	}
+	// Let the worker pick the new version up, then probe repeatedly: the
+	// budget must never reopen at any point.
+	for i := 0; i < 5; i++ {
+		if got := get(); got == http.StatusOK {
+			t.Fatal("budget refilled by tightening the rated entry's own rate")
+		}
 	}
 }
