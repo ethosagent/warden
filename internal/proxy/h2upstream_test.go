@@ -60,8 +60,8 @@ func startH2Origin(t *testing.T) *h2Origin {
 			o.conns.Add(1)
 			o.open.Add(1)
 			srv := &http.Server{Handler: handler, ReadHeaderTimeout: time.Minute}
-			h2s := &http2.Server{}
-			if http2.ConfigureServer(srv, h2s) != nil {
+			h2s := &http2.Server{} //nolint:staticcheck // SA1019: the supported way to own an h2 conn with a custom dialer (#759)
+			if http2.ConfigureServer(srv, h2s) != nil { //nolint:staticcheck // SA1019: the supported way to own an h2 conn with a custom dialer (#759)
 				_ = c.Close()
 				continue
 			}
@@ -70,7 +70,7 @@ func startH2Origin(t *testing.T) *h2Origin {
 			o.mu.Unlock()
 			go func() {
 				defer o.open.Add(-1)
-				h2s.ServeConn(c, &http2.ServeConnOpts{BaseConfig: srv, Handler: handler})
+				h2s.ServeConn(c, &http2.ServeConnOpts{BaseConfig: srv, Handler: handler}) //nolint:staticcheck // SA1019: the supported way to own an h2 conn with a custom dialer (#759)
 			}()
 		}
 	}()
@@ -154,7 +154,7 @@ func newReq(t *testing.T, hostport string) *http.Request {
 	return req
 }
 
-func roundTripOK(t *testing.T, cc *http2.ClientConn, hostport string) {
+func roundTripOK(t *testing.T, cc *http2.ClientConn, hostport string) { //nolint:staticcheck // SA1019: the supported way to own an h2 conn with a custom dialer (#759)
 	t.Helper()
 	resp, err := cc.RoundTrip(newReq(t, hostport))
 	if err != nil {
@@ -285,7 +285,7 @@ func TestH2Upstream_ConcurrentStreamsShareOneConn(t *testing.T) {
 
 	const n = 24
 	var wg sync.WaitGroup
-	conns := make(chan *http2.ClientConn, n)
+	conns := make(chan *http2.ClientConn, n) //nolint:staticcheck // SA1019: the supported way to own an h2 conn with a custom dialer (#759)
 	for i := 0; i < n; i++ {
 		wg.Add(1)
 		go func() {
@@ -307,7 +307,7 @@ func TestH2Upstream_ConcurrentStreamsShareOneConn(t *testing.T) {
 	}
 	wg.Wait()
 	close(conns)
-	var first *http2.ClientConn
+	var first *http2.ClientConn //nolint:staticcheck // SA1019: the supported way to own an h2 conn with a custom dialer (#759)
 	for cc := range conns {
 		if first == nil {
 			first = cc

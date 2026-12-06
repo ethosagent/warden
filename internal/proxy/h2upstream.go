@@ -50,10 +50,10 @@ type h2Upstream struct {
 	port   int
 	key    string // domain:port, the only destination this upstream dials
 	// rt only builds ClientConns (NewClientConn); it never dials or pools.
-	rt *http2.Transport
+	rt *http2.Transport //nolint:staticcheck // SA1019: the supported way to own an h2 conn with a custom dialer (#759)
 
 	mu     sync.Mutex
-	conns  []*http2.ClientConn
+	conns  []*http2.ClientConn //nolint:staticcheck // SA1019: the supported way to own an h2 conn with a custom dialer (#759)
 	closed bool
 }
 
@@ -63,7 +63,7 @@ func newH2Upstream(p *Proxy, domain string, port int) *h2Upstream {
 		domain: domain,
 		port:   port,
 		key:    net.JoinHostPort(domain, strconv.Itoa(port)),
-		rt:     &http2.Transport{IdleConnTimeout: h2UpstreamIdleTimeout},
+		rt:     &http2.Transport{IdleConnTimeout: h2UpstreamIdleTimeout}, //nolint:staticcheck // SA1019: the supported way to own an h2 conn with a custom dialer (#759)
 	}
 }
 
@@ -71,7 +71,7 @@ func newH2Upstream(p *Proxy, domain string, port int) *h2Upstream {
 // caller, dialing (through p.dialTLS, so the SSRF checks apply) when none can
 // take a stream. A dial error is returned unwrapped so recordSSRFDeny can audit
 // it. The caller must follow with RoundTrip on the returned conn or release.
-func (u *h2Upstream) reserve(host string) (*http2.ClientConn, error) {
+func (u *h2Upstream) reserve(host string) (*http2.ClientConn, error) { //nolint:staticcheck // SA1019: the supported way to own an h2 conn with a custom dialer (#759)
 	if host != u.key {
 		// Never reuse this destination's connection for another host:port.
 		return nil, errH2UpstreamUnusable
@@ -103,14 +103,14 @@ func (u *h2Upstream) reserve(host string) (*http2.ClientConn, error) {
 // conn. The tls.Config comes from upstreamTLSConfig so the assembly-only
 // UpstreamRootCAs override applies like on every other upstream TLS dial, plus
 // ALPN h2 (required for the upstream to speak HTTP/2).
-func (u *h2Upstream) dialLocked() (*http2.ClientConn, error) {
+func (u *h2Upstream) dialLocked() (*http2.ClientConn, error) { //nolint:staticcheck // SA1019: the supported way to own an h2 conn with a custom dialer (#759)
 	cfg := u.p.upstreamTLSConfig(u.domain)
 	cfg.NextProtos = []string{"h2"}
 	tc, err := u.p.dialTLS("tcp", u.key, cfg)
 	if err != nil {
 		return nil, err
 	}
-	cc, err := u.rt.NewClientConn(tc)
+	cc, err := u.rt.NewClientConn(tc) //nolint:staticcheck // SA1019: the supported way to own an h2 conn with a custom dialer (#759)
 	if err != nil {
 		_ = tc.Close()
 		return nil, err
@@ -144,7 +144,7 @@ func (u *h2Upstream) pruneLocked() {
 // stream is created or a frame is written. If the transport ever accepted it,
 // the response is dropped and the connection closed rather than risk a
 // forward that was never charged.
-func (u *h2Upstream) release(cc *http2.ClientConn) {
+func (u *h2Upstream) release(cc *http2.ClientConn) { //nolint:staticcheck // SA1019: the supported way to own an h2 conn with a custom dialer (#759)
 	req := &http.Request{
 		Method: http.MethodGet,
 		URL:    &url.URL{Scheme: "https", Host: u.key, Path: "/"},
