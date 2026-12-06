@@ -77,7 +77,7 @@ func TestGenCertsKeyNotOtherReadable(t *testing.T) {
 	}
 	out := t.TempDir()
 	cmd := exec.Command("bash", filepath.Join(repoRoot(t), "scripts", "gen-certs.sh"))
-	cmd.Env = append(os.Environ(), "OUT_DIR="+out, "DAYS=1", "CHOWN_IMAGE=warden-test-image-that-does-not-exist", "PATH="+os.Getenv("PATH"))
+	cmd.Env = []string{"OUT_DIR=" + out, "DAYS=1", "CHOWN_IMAGE=warden-test-image-that-does-not-exist", "PATH=" + os.Getenv("PATH")}
 	if b, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("gen-certs.sh: %v\n%s", err, b)
 	}
