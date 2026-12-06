@@ -709,7 +709,7 @@ func stripLegacyDeny(deny []DenylistEntry, scoped []AllowlistEntry, n int) ([]De
 		for _, e := range scoped {
 			// ToLower, the transform the control plane builds the deny with: EqualFold
 			// disagrees with it for some Unicode letters and would freeze every pull.
-			if strings.ToLower(e.Domain) == strings.ToLower(d.Domain) && e.Port == d.Port {
+			if lowerDomain(e.Domain) == lowerDomain(d.Domain) && e.Port == d.Port {
 				found = true
 				break
 			}
@@ -720,6 +720,9 @@ func stripLegacyDeny(deny []DenylistEntry, scoped []AllowlistEntry, n int) ([]De
 	}
 	return deny[:cut], nil
 }
+
+// lowerDomain is the transform the control plane builds the legacy deny with.
+func lowerDomain(d string) string { return strings.ToLower(d) }
 
 // mergeScopedAllow re-inserts the scoped allow entries into the plain list at
 // their original positions (appended when the control plane sent none) and
