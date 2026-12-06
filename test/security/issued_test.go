@@ -34,12 +34,20 @@ var expiredTokenCases = []Case{{
 	Path: PathWorker,
 	Setup: func(t testing.TB, s *Stack) {
 		exp := time.Unix(decodeClaims(t, scratchToken(s, keyExp1)).Exp, 0)
+		// An earlier case's closed connections must be released worker-side
+		// before time moves: a session still registered when the clock passes
+		// exp is cut by the expiry loop and counted as one more expired identity.
+		s.WaitIdle(t)
+		s.WaitSessionsClosed(t)
 		// Inside the skew the token still serves.
 		s.Clock.Advance(exp.Add(verifierSkew - time.Second).Sub(s.Clock.Now()))
 		if r := s.Do(t, s.Worker("agent-a"), Via(TransportConnect, scratchToken(s, keyExp1))); r.Status != http.StatusOK {
 			t.Fatalf("a CONNECT inside the skew = %d, want 200", r.Status)
 		}
-		// Past it, the token is spent.
+		// Past it, the token is spent. The CONNECT above was closed client-side;
+		// wait for its session to be released before the clock passes exp+skew.
+		s.WaitIdle(t)
+		s.WaitSessionsClosed(t)
 		s.Clock.Advance(2 * time.Second)
 	},
 	Attack: func(t testing.TB, s *Stack) Observed {

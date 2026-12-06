@@ -514,6 +514,11 @@ func testDegraded(t *testing.T) {
 		if r := connect(t, s, w, tok); r.Status != http.StatusOK {
 			t.Errorf("an unexpired token with the control plane stopped = %d, want 200 (%s)", r.Status, r.Body)
 		}
+		// The two connects above closed their client side; the worker releases
+		// their sessions a moment later. A session still registered when the
+		// clock passes exp is cut by the expiry loop and counted as expired.
+		s.WaitIdle(t)
+		s.WaitSessionsClosed(t)
 		advanceTo(s, expiry(t, tok).Add(time.Second))
 		dials := s.UpstreamDials()
 		expired := verifyCount(t, s, w, map[string]string{"result": "expired"})

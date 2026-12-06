@@ -545,7 +545,7 @@ list's session registry with the token's `exp` and `kid`, and closes it:
 
 Each closure writes one deny event with reason `identity_expired` and counts
 `warden.blocked.total{reason="identity_expired"}` (the stored event carries
-`identity_status=expired`). A connection is cut at its own CONNECT token's `exp`;
+`identity_status=expired`) and one `warden_identity_verify_total{result="expired"}`. A connection is cut at its own CONNECT token's `exp`;
 the client's reconnect then uses the newest token. A session that carries its
 Warden token only in `X-Warden-Identity` (a transparent leg) is armed from the
 first request that resolves to one. An HTTP/1 request still streaming at `exp`

@@ -146,6 +146,11 @@ func degradedCPDown(t *testing.T) {
 
 	// Until the tokens expire: advancing past their lifetime, the worker that
 	// accepted them refuses them, with nobody to issue a replacement.
+	// Every earlier case's connection is closed client-side; wait until the
+	// worker released its sessions too, or the advance lets the expiry loop cut
+	// one and count an extra expired identity beside the case under test.
+	s.WaitIdle(t)
+	s.WaitSessionsClosed(t)
 	s.Clock.Advance(tokenLifetime + time.Minute)
 	Run(t, s, "worker", []Case{
 		workerRefusal("CP down: the token after its expiry", "expired", "", "warden", TransportConnect,
