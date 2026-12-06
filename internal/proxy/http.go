@@ -393,7 +393,15 @@ func (p *Proxy) serveHTTPRequest(clientConn net.Conn, br *bufio.Reader, domain s
 	}
 	// From here the request has arrived: a block applied now cuts the session
 	// after this request completes, never in the middle of it.
-	sess.beginRequest()
+	if sess.beginRequest() {
+		// A cut (expiry, block list, kill switch) already matched this idle
+		// keep-alive session while the request was in flight to us: the closer
+		// may not have run yet. Drop the request: forward nothing, record no
+		// allow (the cut wrote the deny event), and close the connection.
+		_ = req.Body.Close()
+		_ = clientConn.Close()
+		return true, upstream, upstreamBR
+	}
 
 	// Mediation-latency clock starts at the request-read point and stops where each
 	// event is written (see requestScope.latencyMs). time.Now (not the injectable
