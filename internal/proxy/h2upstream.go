@@ -179,30 +179,47 @@ type h2RetryBody struct {
 	rc io.ReadCloser
 
 	mu       sync.Mutex
-	read     bool
+	read     bool // a byte (or a non-EOF error) came out, or Close ran under a Read
+	reading  bool // a Read is in flight
 	closeReq bool
 }
 
 func (b *h2RetryBody) Read(p []byte) (int, error) {
+	b.mu.Lock()
+	if b.closeReq {
+		// The transport already closed the body (deferred): a Read that starts
+		// afterwards must fail like on a closed body, not block on the client.
+		b.mu.Unlock()
+		return 0, io.ErrClosedPipe
+	}
+	b.reading = true
+	b.mu.Unlock()
 	n, err := b.rc.Read(p)
+	b.mu.Lock()
+	b.reading = false
 	// An immediate EOF is the transport probing a request without a body (the
 	// h2 server hands a bodyless request a non-nil Body): nothing was consumed,
 	// so it can still be replayed. Any byte, or any other error, is not.
 	if n > 0 || (err != nil && err != io.EOF) {
-		b.mu.Lock()
 		b.read = true
-		b.mu.Unlock()
 	}
+	b.mu.Unlock()
 	return n, err
 }
 
+// Close defers only while the body is untouched AND no Read is blocked in it.
+// A blocked Read (an open, still empty gRPC stream) is unblocked by the
+// transport's Close when it aborts the stream; deferring would hang the stream
+// until the client sent a byte. Closing under a Read in flight counts as
+// consumed: that stream is not retried.
 func (b *h2RetryBody) Close() error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if !b.read {
+	if !b.read && !b.reading {
 		b.closeReq = true
 		return nil
 	}
+	b.read = true
 	return b.rc.Close()
 }
 
@@ -211,6 +228,15 @@ func (b *h2RetryBody) unread() bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return !b.read
+}
+
+// rearm makes the body readable again for a retry. Only valid once the failed
+// RoundTrip returned: it waits for the stream's goroutines, so no stale Read
+// is left to consume the retry's bytes.
+func (b *h2RetryBody) rearm() {
+	b.mu.Lock()
+	b.closeReq = false
+	b.mu.Unlock()
 }
 
 // closeNow closes the body for real if the transport asked for it.

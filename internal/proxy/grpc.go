@@ -238,6 +238,9 @@ func (p *Proxy) forwardH2(s *requestScope) (endSession bool) {
 			break
 		}
 		if attempt == 0 && h2NeverProcessed(err) && (rb == nil || rb.unread()) {
+			if rb != nil {
+				rb.rearm()
+			}
 			continue
 		}
 		rb.closeNow()

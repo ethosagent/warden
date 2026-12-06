@@ -141,8 +141,15 @@ func serveScripted(o *h2Origin, tc *tls.Conn, mode string) {
 			if !f.IsAck() && fr.WriteSettingsAck() != nil {
 				return
 			}
+		case *http2.DataFrame:
+			if mode == "rstdata" && !refused {
+				refused = true
+				_ = fr.WriteRSTStream(f.StreamID, http2.ErrCodeRefusedStream)
+			}
 		case *http2.HeadersFrame:
 			switch {
+			case mode == "rstdata" && !refused:
+				// refuse on the first DATA frame instead: the body was partly sent
 			case !refused && mode == "rst":
 				refused = true
 				_ = fr.WriteRSTStream(f.StreamID, http2.ErrCodeRefusedStream)
@@ -803,6 +810,66 @@ func TestUserLimit_H2RefusedAfterHeadersRetriesOnce(t *testing.T) {
 				t.Errorf("second stream = %d, want 200 (the retry must not charge twice)", resp.StatusCode)
 			}
 			assertRateLimited(t, do(), 3600)
+		})
+	}
+}
+
+// A refused stream whose request body is open and empty (a gRPC call waiting
+// for the client's first message), or was partly sent, is answered 502 promptly
+// and not retried: the transport's Close must unblock the blocked body Read
+// (a deferred Close would hang the stream), and a consumed body cannot be replayed.
+func TestUserLimit_H2RefusedStreamWithLiveBodyIsNotRetried(t *testing.T) {
+	for _, tc := range []struct{ name, mode, send string }{
+		{"open_empty_body", "rst", ""},
+		{"partly_sent_body", "rstdata", "x"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newH2LimitEnv(t, "5/hour")
+			o := startH2Origin(t)
+			m := tc.mode
+			o.script.Store(&m)
+			e.p.dialTLS = dialOrigin(t, o, &dialLog{}, nil)
+			cc := e.h2("")
+			pr, pw := io.Pipe()
+			t.Cleanup(func() { _ = pw.Close() })
+			req, _ := http.NewRequest("POST", "https://"+idHost+"/svc/Method", pr)
+			req.Header.Set("Content-Type", "application/grpc")
+			req.Header.Set("X-Warden-Identity", "Bearer tok-alice")
+			if tc.send != "" {
+				go func() { _, _ = pw.Write([]byte(tc.send)) }()
+			}
+			type result struct {
+				status int
+				err    error
+			}
+			done := make(chan result, 1)
+			go func() {
+				resp, err := cc.RoundTrip(req)
+				if err != nil {
+					done <- result{err: err}
+					return
+				}
+				_ = resp.Body.Close()
+				done <- result{status: resp.StatusCode}
+			}()
+			select {
+			case r := <-done:
+				// The refusal usually lands while the body Read is blocked (502, no
+				// retry). If it lands before the transport's first Read, the body is
+				// untouched and the one retry is legitimate (200 from the scripted
+				// conn, which serves later streams): either way, never a hang.
+				if r.err != nil || (r.status != http.StatusBadGateway && !(tc.send == "" && r.status == http.StatusOK)) {
+					t.Fatalf("refused stream = %d, %v; want 502", r.status, r.err)
+				}
+				if r.status == http.StatusOK {
+					return
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("refused stream with a live request body was never answered")
+			}
+			if n := o.streams.Load(); n != 0 {
+				t.Errorf("origin processed %d requests, want 0 (no retry)", n)
+			}
 		})
 	}
 }
