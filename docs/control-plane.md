@@ -3838,6 +3838,19 @@ agents:
     identity: attribute          # per-agent override of defaultMode (admin-only field)
 ```
 
+- **Precedence between the control plane and the worker's local config.** A present
+  control-plane `identity` block (including an explicit `defaultMode: off`) or a
+  control-plane `agents[].identity` mode for this worker's agent id wins: the worker applies the control plane's
+  block and agents, and its local identity block and agents are ignored. Only when the
+  control plane distributes neither does the worker keep its local identity block and
+  agents (an agent the control plane does not list keeps its local identity config), so a policy save on a control plane with no identity config never turns a
+  locally configured identity off. A control plane that stops distributing identity
+  returns the worker to its local config. An empty `identity: {}` counts as absent. To
+  turn identity off fleet-wide, set `identity.defaultMode: off` rather than deleting the
+  block. A control-plane identity block with no `defaultMode` (for example `issuer` and
+  `audience` only, as in `configs/config.cp-served.*.yaml`) still counts as present:
+  agents it does not list resolve to off and the worker's local `defaultMode` is
+  discarded; set `defaultMode` on the control plane to keep them on.
 - A worker resolves its mode from the `agents` entry whose `id` matches the
   agent id the worker uses (the single configured agent's id, otherwise
   `agent:<port>`), then `identity.defaultMode`, then off. `require` is a Phase 2
