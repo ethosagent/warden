@@ -76,13 +76,23 @@ grant_container_read() {
 			;;
 		esac
 	fi
+	# The ACL did not give a container access (or there is none): drop it so host
+	# uid 100 keeps no useless read grant, then chown through a container.
+	[ "$acl_set" = 1 ] && setfacl -x "u:${WARDEN_UID}" "$KEY" 2>/dev/null
 	if command -v docker >/dev/null 2>&1 &&
 		docker run --rm --pull missing --network none -v "$(cd "$OUT_DIR" && pwd):/c" "$CHOWN_IMAGE" \
 			chown "${WARDEN_UID}:${WARDEN_GID}" /c/proxy-ca.key >/dev/null 2>&1; then
+		rc=0
+		container_reads_key || rc=$?
+		if [ "$rc" = 1 ]; then
+			echo "warning: $KEY was chowned to ${WARDEN_UID}:${WARDEN_GID} but a container as that user still cannot read it" >&2
+			echo "  (SELinux label? add :z to the certs mount, or check the volume's mount options)." >&2
+			return 0
+		fi
 		GRANT_NOTE="key access: chowned to ${WARDEN_UID}:${WARDEN_GID} via docker (mode 0600 kept; you need sudo or docker to read it again)"
 		return 0
 	fi
-	[ "$acl_set" = 1 ] && echo "warning: a read ACL is set but a container as uid ${WARDEN_UID} could not read $KEY (rootless Docker or userns-remap?)." >&2
+	[ "$acl_set" = 1 ] && echo "warning: a container as uid ${WARDEN_UID} could not read $KEY after the ACL (image pull failed, or container uid 100 maps to another host uid: rootless Docker, userns-remap, Podman)." >&2
 	echo "warning: could not make $KEY readable by the container user (uid ${WARDEN_UID}); on Linux the" >&2
 	echo "  stacks will fail to read it. Fix it without widening access: install 'acl' and run" >&2
 	echo "  'setfacl -m u:${WARDEN_UID}:r $KEY', or 'sudo chown ${WARDEN_UID}:${WARDEN_GID} $KEY'." >&2

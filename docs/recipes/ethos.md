@@ -24,6 +24,13 @@ real Ethos config would hand its provider keys to the agent container. `down` ke
 volume and `down -v` wipes it. To look inside:
 `docker compose -f deploy/compose/docker-compose.ethos.yml cp ethos:/home/ethos/.ethos ./ethos-state`.
 
+Migrating: the volume starts fresh, so state from an earlier run that bound the host
+`~/.ethos` is not picked up. To carry it over, run
+`docker compose -f deploy/compose/docker-compose.ethos.yml cp ~/.ethos/. ethos:/home/ethos/.ethos`
+(only if it holds no real provider keys: the agent container would then see them). An
+empty root-owned `~/.ethos` left behind by an old run can be removed with
+`sudo rmdir ~/.ethos`.
+
 ```sh
 docker compose -f deploy/compose/docker-compose.ethos.yml up
 ```
