@@ -110,6 +110,8 @@ One object per line. `ts` is the worker's wall clock at event time. "Required" m
 | `compliance` | array | no | Framework control ids the event maps to, for example `mitre:T1048`. |
 | `judge_reason` | string | no | The LLM judge's rationale with control characters removed, cut to 512 bytes. |
 | `limit_rule` | string | no | Name of the per-user limit rule that applied to the request (`schema_rev` 5); absent when none did. |
+| `identity_source` | string | no | Where `agent_id` came from while source-IP zones are configured: `token`, `zone` or `anonymous` (`schema_rev` 8); absent when zones are off. |
+| `source_zone` | string | no | The agent id the connection's source CIDR mapped to (`schema_rev` 8); never an address; absent for an unmapped source or when zones are off. |
 | `user` | object | no | Verified end-user attribution; absent when the event carries no identity status (every event of a worker with identity off). |
 | `user.status` | string | yes | `valid`, `invalid`, `expired`, `unverified`, `conflict` or `none`. An open string: a later status does not break readers. |
 | `user.sub` | string | no | Subject claim; only when `status` is `valid`. |
@@ -186,6 +188,7 @@ Alert on `unspecified`: it should never occur, and seeing it means a deny path s
 | `identity_groups_truncated` | denyreason | Like `group_not_allowed`, but the subject's group list was cut at the cap, so the miss may come from the cut; it fails closed under its own name. |
 | `user_blocked` | denyreason | The request's identity claims (verified or not) match an entry on the user block list. |
 | `agent_disabled` | denyreason | The agent this worker is bound to is disabled in the control plane's agent registry; every request is refused and open sessions are closed. |
+| `source_unmapped` | denyreason | `identity.unmappedSource: deny` and the connection's source address is in no `identity.sourceMappings` CIDR; the connection is closed at accept. |
 | `user_rate_limited` | denyreason | The per-user limit rule that applies to the request's user (or the anonymous bucket for a request with no verified identity) is out of rate budget for its window; also used, fail closed, when the worker's per-user bucket table is full. Checked only after an allow. Added in `schema_rev` 6. |
 | `user_cost_limited` | denyreason | A request to a cost-tracked LLM destination whose per-user limit rule sets `dailyCostUSD`, refused because the user's estimated spend under that rule today is at or over the cap (the worker's own ledger), or because the control plane lists the user as over it today, or (fail closed) because the worker's ledger is full. 403 with `Retry-After` to the next UTC midnight. Estimates, not billing figures; checked only after an allow. Added in `schema_rev` 7. |
 | `user_cost_unmeasurable` | denyreason | A cost-capped per-user rule applies to a cost-tracked destination the worker cannot measure (a raw tunnel without TLS termination, an opaque passthrough, a WebSocket upgrade), so the session is refused instead of passed unmetered. Added in `schema_rev` 7. |

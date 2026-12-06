@@ -40,10 +40,25 @@ func agentDisabled(pol config.Policy, id string) bool {
 	return false
 }
 
+// disabledAgentIDs lists the registry agents pol marks disabled.
+func disabledAgentIDs(pol config.Policy) []string {
+	var ids []string
+	for _, a := range pol.RegisteredAgents {
+		if a.Status == config.RegisteredAgentDisabled {
+			ids = append(ids, a.ID)
+		}
+	}
+	return ids
+}
+
 // apply moves the proxy to pol's view of the bound agent. On an active to
 // disabled change it also closes every open session; disabled to disabled does
 // not repeat the cut, because new sessions are refused while the flag is set.
 func (g *agentGate) apply(pol config.Policy) {
+	// Source-IP zones (#379): a zone's agent that the registry disabled refuses
+	// its own zone. Every disabled registry id goes down; the proxy consults
+	// only the ids its zone map names.
+	g.p.SetZoneAgentsDisabled(disabledAgentIDs(pol))
 	now := agentDisabled(pol, g.agentID)
 	was := g.disabled
 	g.disabled = now

@@ -100,6 +100,20 @@ func (p *Proxy) logDecision(d decisionLog) {
 			}
 		}
 	}
+	// A zone map in effect logs where the agent came from, and the raw peer
+	// address only when identity.logSourceIp is on (the tag then carries it).
+	if src, mismatch := d.ID.sourceOf(); src != "" {
+		attrs = append(attrs, slog.String("identity_source", src))
+		if d.ID.zone.agent != "" {
+			attrs = append(attrs, slog.String("source_zone", d.ID.zone.agent))
+		}
+		if mismatch {
+			attrs = append(attrs, slog.Bool("zone_mismatch", true))
+		}
+		if d.ID.zone.ip.IsValid() {
+			attrs = append(attrs, slog.String("source_ip", d.ID.zone.ip.String()))
+		}
+	}
 	if d.Decision == "deny" {
 		p.cfg.Logger.Warn("egress decision", attrs...)
 		return

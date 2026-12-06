@@ -77,20 +77,24 @@ func (h *H) MintUserToken(opts ...fakes.MintOption) string {
 // identitySettings is the block WithIdentity distributes, or the zero value
 // when the option is absent.
 func (h *H) identitySettings() config.IdentitySettings {
-	if h.identityMode == "" {
-		return config.IdentitySettings{}
+	var s config.IdentitySettings
+	if h.identityMode != "" {
+		s = config.IdentitySettings{
+			DefaultMode:       h.identityMode,
+			Issuer:            h.issuer.Issuer(),
+			Audience:          IdentityAudience,
+			AllowedAZP:        append([]string(nil), identityAllowedAZP...),
+			InternalIssuerURL: h.issuer.Issuer(),
+		}
+		if h.signIn != nil {
+			si := *h.signIn
+			si.Scopes = append([]string(nil), si.Scopes...)
+			s.SignIn = &si
+		}
 	}
-	s := config.IdentitySettings{
-		DefaultMode:       h.identityMode,
-		Issuer:            h.issuer.Issuer(),
-		Audience:          IdentityAudience,
-		AllowedAZP:        append([]string(nil), identityAllowedAZP...),
-		InternalIssuerURL: h.issuer.Issuer(),
-	}
-	if h.signIn != nil {
-		si := *h.signIn
-		si.Scopes = append([]string(nil), si.Scopes...)
-		s.SignIn = &si
+	if len(h.zoneMappings) > 0 {
+		s.SourceMappings = append([]config.SourceMapping(nil), h.zoneMappings...)
+		s.UnmappedSource = h.zoneUnmapped
 	}
 	return s
 }
@@ -98,14 +102,14 @@ func (h *H) identitySettings() config.IdentitySettings {
 // identityYAML renders the identity block for the control plane's config file
 // (empty when the option is absent).
 func (h *H) identityYAML() string {
-	if h.identityMode == "" || h.identityLocalOnly {
+	if (h.identityMode == "" && len(h.zoneMappings) == 0) || h.identityLocalOnly {
 		return ""
 	}
 	b, err := yaml.Marshal(map[string]config.IdentitySettings{"identity": h.identitySettings()})
 	if err != nil {
 		h.tb.Fatalf("harness: render the identity block: %v", err)
 	}
-	return "\n" + string(b)
+	return "\n" + string(b) + h.zoneAgentsYAML()
 }
 
 // receiptLogPath is worker i's signed-receipt log (JSONL, one receipt a line).

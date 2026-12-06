@@ -187,6 +187,9 @@ type connIdentity struct {
 	// Expiry is the token's exp, re-checked (plus the verifier's skew) on every
 	// request of the connection.
 	Expiry time.Time
+	// zone is the source-IP zone the connection was accepted from (zone.go);
+	// nil when no zone map is configured. It carries attribution only.
+	zone *zoneTag
 }
 
 // status reads Status with the zero value meaning none.
@@ -532,6 +535,7 @@ func (c connIdentity) stamp(ev *analytics.Event, on bool) {
 // else in the package fails TestAllEventsCarryIdentity.
 func (p *Proxy) recordEvent(ci connIdentity, ev analytics.Event) {
 	ci.stamp(&ev, p.identity() != nil)
+	ci.stampZone(&ev)
 	if ev.AgentID == "" {
 		ev.AgentID = p.agentIDFor(ci)
 	}
@@ -540,11 +544,16 @@ func (p *Proxy) recordEvent(ci connIdentity, ev analytics.Event) {
 
 // agentIDFor is the agent an event is attributed to (W-P3-PUL-02): the agent a
 // verified Warden token was minted for (act.sub, which binding has already
-// matched to this worker), else the worker's resolved agent id. An unverified
-// token's claims are never used.
+// matched to this worker), else the agent the connection's source-IP zone maps
+// to (#379), else the worker's resolved agent id. An unverified token's claims
+// are never used. This is the one precedence point of the connection-identity
+// ladder: token, then (later) client certificate, then source zone.
 func (p *Proxy) agentIDFor(ci connIdentity) string {
 	if ci.status() == identity.StatusValid && ci.Claims.Act != "" {
 		return ci.Claims.Act
+	}
+	if ci.zone != nil && ci.zone.agent != "" {
+		return ci.zone.agent
 	}
 	return p.cfg.AgentID
 }
@@ -556,5 +565,5 @@ func (s *requestScope) resolved() connIdentity {
 	if s.idStatus == "" {
 		return s.ci
 	}
-	return connIdentity{Claims: s.idClaims, Status: s.idStatus, Reason: s.idReason}
+	return connIdentity{Claims: s.idClaims, Status: s.idStatus, Reason: s.idReason, zone: s.ci.zone}
 }

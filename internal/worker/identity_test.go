@@ -561,3 +561,54 @@ func TestSettingsApplierKeepsLocalIdentity(t *testing.T) {
 		}
 	})
 }
+
+func zonesWire(mappings ...config.SourceMapping) *config.SettingsWire {
+	return &config.SettingsWire{
+		Identity: &config.IdentitySettings{SourceMappings: mappings},
+		Agents:   []config.AgentSettings{{ID: "default"}},
+	}
+}
+
+// TestSettingsApplierSourceZones: a settings change installs, replaces and
+// removes the proxy's source-IP zone map; an invalid block keeps the previous
+// map; the log names counts and the unmapped policy, never an address.
+func TestSettingsApplierSourceZones(t *testing.T) {
+	a, fake, _, _, buf := identityApplier(t)
+	if a.p.SourceZonesOn() {
+		t.Fatal("zones on before any settings")
+	}
+
+	fake.settings = zonesWire(config.SourceMapping{CIDR: "10.0.4.0/24", Agent: "ci-runners"})
+	a.Apply()
+	if !a.p.SourceZonesOn() {
+		t.Fatal("zone map not installed")
+	}
+	if !strings.Contains(buf.String(), "source-IP zones applied") {
+		t.Errorf("no apply log:\n%s", buf.String())
+	}
+	if strings.Contains(buf.String(), "10.0.4.0") {
+		t.Errorf("the log carries a CIDR:\n%s", buf.String())
+	}
+
+	// An invalid block (a /0) keeps the previous map and warns.
+	buf.Reset()
+	fake.settings = zonesWire(config.SourceMapping{CIDR: "0.0.0.0/0", Agent: "ci-runners"})
+	a.Apply()
+	if !a.p.SourceZonesOn() {
+		t.Fatal("an invalid block dropped the previous zone map")
+	}
+	if !strings.Contains(buf.String(), "keeping previous zone map") {
+		t.Errorf("no rejection warning:\n%s", buf.String())
+	}
+
+	// No block turns zones off.
+	buf.Reset()
+	fake.settings = &config.SettingsWire{Agents: []config.AgentSettings{{ID: "default"}}}
+	a.Apply()
+	if a.p.SourceZonesOn() {
+		t.Fatal("zones still on after the block was removed")
+	}
+	if !strings.Contains(buf.String(), "source-IP zones disabled") {
+		t.Errorf("no disable log:\n%s", buf.String())
+	}
+}

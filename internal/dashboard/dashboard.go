@@ -337,6 +337,11 @@ type WorkerView struct {
 	// until the control plane signs or the worker drops its pins. Set by the
 	// control plane per snapshot.
 	NoSignedBundles bool `json:"noSignedBundles"`
+	// NoSourceZones is true when the served settings carry a strict source-IP
+	// fence (identity.unmappedSource: deny) and the worker does not advertise
+	// identity/source-zones-v1: it ignores the fence and admits unmapped sources.
+	// Set by the control plane per snapshot.
+	NoSourceZones bool `json:"noSourceZones"`
 	// NoUserSecrets is true when the served bundle carries per-user secret
 	// mappings for the worker's agent and the worker does not advertise
 	// usersecrets/v1: it forwards the placeholder and may keep serving a cached

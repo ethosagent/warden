@@ -291,7 +291,7 @@ func TestAgentStageAllocs(t *testing.T) {
 		t.Errorf("agentStage allocates %v per request, want 0", n)
 	}
 	if n := testing.AllocsPerRun(1000, func() {
-		if p.connectAgentDisabled(io.Discard, "x.test", 443) {
+		if p.connectAgentDisabled(io.Discard, connIdentity{}, "x.test", 443) {
 			t.Fatal("denied while enabled")
 		}
 	}); n != 0 {

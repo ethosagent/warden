@@ -180,6 +180,10 @@ type H struct {
 	// identityLocalOnly (WithLocalIdentity) keeps the identity block out of the
 	// control plane's config: only the workers' own policy carries it.
 	identityLocalOnly bool
+	// zoneMappings, zoneUnmapped (WithSourceZones) are the identity.sourceMappings
+	// and identity.unmappedSource distributed to the workers.
+	zoneMappings []config.SourceMapping
+	zoneUnmapped string
 	// signIn (WithSignIn) is the identity.signIn block distributed with the
 	// identity block; nil means the defaults.
 	signIn *config.SignInSettings
@@ -1022,8 +1026,10 @@ func (h *H) workerParams(i int) worker.Params {
 			Interval:  100 * time.Millisecond,
 		}
 	}
-	if h.identityMode != "" {
+	if h.identityMode != "" || len(h.zoneMappings) > 0 {
 		policy.Identity = h.identitySettings()
+	}
+	if h.identityMode != "" {
 		policy.Audit.SignedReceipts = config.SignedReceiptsConfig{Enabled: true, Log: h.receiptLogPath(i)}
 	}
 	if h.mcpEnabled {

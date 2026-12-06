@@ -109,6 +109,9 @@ func (m *metricSink) RecordScoped(result string)    { m.add("scoped result=%s", 
 func (m *metricSink) RecordUserLimitDenied(kind string) {
 	m.add("user_limit_denied kind=%s", kind)
 }
+func (m *metricSink) RecordIdentitySource(result string) {
+	m.add("identity_source result=%s", result)
+}
 func (m *metricSink) RecordSignInStarted(outcome string) {
 	m.add("signin_started outcome=%s", outcome)
 }

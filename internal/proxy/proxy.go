@@ -319,6 +319,9 @@ type MetricsRecorder interface {
 	// RecordUserLimitDenied counts a request refused by a per-user limit, by
 	// kind (rate|cost|unmeasurable). No user, email, group or rule label.
 	RecordUserLimitDenied(kind string)
+	// RecordIdentitySource counts a connection's source-IP zone result
+	// (mapped|anonymous|denied) at accept. No agent, zone or address label.
+	RecordIdentitySource(result string)
 }
 
 // CostEstimator is the consumer-side seam for the optional LLM cost estimator.
@@ -357,6 +360,7 @@ func (nopMetrics) RecordBlocklistEntries(n int)                          {}
 func (nopMetrics) RecordBlocklistSessionsClosed(n int)                   {}
 func (nopMetrics) RecordScoped(result string)                            {}
 func (nopMetrics) RecordUserLimitDenied(kind string)                     {}
+func (nopMetrics) RecordIdentitySource(result string)                    {}
 
 // Judge renders an allow/deny verdict for a request that matched no static
 // rule. It is defined here (consumer-side) so the proxy does not depend on the
@@ -504,6 +508,10 @@ type Proxy struct {
 	// session, anonymous ones included, register so the switch can cut them.
 	agentDisabled atomic.Bool
 	trackAll      atomic.Bool
+	// zonesP is the live source-IP zone map (zone.go), nil when off.
+	// zoneDisabledP holds the mapped agents the registry has disabled.
+	zonesP        atomic.Pointer[zoneTable]
+	zoneDisabledP atomic.Pointer[map[string]struct{}]
 	// mcpModeUnknownOnce guards a single WARN when a scanning gateway does not
 	// report its mode and Warden holds its traffic (fail safe).
 	mcpModeUnknownOnce sync.Once

@@ -200,6 +200,12 @@ const (
 	// so it is refused rather than passed unmetered (W-P3-PUL-04).
 	UserCostUnmeasurable Reason = "user_cost_unmeasurable"
 
+	// SourceUnmapped: identity.unmappedSource is deny and the connection's
+	// socket peer address is in none of identity.sourceMappings. The
+	// connection is closed at accept, before any policy decision or dial
+	// (#379).
+	SourceUnmapped Reason = "source_unmapped"
+
 	// Unspecified: the never-in-practice fallback the proxy's emitDeny
 	// substitutes when a deny reaches it without a reason. The deny path is one
 	// chokepoint (internal/proxy emitDeny/emitDenyEvent), so this label on a
@@ -229,7 +235,7 @@ var declared = []Reason{
 	MCPWS, MCPWSUnscannable, MCPSSEEventTooLarge, MCPGatewayDeny,
 	HTTPResponseLeak, HTTPResponseInjection,
 	UserBlocked, AgentDisabled, UserRateLimited, UserCostLimited, UserCostUnmeasurable,
-	Unspecified,
+	SourceUnmapped, Unspecified,
 }
 
 // Declared returns every reason in the set, for tests and tooling. The order

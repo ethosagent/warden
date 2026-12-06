@@ -47,7 +47,7 @@ func TestSettingsWriterForceAndCapabilityRefusal(t *testing.T) {
 // flag and 'agent unknown' for workers that report no agent id.
 func TestIndexFleetRequireFlags(t *testing.T) {
 	html := servedIndex(t)
-	for _, want := range []string{"w.noIdentityRequire", "identity: require not supported, still allowing", "agent unknown"} {
+	for _, want := range []string{"w.noIdentityRequire", "identity: require not supported, still allowing", "w.noSourceZones", "source zones: fence not supported, still allowing", "agent unknown"} {
 		if !strings.Contains(html, want) {
 			t.Errorf("index lacks %q", want)
 		}
