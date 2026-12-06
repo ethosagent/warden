@@ -31,7 +31,9 @@ type ChainPattern struct {
 // Chain pattern names. Each becomes the suffix of the "mcp_chain_<name>"
 // deny reason and audit finding kind, so every name must match
 // [a-z0-9_]+ (the reason pattern in docs/schemas/warden.decision.v1.json).
-// Patterns are built in only; they are not operator-configurable.
+// The names are built in: operators cannot define new patterns, only select
+// among these (mcp.chain.patterns; internal/config keeps the allowed set and
+// TestChainPatternSetsAgree pins it to ChainPatternNames).
 const (
 	PatternRapidRepeat       = "rapid_repeat"
 	PatternPermissionProbing = "permission_probing"

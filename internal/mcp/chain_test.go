@@ -124,7 +124,8 @@ func TestCallChain_WindowSlides(t *testing.T) {
 
 // TestChainDetectionsUseListedPatternNames drives every built-in pattern and
 // asserts each emitted detection carries a name from ChainPatternNames, so a
-// detector cannot emit a name the schema test never saw.
+// detector cannot emit a name the schema test never saw. It covers the
+// branches the fixture reaches; a new detector needs its own fixture case.
 func TestChainDetectionsUseListedPatternNames(t *testing.T) {
 	listed := map[string]bool{}
 	for _, n := range ChainPatternNames() {

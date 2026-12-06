@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -484,10 +485,8 @@ func validateMCP(m MCPConfig) error {
 		return fmt.Errorf("config: mcp.chain.windowSize must be greater than 0")
 	}
 	for _, p := range m.Chain.Patterns {
-		switch p {
-		case "read_then_send", "permission_probing", "rapid_repeat":
-		default:
-			return fmt.Errorf("config: mcp.chain.patterns: unknown pattern %q; must be one of: read_then_send, permission_probing, rapid_repeat", p)
+		if !slices.Contains(mcpChainPatterns, p) {
+			return fmt.Errorf("config: mcp.chain.patterns: unknown pattern %q; must be one of: %s", p, strings.Join(mcpChainPatterns, ", "))
 		}
 	}
 	for name, rl := range m.Tools.RateLimit {
