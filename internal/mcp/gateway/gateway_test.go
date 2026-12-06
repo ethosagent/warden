@@ -921,7 +921,7 @@ func TestChainPatternsUnsetRunsAll(t *testing.T) {
 // TestChainPatternsUnknownNamePanicsAtBuild keeps its original name, but the
 // behaviour changed in review: a name this build lacks (a newer control plane
 // may distribute one) must never crash New. It logs the name, counts
-// mcp_chain_pattern_unknown and runs ALL built-in patterns, which never
+// mcp_config_chain_pattern_unknown and runs ALL built-in patterns, which never
 // weakens detection because chain analysis only records.
 func TestChainPatternsUnknownNamePanicsAtBuild(t *testing.T) {
 	cfg := baseCfg(modeEnforce)
@@ -932,8 +932,8 @@ func TestChainPatternsUnknownNamePanicsAtBuild(t *testing.T) {
 	if !strings.Contains(logs.String(), "read_then_snd") {
 		t.Fatalf("error log must name the unknown pattern: %q", logs.String())
 	}
-	if rec.kinds["mcp_chain_pattern_unknown"] != 1 {
-		t.Fatalf("want one mcp_chain_pattern_unknown count, got %v", rec.kinds)
+	if rec.kinds["mcp_config_chain_pattern_unknown"] != 1 {
+		t.Fatalf("want one mcp_config_chain_pattern_unknown count, got %v", rec.kinds)
 	}
 	gw.OnRequest("s1", "tools/call", "", nil, toolCall(`"1"`, "read_file", `{"path":"/x"}`), RequestMeta{})
 	v := gw.OnRequest("s1", "tools/call", "", nil, toolCall(`"2"`, "send_email", `{"to":"x@y.com"}`), RequestMeta{})

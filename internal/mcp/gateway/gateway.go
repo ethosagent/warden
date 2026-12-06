@@ -209,7 +209,7 @@ type FindingRecorder interface{ RecordScanFinding(kind string) }
 
 // WithFindingRecorder attaches a recorder for gateway-level findings, so an
 // unknown mcp.chain.patterns name that fell back to every pattern is counted
-// as mcp_chain_pattern_unknown.
+// as mcp_config_chain_pattern_unknown.
 func WithFindingRecorder(r FindingRecorder) Option {
 	return func(g *Gateway) { g.findings = r }
 }
@@ -322,7 +322,7 @@ func New(cfg config.MCPConfig, scanner scan.Scanner, log *slog.Logger, opts ...O
 		opt(g)
 	}
 	if chainFallback && g.findings != nil {
-		g.findings.RecordScanFinding("mcp_chain_pattern_unknown")
+		g.findings.RecordScanFinding("mcp_config_chain_pattern_unknown")
 	}
 	if g.store != nil {
 		g.loadFromStore()

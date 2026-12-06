@@ -24,7 +24,7 @@
 //	                              mcp_result_injection, mcp_result_leak, mcp_result_pii,
 //	                              mcp_poisoning_description_injection, mcp_schema_drift_added,
 //	                              mcp_chain_read_then_send, mcp_chain_permission_probing,
-//	                              mcp_chain_rapid_repeat, mcp_chain_pattern_unknown (a distributed
+//	                              mcp_chain_rapid_repeat, mcp_config_chain_pattern_unknown (a distributed
 //	                              mcp.chain.patterns name this build lacks; all patterns run)
 //	ObserveAddedLatency(stage):  mcp_scan, identity
 //	RecordIdentityVerify:         result an identity status, reason a bounded identity reason (the
