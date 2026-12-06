@@ -348,6 +348,54 @@ Not part of this grant: it takes no `subject_token` or `subject_token_type` (ref
 plane down a machine keeps using its unexpired token and cannot get a new one, the same story
 as P2.
 
+### The unattended client
+
+`warden identity` runs the headless grant for you. Add `--headless` (or set
+`WARDEN_IDENTITY_HEADLESS=1`) to a command that already takes `--agent-id`:
+
+```sh
+warden identity forward --headless --client-credential-env FORWARD_CREDENTIAL --agent-id batch-1 --token-endpoint https://cp.example.com/oauth2/token --listen 0.0.0.0:3128 --worker warden:8080 --client-credential-env FORWARD_CREDENTIAL
+warden identity exec --headless --agent-id batch-1 --token-endpoint https://cp.example.com/oauth2/token --worker 127.0.0.1:8080 -- my-agent
+warden identity token --headless --agent-id batch-1 --token-endpoint https://cp.example.com/oauth2/token
+```
+
+It uses the agent key file (`--agent-key-file`, default
+`<user config dir>/warden/agents/<id>.key`) and nothing else: no login, no ID token, no
+`--subject-token-file` (refused with `--headless`), no bearer secret. Each request signs a new
+assertion and POSTs `grant_type=client_credentials`. The token stays in the process, as for an
+attended agent: the loopback forwarder adds it to each CONNECT, so it never touches a file or the
+workload's environment, argv or logs.
+
+- **Renewal at 50%.** The client asks again at half the token's lifetime, up to 10% earlier at
+  random (about 7 minutes of a 15-minute token), against 2/3 for an attended agent: nobody is
+  there to recover a token that lapses, so it leaves more time to retry.
+- **Failure is backoff, not exit.** A control plane that is down, restarting or throttling (network
+  error, 429, 5xx, a first signing key that is not published yet) is retried with a jittered
+  exponential backoff from 1 s to 60 s (a `Retry-After` wins when longer). The held token keeps
+  serving until its `exp`. A refusal (`invalid_client`, `unauthorized_client`, `invalid_grant`:
+  agent disabled, headless off, owner blocked, key removed) is never retried inline; it is tried
+  again on the same backoff, so an operator's fix is picked up without a restart.
+- **Fail closed.** Once the token expires with no renewal, the client has no token: a CONNECT gets
+  `503` with `cp_unreachable` or `exchange_denied` in `X-Warden-Forwarder-Reason`, and `exec`'s
+  child gets the same. Nothing is ever sent without a token, so a worker in `require` mode sees
+  denials (`identity_required`, `identity_expired`), the visible and correct outcome.
+- **Restarts.** A restarted client holds no state and exchanges again at once, with no login and
+  no file left behind. Only `forward` waits out an outage that is under way when it starts: it keeps
+  retrying on the backoff and recovers by itself (`/healthz`, from `--health-listen`, reports
+  `valid`, `expiring`, `cp_unreachable` or `exchange_denied`). `exec` and `token` do not wait: they
+  exit 3 (control plane unreachable) or 4 (refused) before the command runs, so an unattended
+  deployment of those needs a supervisor restart policy (systemd `Restart=on-failure`, a
+  container restart policy, a CI retry).
+- **`forward --headless` needs `--client-credential-env`.** The forwarder holds a service
+  principal's token with no user behind it, so it refuses to start without a per-client secret
+  (clients send it as the proxy password), on a loopback `--listen` as well as any other: on a
+  shared runner any local process could otherwise act as the service owner. `exec` needs nothing
+  extra, because it generates a per-run credential for its child.
+- **Exit codes** of `exec` and `token` are the attended ones: 3 when the control plane is
+  unreachable at start, 4 when it refuses.
+- **Logs** hold the agent id, a token fingerprint, the expiry and the error class. Never the token,
+  the assertion or the endpoint's error text.
+
 ## The client assertion
 
 The agent authenticates with an RFC 7523 `private_key_jwt`: a compact JWS signed

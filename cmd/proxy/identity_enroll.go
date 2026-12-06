@@ -15,7 +15,7 @@ import (
 func (r *identityRunner) agentFlags(scope string) identityclient.AgentFlags {
 	return identityclient.AgentFlags{
 		AgentID: r.f.agentID, KeyFile: r.f.agentKeyFile, TokenEndpoint: r.f.tokenEndpoint,
-		CPCA: r.f.cpCA, SubjectTokenFile: r.f.subjectTokenFile, Scope: scope,
+		CPCA: r.f.cpCA, SubjectTokenFile: r.f.subjectTokenFile, Scope: scope, Headless: r.f.headless,
 	}
 }
 
@@ -32,7 +32,7 @@ func (r *identityRunner) agentTokenSource(cmd *cobra.Command, scope string) (*id
 		return nil, err
 	}
 	var c *identityclient.Client
-	if cfg.SubjectTokenFile == "" {
+	if cfg.SubjectTokenFile == "" && !cfg.Headless {
 		if c, err = r.client(cmd); err != nil {
 			return nil, err
 		}
