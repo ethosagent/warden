@@ -163,6 +163,52 @@ At or over the cap the agent gets `403 {"error":"user_cost_limited"}` with
   viewer or a `traffic:read` API key) shows per-user requests, denies by reason,
   estimated cost and top agents from the fleet rollup.
 
+## Allowlist rate limits
+
+`policy.allowlist[].rateLimit` (`N/second`, `N/minute` or `N/hour`) caps how
+often one allow entry admits requests. It is a fixed window, counted per worker.
+
+- **One bucket per entry.** Every rate-limited allow entry, scoped or not, has
+  its own bucket with its own window and its own limit. Entries for the same
+  host never share a bucket, even when they match the same host, differ only in
+  case or trailing dot, or one has port 0 and the other port 443. The bucket
+  also keeps one window per effective port, so an entry without a `port` has a
+  separate window for 443 and for 80.
+- **Charged by the entry that allows.** Entries are tried in order. An entry
+  that does not match the request (method, path, time window, identity) never
+  charges it. An entry whose limit is spent does not allow the request and does
+  not charge it either: the request goes on to the next entry and is charged
+  only by the first entry that allows it. If no entry allows it, it is denied
+  with `rate_limited` and nothing is charged.
+- **Capacity adds up.** Because an exhausted entry falls through, a request that
+  two rated entries both admit gets the sum of their limits: `{1/minute}` next
+  to `{3/minute}` admits 4 per minute, whichever comes first in the list. Order
+  decides only which entry's budget a request spends first.
+- **Policy changes.** A policy change (any `Replace`, including a block-list
+  edit) starts fresh windows for every entry, as before. Bucket keys are the
+  entry's index in the list plus its destination, which is stable because the
+  buckets are rebuilt with each policy.
+
+**Behaviour change (#648).** Before this change, all unscoped rate-limited
+entries for one host and port shared a single bucket. The entry that opened it
+set the window for all of them, each entry compared the shared count with its
+own limit, and a request that failed one entry and fell through to the next was
+counted twice. For example, `{POST, 1/minute}` next to `{GET, 60/hour}` let a
+POST open a one-minute window, so GET ran at up to 60 per minute instead of 60
+per hour; `{3/hour}` next to `{GET, 2/minute}` gave GET the hourly window; and
+`{1/minute}` next to `{3/minute}` admitted a different number depending on
+order. Now each entry enforces exactly the limit and window it states. Policies
+with a single rate-limited entry per host, and every scoped entry, behave as
+before. Policies with two or more rate-limited entries on one host can admit
+more or fewer requests than they did: review them when you upgrade. Rate
+limiting runs on the worker, so each worker changes behaviour when it is
+upgraded; the control plane and the policy format are unchanged.
+
+The approvals classifier follows the same model: a change that relaxes one
+entry's own limit or window is `allow.rate_relaxed`, and a rate-limited entry
+added next to existing ones (or one split off an existing entry) adds a bucket
+and is classified as widening. Reordering entries is not widening.
+
 ## Rolling out
 
 Add limits in this order: upgrade the control plane, then the workers; check the

@@ -161,7 +161,7 @@ type Evaluator struct {
 	// Rate limiting (fixed-window).
 	mu         sync.Mutex
 	rateLimits map[int]RateLimit     // index into allowlist -> parsed limit
-	counters   map[string]*rateState // key: "pattern:port" (scoped: "#<index>|pattern:port") -> state
+	counters   map[string]*rateState // key: "#<index>|pattern:port" (one bucket per allowlist entry) -> state
 
 	// Time-window rules.
 	timeWindows map[int]parsedTimeWindow // index into allowlist -> parsed window
@@ -526,10 +526,8 @@ func (e *Evaluator) evaluate(rc RequestContext, mode evalMode, peek bool) Reques
 
 		// Principal check: a scoped entry admits only a subject it names.
 		// Unscoped entries (nil principals) admit everyone, nil subject too.
-		entryScoped := false
 		if e.hasScoped {
 			if pr := e.principals[i]; pr != nil {
-				entryScoped = true
 				scoped = true
 				switch pr.Match(rc.Subject) {
 				case identity.NoIdentity:
@@ -573,14 +571,11 @@ func (e *Evaluator) evaluate(rc RequestContext, mode evalMode, peek bool) Reques
 
 		// Rate limit check — reached only when this entry's constraints (if
 		// any) passed, so a denied request never consumes budget. If this entry
-		// is exhausted, try next entry.
+		// is exhausted, try next entry. Every rate-limited entry (scoped or
+		// not) owns a bucket of its own with its own window and limit, and is
+		// charged only when it is the entry that allows the request (#648).
 		if rl, ok := e.rateLimits[i]; ok {
-			key := rateBucketKey(entry.Domain, inferredPort(entry.Port, scheme))
-			if entryScoped {
-				// Scoped entries get their own bucket per entry, never shared
-				// with an unscoped entry (or another scoped one) for the host.
-				key = fmt.Sprintf("#%d|%s", i, key)
-			}
+			key := fmt.Sprintf("#%d|%s", i, rateBucketKey(entry.Domain, inferredPort(entry.Port, scheme)))
 			if count {
 				if !e.checkRateLimit(key, rl) {
 					rateLimited = true
@@ -661,7 +656,8 @@ func NormalizeHost(host string) string {
 	return strings.ToLower(strings.TrimRight(host, "."))
 }
 
-// rateBucketKey is the shared bucket key of an UNSCOPED rate-limited entry.
+// rateBucketKey is the destination part of an entry's rate bucket key; the
+// evaluator prefixes it with "#<entry index>|" so no two entries share a bucket.
 func rateBucketKey(pattern string, port int) string {
 	return fmt.Sprintf("%s:%d", rateLimitPattern(pattern), port)
 }
@@ -743,8 +739,14 @@ func (e *Evaluator) checkRateLimit(key string, rl RateLimit) bool {
 		}
 		return true
 	}
+	// Check before charging: a request this entry cannot admit consumes
+	// nothing, so one that falls through to the next entry is charged only by
+	// the entry that allows it.
+	if state.count >= rl.Limit {
+		return false
+	}
 	state.count++
-	return state.count <= rl.Limit
+	return true
 }
 
 // peekRateLimit reports whether the rate limit HAS room without consuming a
