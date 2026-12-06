@@ -204,11 +204,18 @@ upgraded; the policy format is unchanged.
 
 **Version skew.** The control plane, which runs the approvals classifier, is
 upgraded before the workers, and a worker older than this change still shares
-buckets. For this release the classifier therefore stays fail-closed for two
-edits that current workers treat as no-ops or narrowing: reordering rate-limited
-unscoped entries on one host and port, and an unscoped rated entry gaining a
-scope. Both are still reported as `allow.rate_relaxed`. They can be relaxed
-once workers older than this change are unsupported.
+buckets. For this release the classifier therefore stays fail-closed in two
+cases that current workers treat as no-ops or narrowing, and reports both as
+`allow.rate_relaxed`:
+
+- any change to a host and port that has two or more rate-limited unscoped
+  entries (before or after the edit), including tightening or removing one
+  entry, changing a window or method, or reordering them; and
+- an unscoped rated entry gaining a scope.
+
+So an edit that looks narrowing can still need a second approver. This is
+deliberate and can be relaxed once workers older than this change are
+unsupported.
 
 The approvals classifier follows the same model: a change that relaxes one
 entry's own limit or window is `allow.rate_relaxed`, and a rate-limited entry

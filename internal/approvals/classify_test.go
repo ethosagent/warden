@@ -324,7 +324,7 @@ func TestClassifyRateLimitSplitting(t *testing.T) {
 		// Reorder: no-op for current workers, but old workers share a bucket and
 		// the first entry sets its window (#648 version skew): widening.
 		{"unscoped rated entries reordered", docA(withRate(allow("a.com", 443), "1/minute"), withRate(get(allow("a.com", 443), "GET"), "3/minute")), docA(withRate(get(allow("a.com", 443), "GET"), "3/minute"), withRate(allow("a.com", 443), "1/minute")), true},
-		{"one of two unscoped rated entries tightened", docA(r10(get(allow("a.com", 443), "GET")), r10(get(allow("a.com", 443), "POST"))), docA(withRate(get(allow("a.com", 443), "GET"), "1/minute"), r10(get(allow("a.com", 443), "POST"))), true}, // shared bucket on old workers
+		{"one of two unscoped rated entries tightened", docA(r10(get(allow("a.com", 443), "GET")), r10(get(allow("a.com", 443), "POST"))), docA(withRate(get(allow("a.com", 443), "GET"), "1/minute"), r10(get(allow("a.com", 443), "POST"))), true}, // over-strict: any change in a shared group is flagged while pre-#648 workers may run
 		{"one of two unscoped rated entries relaxed", docA(r10(get(allow("a.com", 443), "GET")), r10(get(allow("a.com", 443), "POST"))), docA(withRate(get(allow("a.com", 443), "GET"), "60/hour"), r10(get(allow("a.com", 443), "POST"))), true},
 		{"one rated entry narrowed 1:1", docA(r10(eng)), docA(r10(get(eng, "GET"))), false},
 		{"two rated entries each narrowed 1:1", docA(r10(eng), r10(ops)), docA(r10(get(eng, "GET")), r10(get(ops, "GET"))), false},
