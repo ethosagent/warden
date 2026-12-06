@@ -43,13 +43,6 @@ var documentedComposeStacks = [][]string{
 	{"docker-compose.control-plane.yml", "docker-compose.e2e.yml", "docker-compose.identity.yml", "docker-compose.e2e-identity.yml"},
 }
 
-// pendingFix lists stacks whose worker config is known not to be satisfiable
-// yet; each is skipped with its tracking issue and must be removed when fixed.
-var pendingFix = map[string]string{
-	"docker-compose.ethos.yml":                             "#786",
-	"docker-compose.ethos.yml+docker-compose.identity.yml": "#786",
-}
-
 type composeSvc struct {
 	Env     map[string]bool // names of environment variables set
 	Targets []string        // container mount targets
@@ -219,11 +212,7 @@ func readYAMLMap(t *testing.T, path string) map[string]any {
 func TestComposeWorkerConfigsAreSatisfiedByTheirStack(t *testing.T) {
 	root := repoRoot(t)
 	for _, files := range documentedComposeStacks {
-		key := strings.Join(files, "+")
-		t.Run(key, func(t *testing.T) {
-			if issue, ok := pendingFix[key]; ok {
-				t.Skipf("worker config not satisfiable yet, tracked in %s", issue)
-			}
+		t.Run(strings.Join(files, "+"), func(t *testing.T) {
 			for name, svc := range loadComposeStack(t, root, files) {
 				if svc.Config == "" {
 					continue
