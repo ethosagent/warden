@@ -172,6 +172,19 @@ var fleetColumnMigrations = []struct{ name, ddl string }{
 	// agent a source-IP zone mapped to. Agent id and bounded enum only, never an IP.
 	{"identity_source", `ALTER TABLE events ADD COLUMN identity_source TEXT NOT NULL DEFAULT ''`},
 	{"source_zone", `ALTER TABLE events ADD COLUMN source_zone TEXT NOT NULL DEFAULT ''`},
+	// #499: the worker-store event columns the fleet store did not carry, with
+	// the worker's encodings (comma-joined lists, 0/1 flags). Bounded metadata
+	// only: class names, DLP enums, a latency number, inert placeholder names,
+	// MASKED evidence samples (capped at 8 by the proxy) and an address class.
+	{"data_classes", `ALTER TABLE events ADD COLUMN data_classes TEXT NOT NULL DEFAULT ''`},
+	{"dlp_action", `ALTER TABLE events ADD COLUMN dlp_action TEXT NOT NULL DEFAULT ''`},
+	{"dlp_rule", `ALTER TABLE events ADD COLUMN dlp_rule TEXT NOT NULL DEFAULT ''`},
+	{"dlp_partial", `ALTER TABLE events ADD COLUMN dlp_partial INTEGER NOT NULL DEFAULT 0`},
+	{"dlp_encoded", `ALTER TABLE events ADD COLUMN dlp_encoded INTEGER NOT NULL DEFAULT 0`},
+	{"latency_ms", `ALTER TABLE events ADD COLUMN latency_ms INTEGER NOT NULL DEFAULT 0`},
+	{"swapped_refs", `ALTER TABLE events ADD COLUMN swapped_refs TEXT NOT NULL DEFAULT ''`},
+	{"evidence", `ALTER TABLE events ADD COLUMN evidence TEXT NOT NULL DEFAULT ''`},
+	{"addr_class", `ALTER TABLE events ADD COLUMN addr_class TEXT NOT NULL DEFAULT ''`},
 }
 
 // addColumnIfAbsent runs ddl (an ALTER TABLE ADD COLUMN) only when the events
@@ -238,8 +251,9 @@ func (s *FleetSQLiteStore) StoreAggregatedEvent(e AggregatedEvent) error {
 	e.AgentID, e.Event.AgentID = agent, agent
 	const ins = `INSERT INTO events
         (event_uid, proxy_id, agent_id, ts, domain, port, protocol, method, url, decision, response_status, secret_ref, judge_reason, tool, reason, cost_usd, provider, compliance,
-         user_sub, user_email, user_groups, user_groups_truncated, user_sid, identity_status, identity_reason, user_act, identity_token_type, limit_rule, user_token_provider, user_token_retried, identity_source, source_zone)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         user_sub, user_email, user_groups, user_groups_truncated, user_sid, identity_status, identity_reason, user_act, identity_token_type, limit_rule, user_token_provider, user_token_retried, identity_source, source_zone,
+         data_classes, dlp_action, dlp_rule, dlp_partial, dlp_encoded, latency_ms, swapped_refs, evidence, addr_class)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(event_uid) WHERE event_uid IS NOT NULL AND event_uid != '' DO NOTHING`
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -253,7 +267,9 @@ func (s *FleetSQLiteStore) StoreAggregatedEvent(e AggregatedEvent) error {
 		encodeCompliance(e.Compliance),
 		e.UserSub, e.UserEmail, EncodeGroups(e.UserGroups), boolToInt(e.UserGroupsTruncated),
 		e.UserSID, e.IdentityStatus, e.IdentityReason, e.UserAct, e.IdentityTokenType, e.LimitRule,
-		e.UserTokenProvider, boolToInt(e.UserTokenRetried), e.IdentitySource, e.SourceZone)
+		e.UserTokenProvider, boolToInt(e.UserTokenRetried), e.IdentitySource, e.SourceZone,
+		encodeDataClasses(e.DataClasses), e.DLPAction, e.DLPRule, boolToInt(e.DLPPartial), boolToInt(e.DLPEncoded),
+		e.LatencyMs, encodeSwappedRefs(e.SwappedRefs), encodeEvidence(e.Evidence), e.AddrClass)
 	if err != nil {
 		return fmt.Errorf("analytics: fleet insert event: %w", err)
 	}
@@ -338,7 +354,8 @@ func (s *FleetSQLiteStore) PruneExpired() error { return s.prune() }
 func (s *FleetSQLiteStore) GetEvents(filter EventFilter) ([]Event, error) {
 	q := `SELECT proxy_id, ts, domain, port, protocol, method, url, decision, response_status, secret_ref, judge_reason, tool, reason, cost_usd, provider, compliance,
                  user_sub, user_email, user_groups, user_groups_truncated, user_sid, identity_status, identity_reason, user_act, identity_token_type,
-                 agent_id, limit_rule, user_token_provider, user_token_retried, identity_source, source_zone
+                 agent_id, limit_rule, user_token_provider, user_token_retried, identity_source, source_zone,
+                 data_classes, dlp_action, dlp_rule, dlp_partial, dlp_encoded, latency_ms, swapped_refs, evidence, addr_class
           FROM events WHERE 1=1`
 	var args []any
 	if filter.Domain != "" {
@@ -394,18 +411,29 @@ func (s *FleetSQLiteStore) GetEvents(filter EventFilter) ([]Event, error) {
 			userGroups  string
 			groupsTrunc int
 			retried     int
+			dataClasses string
+			dlpPartial  int
+			dlpEncoded  int
+			swappedRefs string
+			evidence    string
 		)
 		if err := rows.Scan(&e.ProxyID, &ts, &e.Domain, &e.Port, &e.Protocol, &e.Method,
 			&e.URL, &e.Decision, &e.ResponseStatus, &e.SecretRef, &e.JudgeReason, &e.Tool, &e.Reason,
 			&e.CostUSD, &e.Provider, &compliance,
 			&e.UserSub, &e.UserEmail, &userGroups, &groupsTrunc, &e.UserSID, &e.IdentityStatus, &e.IdentityReason, &e.UserAct, &e.IdentityTokenType,
-			&e.AgentID, &e.LimitRule, &e.UserTokenProvider, &retried, &e.IdentitySource, &e.SourceZone); err != nil {
+			&e.AgentID, &e.LimitRule, &e.UserTokenProvider, &retried, &e.IdentitySource, &e.SourceZone,
+			&dataClasses, &e.DLPAction, &e.DLPRule, &dlpPartial, &dlpEncoded, &e.LatencyMs, &swappedRefs, &evidence, &e.AddrClass); err != nil {
 			return nil, fmt.Errorf("analytics: fleet scan: %w", err)
 		}
 		e.Compliance = decodeCompliance(compliance)
 		e.UserGroups = DecodeGroups(userGroups)
 		e.UserGroupsTruncated = groupsTrunc != 0
 		e.UserTokenRetried = retried != 0
+		e.DataClasses = decodeDataClasses(dataClasses)
+		e.DLPPartial = dlpPartial != 0
+		e.DLPEncoded = dlpEncoded != 0
+		e.SwappedRefs = decodeSwappedRefs(swappedRefs)
+		e.Evidence = decodeEvidence(evidence)
 		e.Timestamp = time.Unix(0, ts).UTC()
 		out = append(out, e)
 	}
@@ -420,7 +448,8 @@ func (s *FleetSQLiteStore) GetEvents(filter EventFilter) ([]Event, error) {
 func (s *FleetSQLiteStore) GetAggregatedEvents(filter AggregatedFilter) ([]AggregatedEvent, error) {
 	q := `SELECT proxy_id, agent_id, ts, domain, port, protocol, method, url, decision, response_status, secret_ref, judge_reason, tool, reason, cost_usd, provider, compliance,
                  user_sub, user_email, user_groups, user_groups_truncated, user_sid, identity_status, identity_reason, user_act, identity_token_type,
-                 agent_id, limit_rule, user_token_provider, user_token_retried, identity_source, source_zone
+                 agent_id, limit_rule, user_token_provider, user_token_retried, identity_source, source_zone,
+                 data_classes, dlp_action, dlp_rule, dlp_partial, dlp_encoded, latency_ms, swapped_refs, evidence, addr_class
           FROM events WHERE 1=1`
 	var args []any
 	if filter.Domain != "" {
@@ -485,18 +514,29 @@ func (s *FleetSQLiteStore) GetAggregatedEvents(filter AggregatedFilter) ([]Aggre
 			userGroups  string
 			groupsTrunc int
 			retried     int
+			dataClasses string
+			dlpPartial  int
+			dlpEncoded  int
+			swappedRefs string
+			evidence    string
 		)
 		if err := rows.Scan(&a.ProxyID, &a.AgentID, &ts, &a.Domain, &a.Port, &a.Protocol, &a.Method,
 			&a.URL, &a.Decision, &a.ResponseStatus, &a.SecretRef, &a.JudgeReason, &a.Tool, &a.Reason,
 			&a.CostUSD, &a.Provider, &compliance,
 			&a.UserSub, &a.UserEmail, &userGroups, &groupsTrunc, &a.UserSID, &a.IdentityStatus, &a.IdentityReason, &a.UserAct, &a.IdentityTokenType,
-			&a.Event.AgentID, &a.LimitRule, &a.UserTokenProvider, &retried, &a.IdentitySource, &a.SourceZone); err != nil {
+			&a.Event.AgentID, &a.LimitRule, &a.UserTokenProvider, &retried, &a.IdentitySource, &a.SourceZone,
+			&dataClasses, &a.DLPAction, &a.DLPRule, &dlpPartial, &dlpEncoded, &a.LatencyMs, &swappedRefs, &evidence, &a.AddrClass); err != nil {
 			return nil, fmt.Errorf("analytics: fleet agg scan: %w", err)
 		}
 		a.Compliance = decodeCompliance(compliance)
 		a.UserGroups = DecodeGroups(userGroups)
 		a.UserGroupsTruncated = groupsTrunc != 0
 		a.UserTokenRetried = retried != 0
+		a.DataClasses = decodeDataClasses(dataClasses)
+		a.DLPPartial = dlpPartial != 0
+		a.DLPEncoded = dlpEncoded != 0
+		a.SwappedRefs = decodeSwappedRefs(swappedRefs)
+		a.Evidence = decodeEvidence(evidence)
 		a.Timestamp = time.Unix(0, ts).UTC()
 		// Surface the originating proxy on the embedded Event as well, matching
 		// CentralStore's GetEvents behavior.
