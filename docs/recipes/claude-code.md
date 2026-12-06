@@ -74,7 +74,7 @@ OUT_DIR=deploy/compose/certs ./scripts/gen-certs.sh
 ```
 
 The worker and control plane use `proxy-ca.crt` and `proxy-ca.key`. The agent and the
-sidecar mount **only** `proxy-ca.crt`. `gen-certs.sh` writes the key mode 0600 and, on Linux, lets the container's `warden` user (uid 100, gid 101) read it without making it world-readable: it adds a read ACL for uid 100 (`setfacl`), or, if that is unavailable, chowns the key to `100:101` through a throwaway container (needs docker, not sudo). If it warns that it could do neither, run `sudo chown 100:101 deploy/compose/certs/proxy-ca.key`. Do not `chmod 644` the key. Either way, any host account with uid 100 (`getent passwd 100`; `syslog` on Ubuntu) can still read the key, and the script only reports the ACL as done when a container running as uid 100 reads the key (so rootless Docker and userns-remap fall through to the chown). macOS needs none of this and the script skips it. Real deployments mount the key as a secret.
+sidecar mount **only** `proxy-ca.crt`. The key stays mode 0600 and owned by you; no other uid is granted access to it (the image's `warden` user is uid 100, a real account such as `syslog` on many hosts, so there is no ACL or chown for it). Each stack's one-shot `ca-key-init` service mounts `deploy/compose/certs` read-only, reads the key as root and copies it into a named volume owned by `100:101` with mode 0400; the proxy and workers mount that volume, never the host file. Do not `chmod 644` it. Container root reads your 0600 file on rootful Docker and, as your own user, under rootless Docker or Podman; under userns-remap it maps to a subuid and cannot, so use another setup there. macOS needs nothing extra. Real deployments mount the key as a secret.
 
 ## 2. Settings
 

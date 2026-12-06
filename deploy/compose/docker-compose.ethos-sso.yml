@@ -67,6 +67,10 @@ services:
     volumes:
       - ../../configs/config.ethos-sso.yaml:/etc/warden/config.yaml:ro
 
+  # Same image as the rest of the SSO stack (the base ca-key-init copies the dev CA key).
+  ca-key-init:
+    image: ${WARDEN_SSO_IMAGE:-warden:local}
+
   # Exports the bundle keys of the SSO control plane's config (same keys block as the
   # Ethos recipe's, so the pinned keys are the ones this control plane signs with).
   cp-pins:

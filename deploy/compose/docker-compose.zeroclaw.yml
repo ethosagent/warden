@@ -46,6 +46,35 @@ x-warden-build: &warden-build
   dockerfile: Dockerfile
 
 services:
+  # One-shot, as root, no network (the cp-bootstrap pattern): copies the dev CA
+  # private key out of the host's ./certs (mounted read-only here and nowhere else)
+  # into the ca-key volume as 100:101 (the image's warden user), mode 0400. The
+  # proxy mounts that volume, not the host file, so the host key stays 0600 and
+  # owner-only with no ACL or chown for uid 100 (#837; uid 100 is a real account on
+  # many hosts). Root reads the 0600 host file: container root is root on a rootful
+  # daemon and the invoking user under rootless Docker / Podman. Re-running
+  # refreshes the copy. Uses the image this file already builds, so no pull.
+  ca-key-init:
+    build: *warden-build
+    image: ${WARDEN_IMAGE:-warden-control-plane:local}
+    restart: "no"
+    network_mode: none
+    user: "0:0"
+    volumes:
+      - ./certs:/in:ro
+      - ca-key:/out
+    entrypoint:
+      - sh
+      - -c
+      - |
+        set -e
+        [ -f /in/proxy-ca.key ] || { echo "ca-key-init: deploy/compose/certs/proxy-ca.key is missing; run scripts/gen-certs.sh first" >&2; exit 1; }
+        cp /in/proxy-ca.key /out/.proxy-ca.key.tmp
+        chown 100:101 /out /out/.proxy-ca.key.tmp
+        chmod 0500 /out
+        chmod 0400 /out/.proxy-ca.key.tmp
+        mv -f /out/.proxy-ca.key.tmp /out/proxy-ca.key
+
   # One-shot: registers the worker's per-worker token (--from-env, so the plaintext
   # never appears on a command line or in a log) on the control plane's state
   # volume as the image's warden user, then exits. Re-running is a no-op (same
@@ -70,6 +99,8 @@ services:
     build: *warden-build
     image: ${WARDEN_IMAGE:-warden-control-plane:local}
     depends_on:
+      ca-key-init:
+        condition: service_completed_successfully
       cp-bootstrap:
         condition: service_completed_successfully
     networks: [cp-net]
@@ -80,7 +111,8 @@ services:
       - WARDEN_CP_ADMIN_TOKEN=${WARDEN_CP_ADMIN_TOKEN:-dev-cp-admin-token}
     volumes:
       - ../../configs/config.cp-served.quickstart.yaml:/etc/warden/config.yaml:ro   # served policy + keys.enabled (signed bundles)
-      - ./certs:/etc/warden/certs:ro
+      - ./certs/proxy-ca.crt:/etc/warden/certs/proxy-ca.crt:ro
+      - ca-key:/etc/warden/ca-key:ro   # proxy-ca.key, copied by ca-key-init; never the host file
       - zeroclaw-cp-data:/data       # writable state: fleet analytics DB + editable served config
     command:
       - control-plane
@@ -90,7 +122,7 @@ services:
       - "--require-worker-tokens"   # strict: wwt_ worker tokens only (needs --state-dir and TLS)
       - "--admin-token-env=WARDEN_CP_ADMIN_TOKEN"
       - "--ca-cert=/etc/warden/certs/proxy-ca.crt"   # mint the CP server cert from the proxy CA
-      - "--ca-key=/etc/warden/certs/proxy-ca.key"
+      - "--ca-key=/etc/warden/ca-key/proxy-ca.key"
       - "--tls-host=control-plane,localhost,127.0.0.1"
       # Versioned store + keys.enabled (config above) = signed bundles; --bundles is
       # left unset on purpose so it resolves to `require` (and logs `bundles mode=require`).
@@ -137,6 +169,8 @@ services:
     build: *warden-build
     image: ${WARDEN_IMAGE:-warden-control-plane:local}
     depends_on:
+      ca-key-init:
+        condition: service_completed_successfully
       control-plane:
         condition: service_started
       cp-bootstrap:
@@ -154,7 +188,8 @@ services:
       - WARDEN_PROXY_ID=zeroclaw-worker   # labels this worker in the fleet view
     volumes:
       - ../../configs/config.recipe-worker.yaml:/etc/warden/config.yaml:ro   # managed: policy from the CP
-      - ./certs:/etc/warden/certs:ro
+      - ./certs/proxy-ca.crt:/etc/warden/certs/proxy-ca.crt:ro
+      - ca-key:/etc/warden/ca-key:ro   # proxy-ca.key, copied by ca-key-init; never the host file
       - warden-data:/data            # persist the analytics db across restarts/redeploys
       # The control plane's public bundle keys, exported by cp-pins (controlPlane.bundleKeysFile).
       - cp-pins:/etc/warden/pins:ro
@@ -163,7 +198,7 @@ services:
       - "--config=/etc/warden/config.yaml"
       - "--listen=0.0.0.0:8080"
       - "--ca-cert=/etc/warden/certs/proxy-ca.crt"   # TLS terminate for full visibility; omit both for blind tunnel (domain-only)
-      - "--ca-key=/etc/warden/certs/proxy-ca.key"
+      - "--ca-key=/etc/warden/ca-key/proxy-ca.key"
       - "--admin-listen=0.0.0.0:9090"
       - "--admin-token-env=WARDEN_ADMIN_TOKEN"
       - "--db=/data/warden.db"
@@ -228,6 +263,7 @@ networks:
     driver: bridge
 
 volumes:
+  ca-key:  # the dev CA private key (100:101, 0400), written by ca-key-init, read-only to the proxy
   # the control plane's PUBLIC bundle keys, written by cp-pins, read-only to the worker.
   cp-pins:
   # persistent Warden analytics db — survives `up` / container recreate.

@@ -37,7 +37,7 @@ This creates:
 - `certs/proxy-ca.crt` — distribute to agents (added to their trust store)
 - `certs/proxy-ca.key` — proxy-only, never leaves the proxy boundary
 
-Both files are gitignored. Do not commit them. For the Docker stacks, `gen-certs.sh` also grants the image's `warden` user (uid 100) read access to the key (a `setfacl` ACL, or a chown to `100:101` via docker) while keeping mode 0600. Any host account with uid 100 (`getent passwd 100`) can still read the key.
+Both files are gitignored. Do not commit them. For the Docker stacks, the key stays mode 0600 and owned by you; no other uid is granted access to it (the image's `warden` user is uid 100, a real account such as `syslog` on many hosts, so there is no ACL or chown for it). Each stack's one-shot `ca-key-init` service mounts `deploy/compose/certs` read-only, reads the key as root and copies it into a named volume owned by `100:101` with mode 0400; the proxy and workers mount that volume, never the host file. Do not `chmod 644` it. Container root reads your 0600 file on rootful Docker and, as your own user, under rootless Docker or Podman; under userns-remap it maps to a subuid and cannot, so use another setup there. macOS needs nothing extra.
 
 ## 3. Create a config file
 

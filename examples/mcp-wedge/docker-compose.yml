@@ -25,6 +25,37 @@
 # reproducible end to end.
 
 services:
+  # One-shot, as root, no network (the cp-bootstrap pattern): copies the dev CA
+  # private key out of the host's ./certs (mounted read-only here and nowhere else)
+  # into the ca-key volume as 100:101 (the image's warden user), mode 0400. The
+  # proxy mounts that volume, not the host file, so the host key stays 0600 and
+  # owner-only with no ACL or chown for uid 100 (#837; uid 100 is a real account on
+  # many hosts). Root reads the 0600 host file: container root is root on a rootful
+  # daemon and the invoking user under rootless Docker / Podman. Re-running
+  # refreshes the copy. Uses the image this file already builds, so no pull.
+  ca-key-init:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    image: ${WARDEN_IMAGE:-warden-control-plane:local}
+    restart: "no"
+    network_mode: none
+    user: "0:0"
+    volumes:
+      - ./certs:/in:ro
+      - ca-key:/out
+    entrypoint:
+      - sh
+      - -c
+      - |
+        set -e
+        [ -f /in/proxy-ca.key ] || { echo "ca-key-init: examples/mcp-wedge/certs/proxy-ca.key is missing; run scripts/gen-certs.sh first" >&2; exit 1; }
+        cp /in/proxy-ca.key /out/.proxy-ca.key.tmp
+        chown 100:101 /out /out/.proxy-ca.key.tmp
+        chmod 0500 /out
+        chmod 0400 /out/.proxy-ca.key.tmp
+        mv -f /out/.proxy-ca.key.tmp /out/proxy-ca.key
+
   warden:
     # Built from this repo: the published 0.3.0 image cannot run the current configs.
     # For a published image newer than 0.3.0:
@@ -33,19 +64,23 @@ services:
       context: ../..
       dockerfile: Dockerfile
     image: ${WARDEN_IMAGE:-warden-control-plane:local}
+    depends_on:
+      ca-key-init:
+        condition: service_completed_successfully
     networks: [mcp-internal, egress]
     ports:
       - "9090:9090"                 # dashboard + /metrics (host-only)
     volumes:
       - ../../configs/config.mcp.yaml:/etc/warden/config.yaml:ro
-      - ./certs:/etc/warden/certs:ro
+      - ./certs/proxy-ca.crt:/etc/warden/certs/proxy-ca.crt:ro
+      - ca-key:/etc/warden/ca-key:ro   # proxy-ca.key, copied by ca-key-init; never the host file
       - warden-data:/data
     command:
       - "run"
       - "--config=/etc/warden/config.yaml"
       - "--listen=0.0.0.0:8080"
       - "--ca-cert=/etc/warden/certs/proxy-ca.crt"   # TLS terminate for full MCP visibility
-      - "--ca-key=/etc/warden/certs/proxy-ca.key"
+      - "--ca-key=/etc/warden/ca-key/proxy-ca.key"
       - "--admin-listen=0.0.0.0:9090"
       - "--db=/data/warden.db"
 
@@ -91,5 +126,6 @@ networks:
     driver: bridge
 
 volumes:
+  ca-key:  # the dev CA private key (100:101, 0400), written by ca-key-init, read-only to Warden
   # persistent Warden analytics db — survives `up` / container recreate.
   warden-data:

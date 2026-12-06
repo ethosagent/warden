@@ -77,9 +77,8 @@ service — is in **[docs/docker-end-to-end.md](docs/docker-end-to-end.md)**. Th
 
 ```sh
 # 1. Generate the bake-once proxy CA into the dir the compose files mount.
-#    On Linux it also grants the image's warden user (uid 100) read access to the key
-#    (setfacl ACL, or a chown to 100:101 via docker), keeping mode 0600. If it warns it
-#    could do neither: sudo chown 100:101 deploy/compose/certs/proxy-ca.key (never chmod 644)
+#    The key stays 0600 and owner-only (never chmod 644): the stack's one-shot
+#    ca-key-init service copies it into a container-only volume owned by the warden user.
 OUT_DIR=deploy/compose/certs ./scripts/gen-certs.sh
 
 # 2. Bring up the proxy + an isolated demo agent

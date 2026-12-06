@@ -8,23 +8,27 @@ import (
 	"testing"
 )
 
-// #828: the image runs as USER warden (uid 100), so on Linux a bind-mounted CA
-// key owned by the host user with mode 0600 cannot be read for --ca-key and the
-// stacks fail to start. gen-certs.sh grants that uid read access (ACL, or a
-// docker chown) instead of widening the mode; nothing may recommend or apply
-// chmod 644.
+// #828/#837: the image runs as USER warden (uid 100), which is a real account
+// (syslog, _apt) on many hosts, so the dev CA key must be neither world-readable
+// nor granted to host uid 100 by an ACL or chown. The stacks copy it with a root
+// one-shot (ca-key-init) into a volume owned by 100:101, mode 0400.
 
-func TestGenCertsNeverWidensKeyMode(t *testing.T) {
+func TestGenCertsNeverWidensKeyOrGrantsAUID(t *testing.T) {
 	root := repoRoot(t)
 	script, err := os.ReadFile(filepath.Join(root, "scripts", "gen-certs.sh"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	s := string(script)
-	for _, want := range []string{`WARDEN_UID="${WARDEN_UID:-100}"`, `setfacl -m "u:${WARDEN_UID}:r"`, `chown "${WARDEN_UID}:${WARDEN_GID}"`} {
-		if !strings.Contains(s, want) {
-			t.Errorf("gen-certs.sh must grant the container user key access: missing %q", want)
+	for _, banned := range []string{"setfacl", "chown", "WARDEN_UID", "WARDEN_GID", "SKIP_KEY_GRANT", "docker "} {
+		for i, line := range strings.Split(s, "\n") {
+			if code := strings.TrimSpace(line); !strings.HasPrefix(code, "#") && strings.Contains(code, banned) {
+				t.Errorf("gen-certs.sh:%d must not grant another uid access to the key (%q): %s", i+1, banned, code)
+			}
 		}
+	}
+	if !strings.Contains(s, `chmod 600 "$KEY"`) {
+		t.Error("gen-certs.sh must keep the key at 0600")
 	}
 	widen := regexp.MustCompile(`chmod\s+(-\w+\s+)?(0?[0-7][0-7][4-7]|[ugoa]*[+=][rwx]*r[rwx]*\s)`)
 	for _, f := range []string{"scripts/gen-certs.sh", "scripts/recipe-isolation.sh"} {
@@ -38,7 +42,7 @@ func TestGenCertsNeverWidensKeyMode(t *testing.T) {
 				continue
 			}
 			if loc := widen.FindString(code); loc != "" && !strings.Contains(code, "chmod 600") && !strings.Contains(code, "chmod 0600") {
-				t.Errorf("%s:%d widens a file mode (%q); grant uid 100 access with an ACL or chown instead", f, i+1, loc)
+				t.Errorf("%s:%d widens a file mode (%q)", f, i+1, loc)
 			}
 		}
 	}
@@ -63,31 +67,6 @@ func TestDocsDoNotRecommendWorldReadableKey(t *testing.T) {
 				t.Errorf("%s:%d recommends a world-readable CA key: %s", f, i+1, strings.TrimSpace(line))
 			}
 		}
-	}
-}
-
-var alpinePin = regexp.MustCompile(`alpine:[0-9.]+@sha256:[0-9a-f]{64}`)
-
-func dockerfileAlpinePin(t *testing.T) string {
-	t.Helper()
-	b, err := os.ReadFile(filepath.Join(repoRoot(t), "Dockerfile"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	m := alpinePin.FindAllString(string(b), -1)
-	if len(m) == 0 {
-		t.Fatal("no digest-pinned alpine image in the Dockerfile")
-	}
-	return m[len(m)-1] // the final stage
-}
-
-func TestGenCertsImagePinMatchesDockerfile(t *testing.T) {
-	b, err := os.ReadFile(filepath.Join(repoRoot(t), "scripts", "gen-certs.sh"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := alpinePin.FindString(string(b)); got != dockerfileAlpinePin(t) {
-		t.Fatalf("gen-certs.sh CHOWN_IMAGE %q must equal the Dockerfile's final-stage pin %q", got, dockerfileAlpinePin(t))
 	}
 }
 
