@@ -43,6 +43,11 @@ type AgentChange struct {
 	// the admin API uses: a headless agent needs a svc:<name> owner.
 	Headless     *bool
 	ServiceOwner *string
+	// ServiceGroups narrows the groups a headless token carries (#818); only
+	// applied when SetServiceGroups is set, so an explicit empty list clears
+	// it. Each must be one of the agent's allowed groups.
+	ServiceGroups    []string
+	SetServiceGroups bool
 }
 
 // ReadAgentJWKFiles loads every --jwk-file: each is one public JWK object or a
@@ -164,6 +169,9 @@ func (h *agentCLI) update(ctx context.Context, id string, revision int64, change
 	}
 	if change.ServiceOwner != nil {
 		next.ServiceOwner = *change.ServiceOwner
+	}
+	if change.SetServiceGroups {
+		next.ServiceGroups = change.ServiceGroups
 	}
 	next.Revision = revision
 	got, err := h.store.Update(ctx, next, actor)

@@ -39,7 +39,7 @@ func TestTokenServiceConfig(t *testing.T) {
 		if c.TTL != 15*time.Minute || c.AssertionMaxAge != 5*time.Minute || c.ClockSkew != time.Minute ||
 			c.Session.Idle != 12*time.Hour || c.Session.Absolute != 168*time.Hour || c.EventRetention != 720*time.Hour ||
 			!reflect.DeepEqual(c.AllowedAZP, []string{"agent-harness"}) ||
-			c.RateLimit != (TokenServiceRateLimit{PerIP: "120/minute", PerAgent: "300/minute", PerUser: "30/minute", MaxInFlight: 64}) {
+			c.RateLimit != (TokenServiceRateLimit{PerIP: "120/minute", PerAgent: "300/minute", PerUser: "30/minute", PerServiceOwner: "600/minute", MaxInFlight: 64}) {
 			t.Fatalf("defaults = %+v", c)
 		}
 		prov, err := parse(tokenServiceYAML(""))
@@ -67,6 +67,7 @@ func TestTokenServiceConfig(t *testing.T) {
     perIP: 5/second
     perAgent: 10/hour
     perUser: 7/minute
+    perServiceOwner: 50/hour
     maxInFlight: 8
   eventRetention: 48h
 `)
@@ -78,7 +79,7 @@ func TestTokenServiceConfig(t *testing.T) {
 			AssertionMaxAge: 2 * time.Minute, ClockSkew: 30 * time.Second,
 			AllowedAZP:     []string{"agent-harness", "other-client"},
 			Session:        TokenServiceSession{Idle: time.Hour, Absolute: 24 * time.Hour},
-			RateLimit:      TokenServiceRateLimit{PerIP: "5/second", PerAgent: "10/hour", PerUser: "7/minute", MaxInFlight: 8},
+			RateLimit:      TokenServiceRateLimit{PerIP: "5/second", PerAgent: "10/hour", PerUser: "7/minute", PerServiceOwner: "50/hour", MaxInFlight: 8},
 			EventRetention: 48 * time.Hour,
 		}
 		if !reflect.DeepEqual(c, want) {
@@ -118,6 +119,8 @@ func TestTokenServiceConfig(t *testing.T) {
 		{"rate without a period", validTokenService + "  rateLimit:\n    perIP: '120'\n", "tokenService.rateLimit.perIP"},
 		{"rate with a bad period", validTokenService + "  rateLimit:\n    perAgent: 5/day\n", "tokenService.rateLimit.perAgent"},
 		{"rate with a zero count", validTokenService + "  rateLimit:\n    perUser: 0/minute\n", "tokenService.rateLimit.perUser"},
+		{"owner rate with a bad period", validTokenService + "  rateLimit:\n    perServiceOwner: 5/day\n", "tokenService.rateLimit.perServiceOwner"},
+		{"owner rate with a zero count", validTokenService + "  rateLimit:\n    perServiceOwner: 0/minute\n", "tokenService.rateLimit.perServiceOwner"},
 		{"maxInFlight zero", validTokenService + "  rateLimit:\n    maxInFlight: 0\n", "tokenService.rateLimit.maxInFlight"},
 		{"maxInFlight too big", validTokenService + "  rateLimit:\n    maxInFlight: 100000\n", "tokenService.rateLimit.maxInFlight"},
 		{"retention too short", validTokenService + "  eventRetention: 1h\n", "tokenService.eventRetention"},

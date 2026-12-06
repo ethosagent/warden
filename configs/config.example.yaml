@@ -433,6 +433,8 @@ tokenService:
     perIP: 120/minute
     perAgent: 300/minute
     perUser: 30/minute
+    perServiceOwner: 600/minute   # headless issuance only: one service owner (svc:<name>) across all its agents;
+                                  # a request must pass this AND perAgent
     maxInFlight: 64
   eventRetention: 720h            # how long issuance records are kept (#85)
 # Worker CA (CONTROL PLANE ONLY, read from the operator's --config file, never served to

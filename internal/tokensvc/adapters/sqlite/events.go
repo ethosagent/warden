@@ -46,9 +46,20 @@ CREATE TABLE token_event_salt (
 );
 `
 
+// EventKeyMigrationID is the migration that adds token_events.key_jkt.
+const EventKeyMigrationID = "tokensvc/0004"
+
+// migration0004 adds the thumbprint of the presenting key (#818): which of an
+// agent's registered keys signed a headless assertion. Empty for rows of other
+// grants and for rows written before the column existed. A public-key
+// thumbprint (RFC 7638), never key material.
+const migration0004 = `
+ALTER TABLE token_events ADD COLUMN key_jkt TEXT NOT NULL DEFAULT '';
+`
+
 // EventMigrations returns the cpstate migrations the event store needs.
 func EventMigrations() []cpstate.Migration {
-	return []cpstate.Migration{{ID: EventsMigrationID, SQL: migration0003}}
+	return []cpstate.Migration{{ID: EventsMigrationID, SQL: migration0003}, {ID: EventKeyMigrationID, SQL: migration0004}}
 }
 
 const saltBytes = 32
@@ -87,9 +98,9 @@ func (e *Events) Record(ctx context.Context, ev tokensvc.Event) error {
 		exp = ev.Exp.Unix()
 	}
 	if _, err := e.db.ExecContext(ctx,
-		`INSERT INTO token_events (ts, outcome, reason, agent_id, sub_hmac, sid, jti, kid, exp, scope)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		ev.TS.Unix(), ev.Outcome, string(ev.Reason), ev.AgentID, subHMAC, ev.SID, ev.JTI, ev.KID, exp, ev.Scope); err != nil {
+		`INSERT INTO token_events (ts, outcome, reason, agent_id, sub_hmac, sid, jti, kid, exp, scope, key_jkt)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		ev.TS.Unix(), ev.Outcome, string(ev.Reason), ev.AgentID, subHMAC, ev.SID, ev.JTI, ev.KID, exp, ev.Scope, ev.KeyJKT); err != nil {
 		return fmt.Errorf("tokensvc: record token event: %w", err)
 	}
 	if e.logger != nil {
@@ -100,7 +111,7 @@ func (e *Events) Record(ctx context.Context, ev tokensvc.Event) error {
 			slog.String("outcome", ev.Outcome), slog.String("reason", string(ev.Reason)),
 			slog.String("agent", ev.AgentID), slog.String("sub", subHMAC),
 			slog.String("sid", ev.SID), slog.String("jti", ev.JTI), slog.String("kid", ev.KID),
-			slog.Int64("exp", exp))
+			slog.Int64("exp", exp), slog.String("key_jkt", ev.KeyJKT))
 	}
 	return nil
 }

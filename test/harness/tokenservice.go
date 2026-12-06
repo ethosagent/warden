@@ -62,6 +62,7 @@ func WithTokenService() Option {
 // do not trip the production defaults; a scenario about the limits sets its own.
 type tokenLimits struct {
 	perIP, perAgent, perUser string
+	perServiceOwner          string
 	eventRetention           string
 	trustLoopbackProxy       bool
 }
@@ -74,6 +75,13 @@ func WithTokenRateLimit(perIP, perAgent, perUser string) Option {
 	return func(h *H) {
 		h.tokenLimits.perIP, h.tokenLimits.perAgent, h.tokenLimits.perUser = perIP, perAgent, perUser
 	}
+}
+
+// WithTokenServiceOwnerRateLimit sets tokenService.rateLimit.perServiceOwner,
+// the headless-issuance budget of one service owner across all its agents
+// ("N/second|minute|hour"; "" keeps the harness default).
+func WithTokenServiceOwnerRateLimit(perServiceOwner string) Option {
+	return func(h *H) { h.tokenLimits.perServiceOwner = perServiceOwner }
 }
 
 // WithTokenEventRetention sets tokenService.eventRetention (at least 24h).
@@ -106,7 +114,7 @@ func (h *H) tokenServiceYAML() string {
 	}
 	out := "\ntokenService:\n  enabled: true\n  issuer: " + TokenServiceIssuer + "\n" +
 		"  rateLimit:\n    perIP: " + pick(h.tokenLimits.perIP) + "\n    perAgent: " + pick(h.tokenLimits.perAgent) +
-		"\n    perUser: " + pick(h.tokenLimits.perUser) + "\n"
+		"\n    perUser: " + pick(h.tokenLimits.perUser) + "\n    perServiceOwner: " + pick(h.tokenLimits.perServiceOwner) + "\n"
 	if h.tokenLimits.eventRetention != "" {
 		out += "  eventRetention: " + h.tokenLimits.eventRetention + "\n"
 	}
@@ -131,7 +139,7 @@ type TokenAgent struct {
 // sees it. Needs WithTokenService.
 func (h *H) RegisterTokenAgent(id string, groups, scopes []string) *TokenAgent {
 	h.tb.Helper()
-	return h.registerTokenAgent(id, groups, scopes, false, "")
+	return h.registerTokenAgent(id, groups, nil, scopes, false, "")
 }
 
 // RegisterHeadlessTokenAgent is RegisterTokenAgent for an unattended machine:
@@ -139,10 +147,18 @@ func (h *H) RegisterTokenAgent(id string, groups, scopes []string) *TokenAgent {
 // (svc:<name>), so the agent can get tokens with client_credentials.
 func (h *H) RegisterHeadlessTokenAgent(id, owner string, groups, scopes []string) *TokenAgent {
 	h.tb.Helper()
-	return h.registerTokenAgent(id, groups, scopes, true, owner)
+	return h.registerTokenAgent(id, groups, nil, scopes, true, owner)
 }
 
-func (h *H) registerTokenAgent(id string, groups, scopes []string, headless bool, owner string) *TokenAgent {
+// RegisterHeadlessTokenAgentServiceGroups is RegisterHeadlessTokenAgent with
+// serviceGroups set: a headless token carries only those groups (a subset of
+// groups), while a delegated exchange is unchanged.
+func (h *H) RegisterHeadlessTokenAgentServiceGroups(id, owner string, groups, serviceGroups, scopes []string) *TokenAgent {
+	h.tb.Helper()
+	return h.registerTokenAgent(id, groups, serviceGroups, scopes, true, owner)
+}
+
+func (h *H) registerTokenAgent(id string, groups, serviceGroups, scopes []string, headless bool, owner string) *TokenAgent {
 	h.tb.Helper()
 	priv, err := signer.GenerateLocal(keys.AlgEdDSA)
 	if err != nil {
@@ -163,7 +179,7 @@ func (h *H) registerTokenAgent(id string, groups, scopes []string, headless bool
 	defer closeDB()
 	_, err = store.Create(context.Background(), agentreg.Agent{
 		ID: id, DisplayName: id, Keys: []agentreg.Key{{KID: kid, JWK: jwk}},
-		AllowedGroups: groups, AllowedScopes: scopes, HeadlessEnabled: headless, ServiceOwner: owner,
+		AllowedGroups: groups, ServiceGroups: serviceGroups, AllowedScopes: scopes, HeadlessEnabled: headless, ServiceOwner: owner,
 	}, "harness")
 	if err != nil {
 		h.tb.Fatalf("harness: register agent %s: %v", id, err)
@@ -466,6 +482,9 @@ type TokenEventRow struct {
 	KID     string
 	Exp     int64
 	Scope   string
+	// KeyJKT is the RFC 7638 thumbprint of the key that signed the assertion
+	// of a headless request; empty for other grants.
+	KeyJKT string
 }
 
 // TokenEvents reads token_events (oldest first) from the control plane's state
@@ -474,7 +493,7 @@ func (h *H) TokenEvents() []TokenEventRow {
 	h.tb.Helper()
 	db := h.openStateReadOnly()
 	defer func() { _ = db.Close() }()
-	rows, err := db.SQL().Query(`SELECT id, ts, outcome, reason, agent_id, sub_hmac, sid, jti, kid, exp, scope FROM token_events ORDER BY id`)
+	rows, err := db.SQL().Query(`SELECT id, ts, outcome, reason, agent_id, sub_hmac, sid, jti, kid, exp, scope, key_jkt FROM token_events ORDER BY id`)
 	if err != nil {
 		h.tb.Fatalf("harness: read token_events: %v", err)
 	}
@@ -482,7 +501,7 @@ func (h *H) TokenEvents() []TokenEventRow {
 	var out []TokenEventRow
 	for rows.Next() {
 		var r TokenEventRow
-		if err := rows.Scan(&r.ID, &r.TS, &r.Outcome, &r.Reason, &r.AgentID, &r.SubHMAC, &r.SID, &r.JTI, &r.KID, &r.Exp, &r.Scope); err != nil {
+		if err := rows.Scan(&r.ID, &r.TS, &r.Outcome, &r.Reason, &r.AgentID, &r.SubHMAC, &r.SID, &r.JTI, &r.KID, &r.Exp, &r.Scope, &r.KeyJKT); err != nil {
 			h.tb.Fatalf("harness: scan a token_events row: %v", err)
 		}
 		out = append(out, r)
@@ -515,4 +534,52 @@ func (h *H) openStateReadOnly() *cpstate.DB {
 		h.tb.Fatalf("harness: open the state db: %v", err)
 	}
 	return db
+}
+
+// JKT is the RFC 7638 thumbprint of the key this TokenAgent signs with, as the
+// registry computes it.
+func (a *TokenAgent) JKT() string {
+	a.h.tb.Helper()
+	j, err := keys.PublicJWK(a.priv.Public(), keys.AlgEdDSA)
+	if err != nil {
+		a.h.tb.Fatalf("harness: encode the agent key: %v", err)
+	}
+	tp, err := keys.Thumbprint(j)
+	if err != nil {
+		a.h.tb.Fatalf("harness: thumbprint the agent key: %v", err)
+	}
+	return tp
+}
+
+// AddKey registers a second key for the agent (a rotation window holds two) and
+// returns a TokenAgent for the same agent id that signs with the new key, once
+// the control plane has applied it. Advance the clock until the change shows.
+func (a *TokenAgent) AddKey() *TokenAgent {
+	a.h.tb.Helper()
+	priv, err := signer.GenerateLocal(keys.AlgEdDSA)
+	if err != nil {
+		a.h.tb.Fatalf("harness: generate an agent key: %v", err)
+	}
+	pub, ok := priv.Public().(ed25519.PublicKey)
+	if !ok {
+		a.h.tb.Fatal("harness: the agent key is not Ed25519")
+	}
+	kid := a.ID + "-key-2"
+	jwk, err := json.Marshal(map[string]string{
+		"kty": "OKP", "crv": "Ed25519", "kid": kid, "x": base64.RawURLEncoding.EncodeToString(pub),
+	})
+	if err != nil {
+		a.h.tb.Fatalf("harness: encode an agent key: %v", err)
+	}
+	store, closeDB := a.h.agentStore()
+	defer closeDB()
+	cur, err := store.Get(context.Background(), a.ID)
+	if err != nil {
+		a.h.tb.Fatalf("harness: read agent %s: %v", a.ID, err)
+	}
+	cur.Keys = append(cur.Keys, agentreg.Key{KID: kid, JWK: jwk})
+	if _, err := store.Update(context.Background(), cur, "harness"); err != nil {
+		a.h.tb.Fatalf("harness: add a key to agent %s: %v", a.ID, err)
+	}
+	return &TokenAgent{ID: a.ID, KID: kid, h: a.h, priv: priv}
 }

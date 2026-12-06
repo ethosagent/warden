@@ -9,6 +9,8 @@ import "github.com/ethosagent/warden/internal/cpstate"
 const (
 	MigrationID      = "agents/0001"
 	CertsMigrationID = "agents/0003"
+	// ServiceGroupsMigrationID adds agents.service_groups_json (#818).
+	ServiceGroupsMigrationID = "agents/0004"
 )
 
 // migration0001 creates the registry. Values are validated in Go, not with
@@ -67,9 +69,16 @@ CREATE TABLE agent_certs (
 CREATE INDEX idx_agent_certs_agent ON agent_certs (agent_id);
 `
 
+// migration0004 adds serviceGroups (#818): the groups a headless token
+// carries. The default '[]' is "unset", so every existing agent keeps carrying
+// all its allowed groups.
+const migration0004 = `
+ALTER TABLE agents ADD COLUMN service_groups_json TEXT NOT NULL DEFAULT '[]';
+`
+
 // Migrations returns the cpstate migrations the registry needs. The control
 // plane registers them in StateMigrations so every opener of warden-cp.db
 // (the server, the harness, the offline CLIs) passes the downgrade guard.
 func Migrations() []cpstate.Migration {
-	return []cpstate.Migration{{ID: MigrationID, SQL: migration0001}, {ID: MigrationID0002, SQL: migration0002}, {ID: CertsMigrationID, SQL: migration0003}}
+	return []cpstate.Migration{{ID: MigrationID, SQL: migration0001}, {ID: MigrationID0002, SQL: migration0002}, {ID: CertsMigrationID, SQL: migration0003}, {ID: ServiceGroupsMigrationID, SQL: migration0004}}
 }

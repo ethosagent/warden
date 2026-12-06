@@ -118,3 +118,66 @@ func TestApprovalsAgentsHeadless(t *testing.T) {
 		t.Fatal("headless is still on after an edit without it")
 	}
 }
+
+// TestAgentsServiceGroupsAPI: serviceGroups round-trips through the admin API,
+// must be a subset of allowedGroups (the 400 names serviceGroups[i]), is
+// replaced by every edit, and is named in the audit row's changed list.
+func TestAgentsServiceGroupsAPI(t *testing.T) {
+	e := newOIDCAuditEnv(t)
+	admin := e.session(t, groupAdmin)
+	jwk := string(agentregtest.Ed25519JWK(t, "sg1"))
+	body := func(sg string) string {
+		return `{"displayName":"A","keys":[` + jwk + `],"allowedGroups":["eng","ops"],"headlessEnabled":true,"serviceOwner":"svc:t"` + sg + `}`
+	}
+	rec := e.send(admin, "", http.MethodPost, agentsAPIPath, strings.Replace(body(`,"serviceGroups":["ops"]`), `"displayName":"A"`, `"id":"sg-bot","displayName":"A"`, 1))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create = %d %s", rec.Code, rec.Body)
+	}
+	if v := decodeAgent(t, rec); len(v.ServiceGroups) != 1 || v.ServiceGroups[0] != "ops" {
+		t.Fatalf("view = %+v", v)
+	}
+	rec = e.send(admin, "", http.MethodPut, agentsAPIPath+"/sg-bot", body(`,"serviceGroups":["ops","root"]`), "If-Match", `"r1"`)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "serviceGroups[1]") {
+		t.Fatalf("superset = %d %s, want 400 naming serviceGroups[1]", rec.Code, rec.Body)
+	}
+	// An edit that leaves it out clears it: every field is replaced.
+	rec = e.send(admin, "", http.MethodPut, agentsAPIPath+"/sg-bot", body(""), "If-Match", `"r1"`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("edit = %d %s", rec.Code, rec.Body)
+	}
+	if v := decodeAgent(t, rec); len(v.ServiceGroups) != 0 {
+		t.Fatalf("view after an edit without it = %+v", v)
+	}
+	if r := lastRow(t, e, 3); r.Details[adminaudit.DetailChanged] != "serviceGroups" {
+		t.Fatalf("edit row = %+v, want changed=serviceGroups", r.Details)
+	}
+}
+
+// TestApprovalsAgentsServiceGroups: with approvals on, widening a headless
+// machine's effective groups is held; narrowing applies directly.
+func TestApprovalsAgentsServiceGroups(t *testing.T) {
+	e := newDraftEnv(t, nil)
+	jwk := string(agentregtest.Ed25519JWK(t, "sg2"))
+	d := e.heldBy(t, e.do("admin", http.MethodPost, agentPathBase, agentJSON(t, "bot", "sg2", "devs")), "agents", approvals.CodeAgentCreated)
+	if rec := e.approveTarget(t, "admin2", d.ID); rec.Code != http.StatusOK {
+		t.Fatalf("approve registration = %d %s", rec.Code, rec.Body.String())
+	}
+	edit := func(groups, sg string) string {
+		return `{"displayName":"Agent bot","keys":[` + jwk + `],"allowedGroups":[` + groups + `],"headlessEnabled":true,"serviceOwner":"svc:team-a"` + sg + `}`
+	}
+	h := e.heldBy(t, e.do("admin", http.MethodPut, agentPathBase+"/bot", edit(`"devs","ops"`, `,"serviceGroups":["devs"]`), agentRev(e.agent(t, "bot").Revision)...), "agents", approvals.CodeAgentHeadlessEnabled)
+	if rec := e.approveTarget(t, "admin2", h.ID); rec.Code != http.StatusOK {
+		t.Fatalf("approve headless = %d %s", rec.Code, rec.Body.String())
+	}
+	if got := e.agent(t, "bot"); len(got.ServiceGroups) != 1 || got.ServiceGroups[0] != "devs" {
+		t.Fatalf("the approved draft lost serviceGroups: %+v", got)
+	}
+	// Widening the machine's groups from [devs] to [devs ops] is held.
+	w := e.heldBy(t, e.do("admin", http.MethodPut, agentPathBase+"/bot", edit(`"devs","ops"`, `,"serviceGroups":["devs","ops"]`), agentRev(e.agent(t, "bot").Revision)...), "agents", approvals.CodeAgentGroupAdded)
+	if got := e.agent(t, "bot"); len(got.ServiceGroups) != 1 {
+		t.Fatalf("a held widening was applied: %+v", got)
+	}
+	_ = w
+	// Dropping serviceGroups would widen to all allowed groups: held. Narrowing is not.
+	e.heldBy(t, e.do("admin", http.MethodPut, agentPathBase+"/bot", edit(`"devs","ops"`, ``), agentRev(e.agent(t, "bot").Revision)...), "agents", approvals.CodeAgentGroupAdded)
+}

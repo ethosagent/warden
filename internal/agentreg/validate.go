@@ -81,6 +81,21 @@ func Validate(a Agent) (Agent, error) {
 		return Agent{}, Invalid("allowed_groups", "an active agent needs at least one group")
 	}
 	out.AllowedGroups = groups
+	sg, err := normalizeGroupList("service_groups", a.ServiceGroups)
+	if err != nil {
+		return Agent{}, err
+	}
+	// A machine can hold only groups the agent is registered for: a superset
+	// would let an unattended token carry a group no admin delegated.
+	for i, g := range sg {
+		if !slices.Contains(groups, g) {
+			return Agent{}, Invalid(fmt.Sprintf("service_groups[%d]", i), "must be one of allowed_groups")
+		}
+	}
+	if len(sg) == 0 {
+		sg = nil
+	}
+	out.ServiceGroups = sg
 	scopes, err := normalizeScopes(a.AllowedScopes)
 	if err != nil {
 		return Agent{}, err
@@ -172,24 +187,27 @@ func NormalizeCertThumbprint(s string) (string, bool) {
 // normalizeGroups canonicalizes allowed_groups through the one rule policy
 // groups use (config.NormalizeGroups) and names the first bad entry, which
 // that function's error does not carry as a field path.
-func normalizeGroups(in []string) ([]string, error) {
+func normalizeGroups(in []string) ([]string, error) { return normalizeGroupList("allowed_groups", in) }
+
+// normalizeGroupList is normalizeGroups for the named group-list field.
+func normalizeGroupList(field string, in []string) ([]string, error) {
 	if len(in) > config.MaxPrincipals {
-		return nil, Invalid("allowed_groups", fmt.Sprintf("at most %d values", config.MaxPrincipals))
+		return nil, Invalid(field, fmt.Sprintf("at most %d values", config.MaxPrincipals))
 	}
 	for i, g := range in {
 		g = strings.TrimSpace(g)
 		switch {
 		case g == "":
-			return nil, Invalid(fmt.Sprintf("allowed_groups[%d]", i), "must not be empty")
+			return nil, Invalid(fmt.Sprintf("%s[%d]", field, i), "must not be empty")
 		case len(g) > config.MaxPrincipalBytes:
-			return nil, Invalid(fmt.Sprintf("allowed_groups[%d]", i), fmt.Sprintf("must be at most %d bytes", config.MaxPrincipalBytes))
+			return nil, Invalid(fmt.Sprintf("%s[%d]", field, i), fmt.Sprintf("must be at most %d bytes", config.MaxPrincipalBytes))
 		case !utf8.ValidString(g):
-			return nil, Invalid(fmt.Sprintf("allowed_groups[%d]", i), "must be valid UTF-8")
+			return nil, Invalid(fmt.Sprintf("%s[%d]", field, i), "must be valid UTF-8")
 		}
 	}
 	out, err := config.NormalizeGroups(in)
 	if err != nil {
-		return nil, Invalid("allowed_groups", "not a valid group list")
+		return nil, Invalid(field, "not a valid group list")
 	}
 	return out, nil
 }

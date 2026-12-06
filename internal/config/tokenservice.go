@@ -28,8 +28,13 @@ const (
 	DefaultTokenServiceRatePerIP       = "120/minute"
 	DefaultTokenServiceRatePerAgent    = "300/minute"
 	DefaultTokenServiceRatePerUser     = "30/minute"
-	DefaultTokenServiceMaxInFlight     = 64
-	DefaultTokenServiceEventRetention  = 720 * time.Hour
+	// DefaultTokenServiceRatePerServiceOwner bounds headless issuance per
+	// service principal across all its agents: twice the per-agent default, so
+	// a lone agent is never limited by it but an owner with three or more
+	// busy machines is.
+	DefaultTokenServiceRatePerServiceOwner = "600/minute"
+	DefaultTokenServiceMaxInFlight         = 64
+	DefaultTokenServiceEventRetention      = 720 * time.Hour
 
 	// MaxTokenServiceMaxInFlight bounds rateLimit.maxInFlight so a typo cannot
 	// make the cap meaningless.
@@ -91,6 +96,10 @@ type TokenServiceSession struct {
 // "N/minute" or "N/hour", the grammar of a policy rate limit.
 type TokenServiceRateLimit struct {
 	PerIP, PerAgent, PerUser string
+	// PerServiceOwner is the headless-issuance budget of one service owner
+	// (svc:<name>) across every agent it owns. A headless request must pass it
+	// and PerAgent.
+	PerServiceOwner string
 	// MaxInFlight caps concurrent exchanges.
 	MaxInFlight int
 }
@@ -112,6 +121,7 @@ type rawTokenService struct {
 		PerIP       string `yaml:"perIP"`
 		PerAgent    string `yaml:"perAgent"`
 		PerUser     string `yaml:"perUser"`
+		PerOwner    string `yaml:"perServiceOwner"`
 		MaxInFlight *int   `yaml:"maxInFlight"`
 	} `yaml:"rateLimit"`
 	EventRetention string `yaml:"eventRetention"`
@@ -135,7 +145,7 @@ func parseTokenService(r *rawTokenService) (TokenServiceConfig, error) {
 		Session:         TokenServiceSession{Idle: DefaultTokenServiceSessionIdle, Absolute: DefaultTokenServiceSessionAbsolute},
 		RateLimit: TokenServiceRateLimit{
 			PerIP: DefaultTokenServiceRatePerIP, PerAgent: DefaultTokenServiceRatePerAgent,
-			PerUser: DefaultTokenServiceRatePerUser, MaxInFlight: DefaultTokenServiceMaxInFlight,
+			PerUser: DefaultTokenServiceRatePerUser, PerServiceOwner: DefaultTokenServiceRatePerServiceOwner, MaxInFlight: DefaultTokenServiceMaxInFlight,
 		},
 		EventRetention: DefaultTokenServiceEventRetention,
 	}
@@ -170,7 +180,7 @@ func parseTokenService(r *rawTokenService) (TokenServiceConfig, error) {
 	for _, rl := range []struct {
 		raw string
 		dst *string
-	}{{r.RateLimit.PerIP, &c.RateLimit.PerIP}, {r.RateLimit.PerAgent, &c.RateLimit.PerAgent}, {r.RateLimit.PerUser, &c.RateLimit.PerUser}} {
+	}{{r.RateLimit.PerIP, &c.RateLimit.PerIP}, {r.RateLimit.PerAgent, &c.RateLimit.PerAgent}, {r.RateLimit.PerUser, &c.RateLimit.PerUser}, {r.RateLimit.PerOwner, &c.RateLimit.PerServiceOwner}} {
 		if v := strings.TrimSpace(rl.raw); v != "" {
 			*rl.dst = v
 		}
@@ -217,6 +227,7 @@ func validateTokenService(c TokenServiceConfig) error {
 		{"tokenService.rateLimit.perIP", c.RateLimit.PerIP},
 		{"tokenService.rateLimit.perAgent", c.RateLimit.PerAgent},
 		{"tokenService.rateLimit.perUser", c.RateLimit.PerUser},
+		{"tokenService.rateLimit.perServiceOwner", c.RateLimit.PerServiceOwner},
 	} {
 		if err := validateTokenServiceRate(rl.key, rl.val); err != nil {
 			return err

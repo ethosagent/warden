@@ -236,6 +236,9 @@ func changedFields(before, after agentreg.Agent) []string {
 	if before.ServiceOwner != after.ServiceOwner {
 		out = append(out, "serviceOwner")
 	}
+	if g, r := setDiff(before.ServiceGroups, after.ServiceGroups); len(g)+len(r) > 0 {
+		out = append(out, "serviceGroups")
+	}
 	return out
 }
 

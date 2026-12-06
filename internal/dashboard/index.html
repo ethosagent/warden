@@ -2900,6 +2900,7 @@ async function agSave(){
   const body={id:id,displayName:document.getElementById('ag-name').value.trim(),keys:keys,
     allowedGroups:agSplit(document.getElementById('ag-groups').value),allowedScopes:agSplit(document.getElementById('ag-scopes').value),
     headlessEnabled:document.getElementById('ag-headless').checked,serviceOwner:document.getElementById('ag-owner').value.trim(),
+    serviceGroups:(e&&e.serviceGroups)||[], /* kept as stored: the form has no field for it (set it through the API or CLI) */
     certThumbprints:certsTrusted,revokedCertThumbprints:certsRevoked};
   const btn=document.getElementById('ag-save'); btn.disabled=true;
   let r=null;

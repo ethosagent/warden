@@ -105,6 +105,7 @@ tokenService:
     perIP: 120/minute      # default 120/minute, before the request is parsed
     perAgent: 300/minute   # default 300/minute, charged after the assertion verifies
     perUser: 30/minute     # default 30/minute, charged after the ID token verifies
+    perServiceOwner: 600/minute   # default 600/minute, headless issuance only, per service owner
     maxInFlight: 64        # default 64, range 1-10000, concurrent exchanges
   eventRetention: 720h     # default 720h, minimum 24h, how long token_events rows are kept
 ```
@@ -118,7 +119,7 @@ tokenService:
 | `clockSkew` | Leeway on the assertion's `exp`, `iat` and `nbf`. |
 | `allowedAZP` | Only ID tokens whose `azp` is in this list can be exchanged. It narrows `identity.allowedAZP` for this endpoint, so a token minted for another client is refused. |
 | `session.idle`, `session.absolute` | A token session (one user, one IdP, one agent) is reused until it has been idle for `idle`, is `absolute` old, or is revoked. A new `sid` then starts. |
-| `rateLimit.perIP`, `perAgent`, `perUser` | `N/second`, `N/minute` or `N/hour`. See [rate limits](#rate-limits). |
+| `rateLimit.perIP`, `perAgent`, `perUser`, `perServiceOwner` | `N/second`, `N/minute` or `N/hour`. See [rate limits](#rate-limits). |
 | `rateLimit.maxInFlight` | Concurrent exchanges the control plane handles; the next is answered `429`. |
 | `eventRetention` | Age at which issuance records are pruned. |
 
@@ -313,7 +314,7 @@ differs is who it is about:
 | `sub` | the agent's **service owner**, a `svc:<name>` principal (for example `svc:team-payments`) |
 | `act.sub` | the registry agent id |
 | `idp_iss` | `urn:warden:service-principal`, which is not a URL and never equals `identity.issuer` |
-| `groups` | **all** of the agent's registered `allowedGroups` (the machine is a member of every one) |
+| `groups` | the agent's `serviceGroups` when set, else **all** of its registered `allowedGroups` (the machine is a member of every one). See [serviceGroups](#servicegroups-a-narrower-machine) |
 | `email`, `email_verified` | never set: a service principal has no email |
 
 A `svc:` subject cannot collide with an IdP subject: registration refuses a service owner that
@@ -335,6 +336,29 @@ change held for a second admin (`agent.headless_enabled`); turning it off applie
 admin audit row records `headless=enabled|disabled` and lists `headlessEnabled` or
 `serviceOwner` in `changed`; the owner's name is never in a detail value.
 
+### serviceGroups: a narrower machine
+
+An unattended machine often needs fewer groups than the users who delegate to its agent. Set
+`serviceGroups` on the agent (`POST`/`PUT /dashboard/api/agents`, or `--service-groups` on
+`warden control-plane agent register|update`) and a headless token carries **only** those
+groups. Rules:
+
+- It must be a subset of `allowedGroups`, compared exactly like them (case-sensitive, trimmed).
+  A group that is not in `allowedGroups` is refused at registration or update
+  (`400`, `field: "serviceGroups[i]"`), and shrinking `allowedGroups` below `serviceGroups` is
+  refused the same way. The token service re-checks on every issuance and refuses a stored row
+  that breaks the rule (`unauthorized_client`, `headless_not_enabled`) rather than minting a group
+  nobody delegated.
+- Unset (absent or empty) keeps today's behaviour: the token carries all of `allowedGroups`.
+- It applies to headless tokens only. A delegated exchange of the same agent is unchanged: its
+  groups come from the user.
+- Like the other headless fields it is replaced by every edit, so an edit that leaves it out
+  clears it (the machine then carries all `allowedGroups`). With console approvals on, an edit
+  that adds a group to a headless machine's effective set (including clearing `serviceGroups`,
+  which widens it back to all of `allowedGroups`) is held for a second admin
+  (`agent.group_added`); narrowing applies directly. `serviceGroups` appears in `changed` of the
+  admin audit row.
+
 **Kill switches** compose with what exists:
 
 - **Block the service owner** on the user block list (`svc:team-payments` by `sub`): every
@@ -345,11 +369,28 @@ admin audit row records `headless=enabled|disabled` and lists `headlessEnabled` 
 - **Switch headless off**: `unauthorized_client`, `headless_not_enabled`, for that agent only.
 
 Everything after the machine authenticates is shared with the exchange: the 15-minute TTL, the
-per-agent rate limit (`tokenService.rateLimit.perAgent`), scope rules, the closed reason enum,
+per-agent rate limit (`tokenService.rateLimit.perAgent`) plus a per-owner budget (below), scope rules, the closed reason enum,
 the metrics and the `token_events` rows (the row's `sub_hmac` is the service owner's, and the
 `idp_iss` of a headless row is `urn:warden:service-principal`). A headless token has no
 upstream proof, so it is not capped by one and an old session revoke does not stop a new one:
 the block list and the registry are the kill switches.
+
+**Per-owner budget.** Several agents can share one service owner, so a headless request must
+pass two budgets: the agent's (`rateLimit.perAgent`) and its service owner's
+(`rateLimit.perServiceOwner`, default `600/minute`), which all the owner's machines spend
+together. The default is twice the per-agent default: one machine is never limited by it, but an
+owner with three or more busy machines is. Raise it for a large fleet, or lower it to bound what a
+single service principal can mint. The owner budget is charged only after the assertion verified,
+the agent is active and headless is on for it (a forged assertion or a switched-off agent cannot
+spend it), and a refusal is `429 rate_limited` with `Retry-After`, recorded like any other denial.
+If the limiter ever errors, the request is denied the same way: an unreadable budget is never
+unlimited.
+
+**Which key signed.** An agent has one or two registered keys. Every `token_events` row of a
+headless request (issued or denied after the assertion verified) records `key_jkt`, the RFC 7638
+thumbprint of the key that verified the assertion, and the log line carries it too. It is a
+public-key thumbprint only; empty for an exchange. An audit can tell which of the two keys was in
+use during a rotation.
 
 Not part of this grant: it takes no `subject_token` or `subject_token_type` (refused as
 `unsupported_parameter`) and any `Authorization` header is still refused. With the control
@@ -473,7 +514,7 @@ finally the signature. An error in the block store is `503`, never an allow.
 
 ## Rate limits
 
-Three limits and one cap protect the endpoint. They run in this order, and each
+Four limits and one cap protect the endpoint. They run in this order, and each
 answers `429` with an integer `Retry-After`:
 
 | Limit | Default | Charged |
@@ -482,6 +523,7 @@ answers `429` with an integer `Retry-After`:
 | `rateLimit.maxInFlight` | 64 | before the body is read; the over-cap request gets `Retry-After: 1` |
 | `rateLimit.perAgent` | 300/minute | only after the assertion verifies |
 | `rateLimit.perUser` | 30/minute, keyed on IdP issuer and `sub` | only after the ID token verifies |
+| `rateLimit.perServiceOwner` | 600/minute, keyed on the service owner | headless grant only, after the agent is found enabled for headless issuance; in addition to `perAgent` |
 
 Because the per-agent and per-user buckets are charged only after verification, an
 attacker who forges an `iss` cannot spend a real agent's or user's budget. The
@@ -506,7 +548,7 @@ which is for admin actions. Instead:
 - **`token_events` table.** Every outcome after the assertion verified, issued or
   denied, writes one row in `<state-dir>/warden-cp.db`: `id`, `ts`, `outcome`
   (`issued` or `denied`), `reason`, `agent_id`, `sub_hmac`, `sid`, `jti`, `kid`,
-  `exp`, `scope`. The user is a pseudonym: `sub_hmac` is HMAC-SHA256 of the IdP
+  `exp`, `scope`, `key_jkt` (headless requests only, see above). The user is a pseudonym: `sub_hmac` is HMAC-SHA256 of the IdP
   issuer and `sub` under a per-control-plane salt kept in the same database. It
   correlates one user's rows and keeps the subject out of the log, but a reader of
   the database also holds the salt, and the salt never rotates. Rows older than
@@ -514,8 +556,8 @@ which is for admin actions. Instead:
   `503 event_store_unavailable` and **no token is released**. If the row for a denial
   cannot be written, the denial still stands and `token_event_record_failed` is logged.
 - **A log line per outcome.** `msg=token_exchange schema=warden.token.v1` with
-  `outcome`, `reason`, `agent`, `sub` (the pseudonym), `sid`, `jti`, `kid` and
-  `exp`, written only for a row that exists.
+  `outcome`, `reason`, `agent`, `sub` (the pseudonym), `sid`, `jti`, `kid`,
+  `exp` and `key_jkt`, written only for a row that exists.
 - **Unauthenticated failures** (a bad assertion, a malformed request) write no row.
   They log `token_exchange_unauthenticated` with the reason and client IP, at most
   once per reason and IP per minute, and count in the metric below.

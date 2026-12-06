@@ -384,11 +384,14 @@ func TestNoDeleteOfAgents(t *testing.T) {
 
 func TestMigrationsDeclareTheRegistryTables(t *testing.T) {
 	migs := sqlite.Migrations()
-	if len(migs) != 3 || migs[0].ID != "agents/0001" || migs[1].ID != "agents/0002" || migs[0].Optional || migs[1].Optional {
+	if len(migs) != 4 || migs[0].ID != "agents/0001" || migs[1].ID != "agents/0002" || migs[0].Optional || migs[1].Optional {
 		t.Fatalf("Migrations() = %+v", migs)
 	}
 	if migs[2].ID != "agents/0003" || migs[2].Optional {
 		t.Fatalf("the machine certificate migration = %+v", migs[2])
+	}
+	if migs[3].ID != "agents/0004" || migs[3].Optional {
+		t.Fatalf("the service groups migration = %+v", migs[3])
 	}
 }
 
@@ -502,5 +505,52 @@ func TestStore_SyncErrorDropsCache(t *testing.T) {
 	fail.Store(false)
 	if err := s.Sync(ctx); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// serviceGroups is optional, survives create, update and a reopen, and an
+// existing agent (migration default) has none.
+func TestStore_ServiceGroupsRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "warden-cp.db")
+	db, err := cpstate.Open(ctx, path, sqlite.Migrations())
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := sqlite.New(db)
+	plain, err := st.Create(ctx, newAgent(t, "plain"), actor)
+	if err != nil || plain.ServiceGroups != nil {
+		t.Fatalf("a new agent has service groups %v, %v; want none", plain.ServiceGroups, err)
+	}
+	a := newAgent(t, "narrow")
+	a.AllowedGroups = []string{"eng", "ops"}
+	a.ServiceGroups = []string{"ops"}
+	got, err := st.Create(ctx, a, actor)
+	if err != nil || len(got.ServiceGroups) != 1 || got.ServiceGroups[0] != "ops" {
+		t.Fatalf("create = %+v, %v", got, err)
+	}
+	superset := got
+	superset.ServiceGroups = []string{"ops", "root"}
+	if _, err := st.Update(ctx, superset, actor); !errors.Is(err, agentreg.ErrInvalid) {
+		t.Fatalf("a superset update = %v, want ErrInvalid", err)
+	}
+	if again, _ := st.Get(ctx, "narrow"); again.Revision != got.Revision || again.ServiceGroups[0] != "ops" {
+		t.Fatalf("a refused update changed the agent: %+v", again)
+	}
+	_ = db.Close()
+	db, err = cpstate.Open(ctx, path, sqlite.Migrations())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	st = sqlite.New(db)
+	re, err := st.Get(ctx, "narrow")
+	if err != nil || len(re.ServiceGroups) != 1 || re.ServiceGroups[0] != "ops" {
+		t.Fatalf("after reopen = %+v, %v", re, err)
+	}
+	re.ServiceGroups = nil
+	cleared, err := st.Update(ctx, re, actor)
+	if err != nil || cleared.ServiceGroups != nil {
+		t.Fatalf("clearing = %+v, %v", cleared, err)
 	}
 }

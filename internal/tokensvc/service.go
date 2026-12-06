@@ -94,6 +94,11 @@ type Config struct {
 	// everything. A refusal is a 429 rate_limited and is recorded like any
 	// other outcome after the assertion verified.
 	AgentLimiter, UserLimiter ratelimit.RateLimiter
+	// OwnerLimiter limits headless issuance per service owner across all the
+	// agents it owns, on top of AgentLimiter: a headless request must pass
+	// both. It is charged after the agent is re-read and found enabled for
+	// headless issuance. A limiter error denies. nil allows everything.
+	OwnerLimiter OwnerLimiter
 	// Recorder stores one Event per issued token and per denial after the
 	// assertion verified, before Exchange returns. When it fails the exchange
 	// answers event_store_unavailable and no token is released. nil records
@@ -272,6 +277,7 @@ func (s *Service) observe(ctx context.Context, decide func(st *exchangeState) (*
 		err = s.record(ctx, &st, Event{
 			Outcome: OutcomeIssued, AgentID: issued.Agent, IdPIss: st.idpIss, Sub: issued.Sub,
 			SID: issued.SID, JTI: issued.JTI, KID: issued.KID, Exp: issued.Exp, Scope: issued.Scope,
+			KeyJKT: st.keyJKT,
 		})
 		if err != nil {
 			issued = nil
@@ -288,7 +294,7 @@ func (s *Service) observe(ctx context.Context, decide func(st *exchangeState) (*
 				// who gets the denial either way; the failure is logged here,
 				// without the store's error text, once per reason per minute.
 				if rerr := s.record(ctx, &st, Event{
-					Outcome: OutcomeDenied, Reason: te.Reason, AgentID: verifiedAgent(&st), IdPIss: st.idpIss, Sub: st.sub,
+					Outcome: OutcomeDenied, Reason: te.Reason, AgentID: verifiedAgent(&st), IdPIss: st.idpIss, Sub: st.sub, KeyJKT: st.keyJKT,
 				}); rerr != nil {
 					s.warnRecordFailed(te.Reason, rerr)
 				}
@@ -336,6 +342,9 @@ type exchangeState struct {
 	verified bool
 	idpIss   string
 	sub      string
+	// keyJKT is the RFC 7638 thumbprint of the key that verified a headless
+	// assertion; empty for other grants.
+	keyJKT string
 }
 
 func verifiedAgent(st *exchangeState) string {

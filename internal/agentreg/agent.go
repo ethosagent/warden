@@ -89,6 +89,12 @@ type Agent struct {
 	// AllowedGroups are the user groups that may delegate to this agent,
 	// normalized like policy rule groups. Non-empty for an active agent.
 	AllowedGroups []string `json:"allowed_groups,omitempty"`
+	// ServiceGroups, when non-empty, are the only groups a headless token
+	// carries (an unattended machine may hold fewer groups than the agent's
+	// delegated users). Always a subset of AllowedGroups, enforced by Validate.
+	// Empty means the headless token carries all AllowedGroups. It never
+	// affects a delegated (token exchange) token.
+	ServiceGroups []string `json:"service_groups,omitempty"`
 	// AllowedScopes are the scopes a delegation to this agent may carry.
 	AllowedScopes []string `json:"allowed_scopes,omitempty"`
 	// HeadlessEnabled lets the agent obtain Warden tokens with no human login
