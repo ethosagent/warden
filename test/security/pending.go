@@ -47,8 +47,8 @@ type Exclusion struct {
 // reason that names its covering tests.
 var exclusions = []Exclusion{{
 	Item: CoverToken("cert_invalid"),
-	Reason: "tls_client_auth (tokenService.headlessMTLS) needs the control plane's TLS listener to receive a client " +
-		"certificate chained to a machine CA; this suite's stack posts plain requests and runs the feature off. " +
+	Reason: "tls_client_auth (tokenService.headlessMTLS) needs the feature on and a machine CA bundle the client " +
+		"certificate chains to; this suite's stack does not boot tokenService.headlessMTLS or a machine CA. " +
 		"The reasons cert_invalid, cert_revoked and cert_client_mismatch are covered by " +
 		"internal/tokensvc/clientcert_test.go (TestHeadlessMTLSRefusals) and the L1 scenario token_headless_mtls " +
 		"(test/scenarios/token_headless_mtls.go), which presents real certificates over TLS",

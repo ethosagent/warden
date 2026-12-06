@@ -127,8 +127,9 @@
 // The token endpoint's warden_cp_tokens_denied_total counter has no exposition
 // yet, so these cases pin a refusal through its token_events row or, when no row
 // can be written, the token_exchange_denied log line.
-// pending.go is empty; two token reasons are excluded with the unit tests that
-// cover them.
+// pending.go is empty; some token reasons (block_store_unavailable,
+// verifier_misconfigured and the mTLS cert_invalid, cert_revoked and
+// cert_client_mismatch) are excluded with the unit tests that cover them.
 //
 // # The gate canary
 //
