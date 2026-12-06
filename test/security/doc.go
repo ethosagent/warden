@@ -91,8 +91,10 @@
 // at skew minus 2 minutes, on a skew-300 stack, because the proxy re-checks
 // tunnel expiry on the real clock. Token-endpoint refusals before the client
 // assertion verifies have no token_events row: they are pinned through the
-// CP's debug-level token_exchange_denied line (Case.Unverified), and the
-// TokenEdge.Metrics.Denied counter is not asserted. The 403 identity_required
+// CP's debug-level token_exchange_denied line (Case.Unverified). Every
+// token-path case also reads warden_cp_tokens_denied_total through
+// Server.TokenMetrics: a refusal raises its reason by one and no other reason
+// moves, an issued case raises none. The 403 identity_required
 // shape of a terminated or MCP request is pinned through a malformed
 // X-Warden-Identity next to a valid CONNECT token; the mid-tunnel binding loss
 // shape is pinned in internal/proxy (TestIdentityRequireMode/rebind_ends_tunnel).

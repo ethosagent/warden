@@ -1762,6 +1762,7 @@ fails when the two differ.
 | `/dashboard/api/settings` | POST | editor | `settings.write` | `none` |
 | `/dashboard/api/settings` | PUT | editor | `settings.write` | `none` |
 | `/dashboard/api/setup` | GET | viewer | `setup.read` | `none` |
+| `/dashboard/api/token-service` | GET | viewer | `token_service.read` | `none` |
 | `/dashboard/api/token-sessions` | GET | admin | `token_sessions.read` | `none` |
 | `/dashboard/api/token-sessions/revoke` | POST | admin | `token_sessions.revoke_all` | `none` |
 | `/dashboard/api/token-sessions/{sid}/revoke` | POST | admin | `token_sessions.revoke` | `none` |

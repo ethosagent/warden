@@ -1271,6 +1271,16 @@ NODE_EXTRA_CA_CERTS=/certs/proxy-ca.crt</code><button class="copy" onclick="copy
         </div>
       </div>
 
+      <!-- Token service totals (#726): issued and denied counters of this control plane replica. loadTokenSummary
+           hides the card when the API answers 404 (tokenService is off, or this is a worker dashboard). Counts only. -->
+      <div class="card" id="tsum-card" style="margin-bottom:16px; display:none">
+        <div class="card-head"><h3>Token service</h3><span class="sub" id="tsum-status"></span></div>
+        <div class="card-pad">
+          <div class="note" style="margin-bottom:10px">Totals for this control plane replica since it started; a restart resets them. Denials before the client assertion verified have no issuance record, so the denied total can exceed the records.</div>
+          <div id="tsum-body"></div>
+        </div>
+      </div>
+
       <div class="demo-only">
       <div class="kpi-row">
         <div class="card stat"><div class="k"><span class="health-dot" style="background:var(--green)"></span>Online</div><div class="v">—</div><div class="delta"></div></div>
@@ -2267,6 +2277,7 @@ document.querySelectorAll('#actSubtabs button').forEach(b=>{
 async function loadFleet(){
   loadWorkerTokens();
   loadEnrollments();
+  loadTokenSummary();
   let ws;
   try{ ws=await jget('/dashboard/api/workers'); }catch(e){ ws=[]; }
   ws=Array.isArray(ws)?ws:[];
@@ -2278,6 +2289,31 @@ async function loadFleet(){
   const pg=document.getElementById('page-fleet'); if(pg) pg.classList.toggle('is-empty', empty);
   if(empty) return;
   renderFleet(ws);
+}
+/* Token service totals (#726): GET /dashboard/api/token-service through api(). Counts only; built with textContent. */
+async function loadTokenSummary(){
+  const card=document.getElementById('tsum-card'); if(!card) return;
+  await authInit();
+  let r=null, d=null;
+  try{ r=await api('GET','/dashboard/api/token-service'); if(r.ok) d=await r.json(); }catch(e){ d=null; }
+  if(!r||r.status===404||r.status===403||r.status===401){ card.style.display='none'; return; }
+  card.style.display='';
+  const body=document.getElementById('tsum-body'), st=document.getElementById('tsum-status');
+  body.textContent='';
+  if(!d||!Array.isArray(d.denied_by_reason)){ body.appendChild(enEl('div','Token service totals unavailable.','note')); st.textContent=''; return; }
+  st.textContent=fmtNum(d.issued_total)+' issued · '+fmtNum(d.denied_total)+' denied';
+  const table=(title,rows)=>{
+    body.appendChild(enEl('h4',title));
+    const tbl=enEl('table'), head=enEl('tr');
+    ['Name','Count'].forEach(h=>head.appendChild(enEl('th',h)));
+    tbl.appendChild(enEl('thead')).appendChild(head);
+    const tb=tbl.appendChild(enEl('tbody'));
+    rows.forEach(x=>{ const tr=tb.appendChild(enEl('tr')); tr.appendChild(enEl('td',x.name,'mono')); tr.appendChild(enEl('td',fmtNum(x.count))); });
+    body.appendChild(tbl);
+  };
+  table('Issued by agent',d.issued_by_agent||[]);
+  table('Denied by reason',(d.denied_by_reason||[]).filter(x=>x.count>0));
+  if(d.since) body.appendChild(enEl('div','Since '+d.since,'note'));
 }
 function fleetStat(k,v,delta){ return '<div class="card stat"><div class="k">'+k+'</div><div class="v">'+v+'</div><div class="delta">'+esc(delta)+'</div></div>'; }
 /* fleetAuthBadge: how the worker authenticates. A shared-token (legacy) or open (none) worker's
