@@ -214,3 +214,76 @@ func TestLintScopedWithoutIdentity(t *testing.T) {
 		t.Fatalf("warnings after the count changed = %d, want 1", got)
 	}
 }
+
+func legacyDenyDomains(w policyWire) []string {
+	n := len(w.Denylist) - w.LegacyDenyCount
+	var out []string
+	for _, d := range w.Denylist[n:] {
+		out = append(out, d.Domain)
+	}
+	return out
+}
+
+// TestProjectScoped_LegacyDeny (#618): a host named only by scoped entries is
+// denied explicitly on the wire an old worker reads; a host an unscoped entry
+// also covers is not, and neither is anything when nothing is scoped.
+func TestProjectScoped_LegacyDeny(t *testing.T) {
+	in := policyWire{
+		Allowlist: []config.AllowlistEntry{
+			{Domain: "plain.example.com"},
+			scopedEntry("only.example.com", "eng"),
+			scopedEntry("mixed.example.com", "eng"),
+			{Domain: "mixed.example.com"},
+			{Domain: "port.example.com", Port: 8443, Paths: []string{"/a"}},
+			{Domain: "port.example.com", Port: 9443, Users: []string{"bob@example.com"}, Methods: []string{"GET"}},
+			scopedEntry("*.wild.example.com", "eng"),
+			scopedEntry("*.cover.example.com", "eng"),
+			{Domain: "api.cover.example.com"},
+			scopedEntry("already.example.com", "eng"),
+			scopedEntry("only.example.com", "ops"),
+		},
+		Denylist: []config.DenylistEntry{{Domain: "bad.example.com"}, {Domain: "already.example.com"}},
+	}
+	out := projectScoped(in)
+	want := []string{"only.example.com", "port.example.com", "*.wild.example.com"}
+	if got := legacyDenyDomains(out); !reflect.DeepEqual(got, want) {
+		t.Fatalf("legacy deny = %v, want %v", got, want)
+	}
+	if out.Denylist[len(out.Denylist)-2].Port != 9443 {
+		t.Errorf("port-scoped deny = %+v, want port 9443", out.Denylist[len(out.Denylist)-2])
+	}
+	if out.Denylist[0].Domain != "bad.example.com" || len(in.Denylist) != 2 {
+		t.Errorf("operator denylist changed: out=%+v in=%+v", out.Denylist, in.Denylist)
+	}
+	// Idempotent: a projected wire projects to itself.
+	again, _ := json.Marshal(projectScoped(out))
+	first, _ := json.Marshal(out)
+	if string(again) != string(first) {
+		t.Errorf("projection is not idempotent:\n%s\n%s", first, again)
+	}
+}
+
+// TestProjectScoped_NoLegacyDenyWithoutScoped: nothing scoped, nothing added.
+func TestProjectScoped_NoLegacyDenyWithoutScoped(t *testing.T) {
+	out := projectScoped(policyWire{Allowlist: []config.AllowlistEntry{{Domain: "a.example.com"}}})
+	if len(out.Denylist) != 0 || out.LegacyDenyCount != 0 {
+		t.Fatalf("denylist = %+v count %d", out.Denylist, out.LegacyDenyCount)
+	}
+}
+
+// TestProjectScoped_LegacyDenyMarker: the served body marks exactly the
+// appended entries so a worker with grouppolicy/v1 can strip them (see
+// config.TestParseRemotePolicy_LegacyDeny).
+func TestProjectScoped_LegacyDenyMarker(t *testing.T) {
+	in := policyWire{
+		Allowlist: []config.AllowlistEntry{{Domain: "a.example.com"}, scopedEntry("b.example.com", "eng")},
+		Denylist:  []config.DenylistEntry{{Domain: "bad.example.com"}},
+	}
+	body, err := json.Marshal(projectScoped(in))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(body), `"legacyDenyCount":1`) || !strings.Contains(string(body), `"b.example.com"`) {
+		t.Fatalf("body = %s", body)
+	}
+}

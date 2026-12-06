@@ -191,3 +191,34 @@ func newTestRemote(t *testing.T, body func() string) (*RemoteProvider, func()) {
 	rp.client = srv.Client()
 	return rp, srv.Close
 }
+
+// TestParseRemotePolicy_LegacyDeny (#618): the trailing legacyDenyCount denylist
+// entries exist for workers that predate group policy; this worker drops them,
+// keeps the operator's own denies, and still applies the scoped allow.
+func TestParseRemotePolicy_LegacyDeny(t *testing.T) {
+	body := `{"allowlist":[{"domain":"a.example.com"}],
+	  "denylist":[{"domain":"bad.example.com","port":0},{"domain":"b.example.com","port":0}],
+	  "scopedAllowlist":[{"domain":"b.example.com","groups":["eng"]}],"scopedAllowPos":[1],
+	  "legacyDenyCount":1}`
+	p, _, err := parseRemotePolicy([]byte(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Denylist) != 1 || p.Denylist[0].Domain != "bad.example.com" {
+		t.Errorf("denylist = %+v, want only the operator entry", p.Denylist)
+	}
+	if len(p.Allowlist) != 2 || p.Allowlist[1].Domain != "b.example.com" || len(p.Allowlist[1].Groups) != 1 {
+		t.Errorf("allowlist = %+v", p.Allowlist)
+	}
+}
+
+func TestParseRemotePolicy_LegacyDenyCountBounds(t *testing.T) {
+	for name, body := range map[string]string{
+		"negative":      `{"allowlist":[],"denylist":[{"domain":"x.example.com"}],"legacyDenyCount":-1}`,
+		"more than all": `{"allowlist":[],"denylist":[{"domain":"x.example.com"}],"legacyDenyCount":2}`,
+	} {
+		if _, _, err := parseRemotePolicy([]byte(body)); err == nil {
+			t.Errorf("%s: want an error so the worker keeps its last good policy", name)
+		}
+	}
+}

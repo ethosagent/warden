@@ -270,6 +270,9 @@ func (h *H) TamperedBundles() int64 {
 // workerCPAddr is the control plane address workers dial: the tampering proxy
 // when there is one.
 func (h *H) workerCPAddr() string {
+	if h.legacyWire != nil {
+		return h.legacyWireAddr()
+	}
 	tp := h.bundleTamper
 	if tp == nil {
 		return h.ControlPlaneAddr()

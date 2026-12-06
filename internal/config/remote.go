@@ -606,6 +606,11 @@ type remoteWire struct {
 	// ScopedAllowPos[i] is the index ScopedAllowlist[i] had in the full
 	// allowlist, strictly ascending. Absent: the entries are appended.
 	ScopedAllowPos []int `json:"scopedAllowPos,omitempty"`
+	// LegacyDenyCount (#618): the last N denylist entries are explicit denies
+	// the control plane added for workers that predate group policy, so their
+	// judge never decides a scoped host. This worker honours the scoped allow
+	// instead and drops them.
+	LegacyDenyCount int `json:"legacyDenyCount,omitempty"`
 }
 
 // parseRemotePolicy decodes a control-plane policy response, applies the same
@@ -617,6 +622,10 @@ func parseRemotePolicy(body []byte) (*Policy, *SettingsWire, error) {
 		return nil, nil, fmt.Errorf("decode json: %w", err)
 	}
 	p := w.Policy
+	if w.LegacyDenyCount < 0 || w.LegacyDenyCount > len(p.Denylist) {
+		return nil, nil, fmt.Errorf("config: remote: legacyDenyCount %d out of range for %d denylist entries", w.LegacyDenyCount, len(p.Denylist))
+	}
+	p.Denylist = p.Denylist[:len(p.Denylist)-w.LegacyDenyCount]
 	if p.LogLevel == "" {
 		p.LogLevel = "info"
 	}

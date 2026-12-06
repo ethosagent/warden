@@ -28,14 +28,25 @@ func (j *FakeJudge) URL() string { return j.srv.URL }
 // WithFakeJudge enables the inline judge against a counting loopback endpoint
 // that always answers deny (h.Judge()). Like WithUnreachableJudge, a
 // destination matching no allowlist rule is then judged inside the tunnel.
-func WithFakeJudge() Option {
+func WithFakeJudge() Option { return fakeJudgeOption(false) }
+
+// WithAllowingFakeJudge is WithFakeJudge with a judge that answers allow, so a
+// request that reaches it is let through: a scenario that expects a refusal
+// then proves the policy decided before the judge (#618).
+func WithAllowingFakeJudge() Option { return fakeJudgeOption(true) }
+
+func fakeJudgeOption(allow bool) Option {
 	return func(h *H) {
 		h.tb.Setenv(judgeKeyEnv, "harness-judge-key-not-a-secret")
 		j := &FakeJudge{}
+		verdict := "deny"
+		if allow {
+			verdict = "allow"
+		}
 		j.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			j.calls.Add(1)
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"id":"j","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"{\"decision\":\"deny\",\"reason\":\"harness fake judge\"}"},"finish_reason":"stop"}]}`))
+			_, _ = fmt.Fprintf(w, `{"id":"j","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"{\"decision\":\"%s\",\"reason\":\"harness fake judge\"}"},"finish_reason":"stop"}]}`, verdict)
 		}))
 		h.closers = append(h.closers, j.srv.Close)
 		h.fakeJudge = j

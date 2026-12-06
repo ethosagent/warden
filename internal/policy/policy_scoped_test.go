@@ -1,6 +1,7 @@
 package policy
 
 import (
+	"encoding/json"
 	"fmt"
 	"sync"
 	"testing"
@@ -237,5 +238,46 @@ func TestCurrentPolicy_ClonesPrincipals(t *testing.T) {
 	q := e.CurrentPolicy()
 	if q.Allowlist[0].Groups[0] != "eng" || q.Allowlist[0].Users[0] != "u-1" {
 		t.Fatal("CurrentPolicy aliases live principals")
+	}
+}
+
+// oldWireDecoder is the worker decode shape before group policy: it knows the
+// allowlist and denylist and nothing else, so scopedAllowlist,
+// scopedAllowPos and legacyDenyCount are dropped like any unknown key (#618).
+type oldWireDecoder struct {
+	Allowlist []config.AllowlistEntry `json:"allowlist"`
+	Denylist  []config.DenylistEntry  `json:"denylist"`
+}
+
+func decodeOldWire(t *testing.T, body string) config.Policy {
+	t.Helper()
+	var w oldWireDecoder
+	if err := json.Unmarshal([]byte(body), &w); err != nil {
+		t.Fatal(err)
+	}
+	return config.Policy{Allowlist: w.Allowlist, Denylist: w.Denylist}
+}
+
+// TestOldWire_ScopedDenyBeatsJudge: without the explicit deny an old worker
+// sees the scoped host as unlisted (NoMatch, the only verdict the LLM judge is
+// asked about); with it the evaluator returns Deny before the judge can run,
+// and the unscoped host is untouched.
+func TestOldWire_ScopedDenyBeatsJudge(t *testing.T) {
+	const scoped = `"scopedAllowlist":[{"domain":"scoped.example.com","groups":["eng"]}],"scopedAllowPos":[1]`
+	without := decodeOldWire(t, `{"allowlist":[{"domain":"plain.example.com"}],`+scoped+`}`)
+	if v := NewEvaluator(without).EvaluateRequest("scoped.example.com", 443, SchemeHTTPS, "GET", "/"); v.Decision != NoMatch {
+		t.Fatalf("baseline: old wire without the deny = %v, want NoMatch (judge-eligible)", v.Decision)
+	}
+	with := decodeOldWire(t, `{"allowlist":[{"domain":"plain.example.com"}],"denylist":[{"domain":"scoped.example.com","port":0}],`+scoped+`,"legacyDenyCount":1}`)
+	ev := NewEvaluator(with)
+	v := ev.EvaluateRequest("scoped.example.com", 443, SchemeHTTPS, "GET", "/")
+	if v.Decision != Deny || v.Reason != denyreason.PolicyDenylist {
+		t.Fatalf("old wire with the deny = %+v, want Deny/policy_denylist", v)
+	}
+	if got := ev.Evaluate("scoped.example.com", 443, SchemeHTTPS); got != Deny {
+		t.Errorf("CONNECT-time decision = %v, want Deny", got)
+	}
+	if v := ev.EvaluateRequest("plain.example.com", 443, SchemeHTTPS, "GET", "/"); v.Decision != Allow {
+		t.Errorf("unscoped host = %v, want Allow", v.Decision)
 	}
 }
