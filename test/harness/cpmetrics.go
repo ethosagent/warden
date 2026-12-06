@@ -9,7 +9,9 @@ import (
 // WithCPMetrics turns on the control plane's own OTel metrics: its config gets
 // an observability block, and an in-process reader (controlplane.Params.
 // MetricsReader) collects them for h.CPMetrics. Off by default, like the real
-// control plane. In-process only: a compose control plane has no such reader.
+// control plane. The block is also served to the workers, so it turns
+// observability on for the harness workers too. In-process only: a compose
+// control plane has no such reader.
 func WithCPMetrics() Option {
 	return func(h *H) { h.wantCPMetrics = true }
 }

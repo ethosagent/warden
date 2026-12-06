@@ -244,7 +244,7 @@ func TestRunMetricsEmptyListenServesNothing(t *testing.T) {
 func TestRunMetricsNonLoopbackWarns(t *testing.T) {
 	mln, err := net.Listen("tcp", "0.0.0.0:0")
 	if err != nil {
-		t.Skipf("cannot bind a wildcard address: %v", err)
+		t.Fatalf("bind a wildcard address: %v", err)
 	}
 	r := runCPMetrics(t, obsOnYAML, func(p *Params) { p.MetricsListener = mln })
 	if !strings.Contains(r.logs.String(), "non-loopback") {
