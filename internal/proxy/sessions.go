@@ -268,14 +268,23 @@ func (s *session) upgrade(proto string, c io.Closer) bool {
 	return true
 }
 
-// beginRequest marks an HTTP/1 request as arrived: a cut now waits for it.
-func (s *session) beginRequest() {
+// beginRequest marks an HTTP/1 request as arrived: a cut now waits for it. It
+// returns true, without marking the session busy, when a cut already matched
+// the session: the caller must drop the request unserved. The check and the
+// busy mark share one lock hold, so a cut either sees the session busy (and
+// waits for endRequest) or beginRequest sees it closing; no request slips
+// through between an idle-conn cut being taken and its closer running.
+func (s *session) beginRequest() (closing bool) {
 	if s == nil {
-		return
+		return false
 	}
 	s.reg.mu.Lock()
+	defer s.reg.mu.Unlock()
+	if s.closing {
+		return true
+	}
 	s.busy = true
-	s.reg.mu.Unlock()
+	return false
 }
 
 // endRequest marks the request complete and reports whether a block matched

@@ -650,3 +650,39 @@ func waitAllowEvents(t *testing.T, st *syncStore, n int) {
 	}
 	t.Fatalf("no allow event: %+v", st.snapshot())
 }
+
+// A cut that has marked an idle keep-alive session closing but whose closer has
+// not run yet must not let one more request through: the request that was
+// already in flight is dropped, nothing reaches the upstream and no allow event
+// is recorded (#746).
+func TestKeepAliveClosingDropsInFlightRequest(t *testing.T) {
+	e := newBlockEnv(t, IdentityModeAttribute)
+	c := e.h1("Proxy-Authorization: " + basicAuth("tok-u1") + "\r\n")
+	if st := c.get(""); st != 200 {
+		t.Fatalf("status = %d", st)
+	}
+	waitEvents(t, e.store, 1)
+	before, allowed := e.be.requests(), len(e.store.snapshot())
+
+	// The cut has matched the session (closing) but its closer has not run: the
+	// window between the expiry loop taking the session and closing the conn.
+	r := e.p.sessions
+	r.mu.Lock()
+	if len(r.all) != 1 {
+		r.mu.Unlock()
+		t.Fatalf("sessions = %d, want 1", len(r.all))
+	}
+	for s := range r.all {
+		s.closing = true
+	}
+	r.mu.Unlock()
+
+	_, _ = io.WriteString(c.tc, "GET /x HTTP/1.1\r\nHost: "+idHost+"\r\n\r\n")
+	assertConnCut(t, c.tc, c.br)
+	if n := e.be.requests(); n != before {
+		t.Errorf("upstream saw %d requests, want %d: the dropped request was forwarded", n, before)
+	}
+	if n := len(e.store.snapshot()); n != allowed {
+		t.Errorf("events = %d, want %d: the dropped request was recorded", n, allowed)
+	}
+}

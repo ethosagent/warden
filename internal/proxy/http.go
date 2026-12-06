@@ -353,6 +353,13 @@ func (p *Proxy) handleHTTP(clientConn net.Conn, br *bufio.Reader, domain string,
 	sess.bindForRequests(ci)
 	p.armExpiry(sess, ci, false)
 	defer sess.release()
+	// The registry closed this session at creation (the agent is disabled): write
+	// the one agent_disabled deny event and serve nothing, like the TLS and raw
+	// paths. Without it the pre-read request would be dropped by beginRequest
+	// with no audit event.
+	if p.refusedAtCreate(sess, ci, domain, port, schemeProto(scheme)) {
+		return
+	}
 	defer func() {
 		if upstream != nil {
 			_ = upstream.Close()
@@ -393,7 +400,15 @@ func (p *Proxy) serveHTTPRequest(clientConn net.Conn, br *bufio.Reader, domain s
 	}
 	// From here the request has arrived: a block applied now cuts the session
 	// after this request completes, never in the middle of it.
-	sess.beginRequest()
+	if sess.beginRequest() {
+		// A cut (expiry, block list, kill switch) already matched this idle
+		// keep-alive session while the request was in flight to us: the closer
+		// may not have run yet. Drop the request: forward nothing, record no
+		// allow (the cut wrote the deny event), and close the connection.
+		_ = req.Body.Close()
+		_ = clientConn.Close()
+		return true, upstream, upstreamBR
+	}
 
 	// Mediation-latency clock starts at the request-read point and stops where each
 	// event is written (see requestScope.latencyMs). time.Now (not the injectable

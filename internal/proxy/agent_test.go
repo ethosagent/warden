@@ -300,8 +300,8 @@ func TestAgentStageAllocs(t *testing.T) {
 }
 
 // TestAgentDisabledTransparentMode: the transparent :443 floor refuses the
-// connection before any handshake (one audited close), and the plain-HTTP
-// floor answers through the shared request stage with 403 agent_disabled.
+// connection before any handshake (one audited close). The plain-HTTP floor is
+// covered by TestAgentDisabledTransparentPlainHTTP.
 func TestAgentDisabledTransparentMode(t *testing.T) {
 	e := newTransparentEnv(t, transparentOpts{})
 	e.p.cfg.Policy.Replace(config.Policy{Allowlist: []config.AllowlistEntry{{Domain: invHost}}})
@@ -323,6 +323,27 @@ func TestAgentDisabledTransparentMode(t *testing.T) {
 	req, _ := http.NewRequest(http.MethodGet, "https://"+invHost+"/ok", nil)
 	if _, st, err := e.doH1(invHost, req); err != nil || st != 200 {
 		t.Fatalf("after enable: status %d err %v", st, err)
+	}
+}
+
+// TestAgentDisabledTransparentPlainHTTP: a disabled agent's plain-HTTP request is
+// refused at session creation with exactly one agent_disabled event and nothing
+// forwarded.
+func TestAgentDisabledTransparentPlainHTTP(t *testing.T) {
+	e := newTransparentEnv(t, transparentOpts{plainHTTP: true})
+	e.p.cfg.Policy.Replace(config.Policy{Allowlist: []config.AllowlistEntry{{Domain: invHost}}})
+	e.p.SetAgentDisabled(true)
+
+	raw := "GET /plain HTTP/1.1\r\nHost: " + invHost + "\r\nConnection: close\r\n\r\n"
+	_, _, _ = e.plainDo(invHost, raw) // the connection is closed; the status is irrelevant
+	waitAgentDisabledEvents(t, e.store, 1)
+	time.Sleep(50 * time.Millisecond) // a second, duplicate event would land by now
+	evs := agentDisabledEvents(e.store)
+	if len(evs) != 1 || evs[0].Domain != invHost {
+		t.Fatalf("agent_disabled events = %+v, want exactly one for %s", e.store.snapshot(), invHost)
+	}
+	if n := len(e.backend.requests()); n != 0 {
+		t.Errorf("upstream saw %d requests, want 0", n)
 	}
 }
 
