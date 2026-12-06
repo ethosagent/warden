@@ -12,7 +12,7 @@ From the repo root:
 OUT_DIR=deploy/compose/certs ./scripts/gen-certs.sh
 ```
 
-On Linux the script also lets the image's `warden` user (uid 100, gid 101) read the key without making it world-readable: it adds a read ACL for uid 100 (`setfacl`), or, if that is unavailable, chowns the key to `100:101` through a throwaway container (needs docker, not sudo). The key stays mode 0600. If it warns that it could not do either, run `sudo chown 100:101 deploy/compose/certs/proxy-ca.key`. Do not `chmod 644` it.
+On Linux the script also lets the image's `warden` user (uid 100, gid 101) read the key without making it world-readable: it adds a read ACL for uid 100 (`setfacl`), or, if that is unavailable, chowns the key to `100:101` through a throwaway container (needs docker, not sudo). The key stays mode 0600. If it warns that it could not do either, run `sudo chown 100:101 deploy/compose/certs/proxy-ca.key`. Do not `chmod 644` it. Either way, any host account with uid 100 (`getent passwd 100`; `syslog` on Ubuntu) can still read the key, and the script only reports the ACL as done when a container running as uid 100 reads the key (so rootless Docker and userns-remap fall through to the chown). macOS needs none of this and the script skips it.
 
 ## 2. Bring it up
 

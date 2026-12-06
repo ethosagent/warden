@@ -13,9 +13,23 @@ From the repo root:
 OUT_DIR=deploy/compose/certs ./scripts/gen-certs.sh
 ```
 
-On Linux the script also lets the image's `warden` user (uid 100, gid 101) read the key without making it world-readable: it adds a read ACL for uid 100 (`setfacl`), or, if that is unavailable, chowns the key to `100:101` through a throwaway container (needs docker, not sudo). The key stays mode 0600. If it warns that it could not do either, run `sudo chown 100:101 deploy/compose/certs/proxy-ca.key`. Do not `chmod 644` it.
+On Linux the script also lets the image's `warden` user (uid 100, gid 101) read the key without making it world-readable: it adds a read ACL for uid 100 (`setfacl`), or, if that is unavailable, chowns the key to `100:101` through a throwaway container (needs docker, not sudo). The key stays mode 0600. If it warns that it could not do either, run `sudo chown 100:101 deploy/compose/certs/proxy-ca.key`. Do not `chmod 644` it. Either way, any host account with uid 100 (`getent passwd 100`; `syslog` on Ubuntu) can still read the key, and the script only reports the ACL as done when a container running as uid 100 reads the key (so rootless Docker and userns-remap fall through to the chown). macOS needs none of this and the script skips it.
 
 ## 2. Bring it up
+
+Ethos keeps its state in `~/.ethos` on the host (inspectable, survives `down`), so
+create the directory yourself first:
+
+```sh
+mkdir -p ~/.ethos
+```
+
+The container runs Ethos as uid 1000, so the directory must be writable by it: that
+is your own account when your host uid is 1000. With another uid, run
+`chown 1000:1000 ~/.ethos` (needs sudo) or point the bind at a directory you own with
+mode 0777 for a throwaway run. If the directory is missing, compose now stops with a
+clear "bind source path does not exist" error rather than letting Docker create it
+root-owned (which makes Ethos exit with "state dir ... not writable").
 
 ```sh
 docker compose -f deploy/compose/docker-compose.ethos.yml up

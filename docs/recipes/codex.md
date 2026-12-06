@@ -75,7 +75,7 @@ OUT_DIR=deploy/compose/certs ./scripts/gen-certs.sh
 ```
 
 The worker and control plane use `proxy-ca.crt` and `proxy-ca.key`. The agent and the
-sidecar mount **only** `proxy-ca.crt`. `gen-certs.sh` writes the key mode 0600 and, on Linux, lets the container's `warden` user (uid 100, gid 101) read it without making it world-readable: it adds a read ACL for uid 100 (`setfacl`), or, if that is unavailable, chowns the key to `100:101` through a throwaway container (needs docker, not sudo). If it warns that it could do neither, run `sudo chown 100:101 deploy/compose/certs/proxy-ca.key`. Do not `chmod 644` the key. Real deployments mount the key as a secret.
+sidecar mount **only** `proxy-ca.crt`. `gen-certs.sh` writes the key mode 0600 and, on Linux, lets the container's `warden` user (uid 100, gid 101) read it without making it world-readable: it adds a read ACL for uid 100 (`setfacl`), or, if that is unavailable, chowns the key to `100:101` through a throwaway container (needs docker, not sudo). If it warns that it could do neither, run `sudo chown 100:101 deploy/compose/certs/proxy-ca.key`. Do not `chmod 644` the key. Either way, any host account with uid 100 (`getent passwd 100`; `syslog` on Ubuntu) can still read the key, and the script only reports the ACL as done when a container running as uid 100 reads the key (so rootless Docker and userns-remap fall through to the chown). macOS needs none of this and the script skips it. Real deployments mount the key as a secret.
 
 ## 2. Settings
 

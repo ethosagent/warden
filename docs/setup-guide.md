@@ -37,7 +37,7 @@ This creates:
 - `certs/proxy-ca.crt` — distribute to agents (added to their trust store)
 - `certs/proxy-ca.key` — proxy-only, never leaves the proxy boundary
 
-Both files are gitignored. Do not commit them. For the Docker stacks, `gen-certs.sh` also grants the image's `warden` user (uid 100) read access to the key (a `setfacl` ACL, or a chown to `100:101` via docker) while keeping mode 0600.
+Both files are gitignored. Do not commit them. For the Docker stacks, `gen-certs.sh` also grants the image's `warden` user (uid 100) read access to the key (a `setfacl` ACL, or a chown to `100:101` via docker) while keeping mode 0600. Any host account with uid 100 (`getent passwd 100`) can still read the key.
 
 ## 3. Create a config file
 

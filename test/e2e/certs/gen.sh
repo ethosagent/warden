@@ -45,7 +45,7 @@ fi
 # --- 1. proxy CA (shared production script; refuses to overwrite) ----------
 # gen-certs.sh cd's to the repo root before writing, so OUT_DIR must be
 # ABSOLUTE or the CA lands in the wrong place.
-OUT_DIR="$E2E_CERT_DIR" "$E2E_CERT_DIR/../../../scripts/gen-certs.sh"
+SKIP_KEY_GRANT=1 OUT_DIR="$E2E_CERT_DIR" "$E2E_CERT_DIR/../../../scripts/gen-certs.sh"
 
 # --- 2. fake-upstream CA + leaf -------------------------------------------
 SUBJ_UP_CA="/CN=Warden E2E Fake Upstream CA/O=Warden E2E"

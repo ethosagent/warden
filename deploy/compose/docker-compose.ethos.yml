@@ -229,7 +229,14 @@ services:
       - CURL_CA_BUNDLE=/etc/warden/certs/proxy-ca.crt
     volumes:
       # Ethos state persists in ~/.ethos on the host (inspectable, survives `down`).
-      - ${HOME}/.ethos:/home/ethos/.ethos
+      # Create it yourself first (`mkdir -p ~/.ethos`, as a host user with uid 1000, the
+      # container's ethos user): if Docker creates it, it is root-owned and ethos cannot
+      # write it. create_host_path: false makes compose fail clearly instead.
+      - type: bind
+        source: ${HOME}/.ethos
+        target: /home/ethos/.ethos
+        bind:
+          create_host_path: false
       - ./certs/proxy-ca.crt:/etc/warden/certs/proxy-ca.crt:ro
 
   # UI forwarder: an `internal: true` network blocks host port-publishing, so the
