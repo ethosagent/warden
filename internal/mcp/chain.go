@@ -69,13 +69,48 @@ type CallChainAnalyzer struct {
 	patterns   []ChainPattern
 }
 
-// NewCallChainAnalyzer creates a CallChainAnalyzer with the given window size.
+// NewCallChainAnalyzer creates a CallChainAnalyzer with the given window size
+// that runs every built-in pattern.
 func NewCallChainAnalyzer(windowSize int) *CallChainAnalyzer {
-	a := &CallChainAnalyzer{
+	return &CallChainAnalyzer{
 		windowSize: windowSize,
 		patterns:   builtinChainPatterns(),
 	}
-	return a
+}
+
+// SelectChainPatterns resolves pattern names (mcp.chain.patterns) to the
+// built-in patterns, in the order named, without duplicates. An empty list
+// selects every built-in pattern, the documented default. An unknown name is an
+// error: a typo must never silently disable a detector.
+func SelectChainPatterns(names []string) ([]ChainPattern, error) {
+	all := builtinChainPatterns()
+	if len(names) == 0 {
+		return all, nil
+	}
+	byName := make(map[string]ChainPattern, len(all))
+	for _, p := range all {
+		byName[p.Name] = p
+	}
+	seen := make(map[string]struct{}, len(names))
+	out := make([]ChainPattern, 0, len(names))
+	for _, n := range names {
+		p, ok := byName[n]
+		if !ok {
+			return nil, fmt.Errorf("mcp: unknown chain pattern %q; must be one of: %s", n, strings.Join(ChainPatternNames(), ", "))
+		}
+		if _, dup := seen[n]; dup {
+			continue
+		}
+		seen[n] = struct{}{}
+		out = append(out, p)
+	}
+	return out, nil
+}
+
+// NewCallChainAnalyzerWithPatterns is NewCallChainAnalyzer running only the
+// given patterns, as resolved by SelectChainPatterns.
+func NewCallChainAnalyzerWithPatterns(windowSize int, patterns []ChainPattern) *CallChainAnalyzer {
+	return &CallChainAnalyzer{windowSize: windowSize, patterns: patterns}
 }
 
 // Record adds a tool call to the sliding window and returns any detections.

@@ -222,6 +222,10 @@ type Gateway struct {
 	profiler *mcp.SchemaProfiler
 	log      *slog.Logger
 
+	// chainPatterns is mcp.chain.patterns resolved once at New and shared by
+	// every session's analyzer. Read-only after construction.
+	chainPatterns []mcp.ChainPattern
+
 	// constraints holds the per-tool argument constraints precompiled at New,
 	// keyed by tool name. Read-only after construction; no lock needed.
 	constraints map[string]compiledToolConstraints
@@ -275,6 +279,12 @@ func New(cfg config.MCPConfig, scanner scan.Scanner, log *slog.Logger, opts ...O
 	if cfg.Scan.ProfileSchema {
 		profiler = mcp.NewSchemaProfiler(0)
 	}
+	chainPatterns, err := mcp.SelectChainPatterns(cfg.Chain.Patterns)
+	if err != nil {
+		// config validation rejects unknown names before any gateway is built;
+		// reaching here is a wiring bug. Never fall back to a different set.
+		panic("gateway: " + err.Error())
+	}
 	g := &Gateway{
 		cfg:         cfg,
 		scanner:     scanner,
@@ -288,6 +298,7 @@ func New(cfg config.MCPConfig, scanner scan.Scanner, log *slog.Logger, opts ...O
 		inventory:   make(map[string]*InventoryItem),
 		now:         time.Now,
 	}
+	g.chainPatterns = chainPatterns
 	for _, opt := range opts {
 		opt(g)
 	}
@@ -605,12 +616,17 @@ func (g *Gateway) sessionLocked(key string, now time.Time) *session {
 	g.pruneLocked(now)
 	s := &session{
 		schema:   mcp.NewSchemaStore(g.cfg.Schema.Pin),
-		chain:    mcp.NewCallChainAnalyzer(g.chainWindow()),
+		chain:    g.newChain(),
 		idToTool: make(map[string]string),
 		lastSeen: now,
 	}
 	g.sessions[key] = s
 	return s
+}
+
+// newChain builds a session's analyzer from the resolved pattern selection.
+func (g *Gateway) newChain() *mcp.CallChainAnalyzer {
+	return mcp.NewCallChainAnalyzerWithPatterns(g.chainWindow(), g.chainPatterns)
 }
 
 func (g *Gateway) chainWindow() int {

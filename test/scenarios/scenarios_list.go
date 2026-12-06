@@ -276,6 +276,9 @@ var All = slices.Concat(
 		// Group-gated MCP tools (W-P1-GPOL-11): allowWhen.groups is decided with
 		// the request's verified subject; non-members are denied mcp_tool_condition.
 		{Name: "mcp_group_condition", Opts: mcpGroupOpts(), Run: mcpGroupCondition},
+		// Configured chain-pattern subset (#814): mcp.chain.patterns selects which
+		// built-in detectors run; an excluded pattern never fires.
+		{Name: "mcp_chain_patterns_subset", Opts: mcpChainPatternsOpts(), Run: mcpChainPatternsSubset},
 		// Dashboard editor round trip (W-P1-GPOL-08): groups/users saved through
 		// /dashboard/api/policy come back normalized and scoped, an empty chip is a
 		// 400, the worker enforces the rule and the GET lints a shadowing entry.

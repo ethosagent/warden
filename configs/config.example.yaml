@@ -304,6 +304,9 @@ mcp:
   chain:
     enabled: true                 # per-session call-chain analysis
     windowSize: 50                # sliding-window size (must be > 0)
+    # Detectors that run. Only these names are valid; an unknown name fails config
+    # load. Empty or omitted runs all three. To turn chain analysis off, set
+    # enabled: false. Control-plane edits hot-reload (the gateway is rebuilt).
     patterns: [read_then_send, permission_probing, rapid_repeat]
   scopes: {}                      # task-scoped authorization: approve a PURPOSE once, then the
                                   # gateway holds the agent to that purpose's tool-set on every

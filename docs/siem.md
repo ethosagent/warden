@@ -241,7 +241,7 @@ Alert on `unspecified`: it should never occur, and seeing it means a deny path s
 | `mcp_result_pii` | gateway | The tool result carries a PII finding. |
 | `mcp_fail_closed` | gateway | The gateway could not parse or process the message and `mcp.failClosedOnError` is set. |
 | `mcp_out_of_scope` | gateway | The tool is not in the agent's active scope. |
-| `mcp_chain_<pattern>` | gateway | A call-chain finding, one of `mcp_chain_read_then_send`, `mcp_chain_permission_probing` or `mcp_chain_rapid_repeat`. Chain analysis only records, so it appears on allow events. |
+| `mcp_chain_<pattern>` | gateway | A call-chain finding, one of `mcp_chain_read_then_send`, `mcp_chain_permission_probing` or `mcp_chain_rapid_repeat`. Only the patterns listed in `mcp.chain.patterns` run (default: all three; an empty list also means all, turn analysis off with `mcp.chain.enabled: false`), so a pattern left out never produces its finding. Chain analysis only records, so it appears on allow events. |
 
 ## Versioning
 

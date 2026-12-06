@@ -890,3 +890,41 @@ func TestOnRequest_SubjectDoesNotChangeVerdict(t *testing.T) {
 		}
 	}
 }
+
+func TestChainPatternsConfigNarrowsAnalyzer(t *testing.T) {
+	cfg := baseCfg(modeEnforce)
+	cfg.Chain.Patterns = []string{"permission_probing"}
+	gw := newGW(t, cfg)
+	gw.OnRequest("s1", "tools/call", "", nil, toolCall(`"1"`, "read_file", `{"path":"/x"}`), RequestMeta{})
+	v := gw.OnRequest("s1", "tools/call", "", nil, toolCall(`"2"`, "send_email", `{"to":"x@y.com"}`), RequestMeta{})
+	if _, ok := hasFinding(v.Findings, "mcp_chain_read_then_send"); ok {
+		t.Fatalf("read_then_send is not selected and must not fire: %v", v.Findings)
+	}
+	var last Verdict
+	for i, tool := range []string{"exec_a", "exec_b", "exec_c"} {
+		last = gw.OnRequest("s1", "tools/call", "", nil, toolCall(`"`+string(rune('a'+i))+`"`, tool, ""), RequestMeta{})
+	}
+	if _, ok := hasFinding(last.Findings, "mcp_chain_permission_probing"); !ok {
+		t.Fatalf("selected permission_probing must fire: %v", last.Findings)
+	}
+}
+
+func TestChainPatternsUnsetRunsAll(t *testing.T) {
+	gw := newGW(t, baseCfg(modeEnforce)) // Patterns nil: default is every pattern
+	gw.OnRequest("s1", "tools/call", "", nil, toolCall(`"1"`, "read_file", `{"path":"/x"}`), RequestMeta{})
+	v := gw.OnRequest("s1", "tools/call", "", nil, toolCall(`"2"`, "send_email", `{"to":"x@y.com"}`), RequestMeta{})
+	if _, ok := hasFinding(v.Findings, "mcp_chain_read_then_send"); !ok {
+		t.Fatalf("unset patterns must keep the default (all): %v", v.Findings)
+	}
+}
+
+func TestChainPatternsUnknownNamePanicsAtBuild(t *testing.T) {
+	cfg := baseCfg(modeEnforce)
+	cfg.Chain.Patterns = []string{"read_then_snd"}
+	defer func() {
+		if recover() == nil {
+			t.Fatal("an unknown chain pattern must fail at build time, not be dropped")
+		}
+	}()
+	newGW(t, cfg)
+}
