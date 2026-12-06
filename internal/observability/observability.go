@@ -638,7 +638,7 @@ var (
 		"alg_not_allowed", "malformed", "too_large", "ttl_too_long", "jwks_unavailable",
 		"wrong_nonce",
 		"agent_mismatch", "cnf_mismatch", "agent_disabled", "agent_unregistered",
-		"unbound_token", "missing_claim", "cert_binding_mismatch",
+		"unbound_token", "missing_claim", "cert_binding_mismatch", "reserved_subject",
 	)
 	identityTokenTypes = setOf("idp", "warden", "none")
 )

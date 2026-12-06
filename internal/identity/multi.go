@@ -14,6 +14,10 @@ import (
 // for accepted IdP tokens.
 const idpDeprecationInterval = time.Hour
 
+// ServiceSubPrefix starts every service principal the token service issues
+// (agentreg.ServiceSubPrefix). No IdP subject may start with it.
+const ServiceSubPrefix = "svc:"
+
 // MultiConfig configures NewMultiVerifier.
 type MultiConfig struct {
 	// Warden verifies the tokens the control plane mints. Required.
@@ -43,7 +47,8 @@ type MultiConfig struct {
 //     to the WardenVerifier, which answers unverified/jwks_unavailable while it
 //     holds no usable bundle snapshot.
 //   - iss equal to identity.issuer goes to the IdP verifier when IdP tokens are
-//     accepted, and is invalid/unbound_token when they are not.
+//     accepted, and is invalid/unbound_token when they are not. An accepted
+//     IdP token whose sub starts with "svc:" is invalid/reserved_subject.
 //   - Any other iss is invalid/wrong_iss.
 //
 // Every result carries Claims.TokenType, so the metric label and later binding
@@ -102,6 +107,11 @@ func (m *MultiVerifier) Verify(ctx context.Context, raw string, opts ...VerifyOp
 		}
 		c, st, r := m.idp.Verify(ctx, raw, opts...)
 		c.TokenType = TokenIdP
+		if st == StatusValid && strings.HasPrefix(c.Sub, ServiceSubPrefix) {
+			// The svc: namespace belongs to the token service. Fail closed:
+			// the claims are dropped so nothing downstream sees the subject.
+			return Claims{TokenType: TokenIdP}, StatusInvalid, ReasonReservedSubject
+		}
 		if st == StatusValid {
 			m.warnIdP()
 		}

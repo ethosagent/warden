@@ -303,6 +303,7 @@ strings never become a reason.
 | `wrong_nonce` | Console login only: the nonce does not match. Never seen on proxied traffic |
 | `missing_claim` | A Warden token without `sub`, `act.sub`, `sid`, `jti` or `cnf.jkt` |
 | `unbound_token` | An IdP token on a worker that does not accept them (`identity.acceptDexTokens` false), and in `require` mode every IdP token |
+| `reserved_subject` | An IdP token (accepted by a worker outside `require` mode) whose `sub` starts with `svc:`. That namespace is the service principals the token service issues for headless agents; the token service refuses it at exchange and a worker refuses it on a raw IdP token, so no user can present as one |
 | `agent_unregistered` | Warden token, but the worker's bound agent is not in the bundle's registered agents (a derived id such as `agent:8080` matches only an identical registry id) |
 | `agent_disabled` | Warden token, but the bound agent is disabled in the current bundle |
 | `agent_mismatch` | Warden token whose `act.sub` is not the worker's bound agent |

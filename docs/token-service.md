@@ -320,7 +320,10 @@ A `svc:` subject cannot collide with an IdP subject: registration refuses a serv
 does not match `^svc:[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$`, and nobody can ask an IdP to start a
 subject with `svc:` through this API. The exchange also refuses a human subject token whose
 subject starts with `svc:` (`subject_invalid`), so a person can never share a service owner's
-block entry or limits.
+block entry or limits. A worker that accepts raw IdP tokens (`identity.acceptDexTokens`, outside
+`require` mode) holds the same line: an IdP token whose `sub` starts with `svc:` is refused as
+`invalid` with reason `reserved_subject`, on every path (CONNECT and header, HTTP/1.1, HTTP/2, MCP),
+and records no user.
 The console's Agents tab marks a headless agent with a "service (svc:...)" badge. Other views
 (fleet, dashboard top users) do not yet render service principals specially.
 

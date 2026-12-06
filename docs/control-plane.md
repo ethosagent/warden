@@ -4107,7 +4107,7 @@ three bounded labels. There is no separate failure or success counter.
 | Label | Values |
 |---|---|
 | `result` | `off`, `none`, `valid`, `invalid`, `expired`, `unverified`, `conflict` |
-| `reason` | `none` (no reason), `bad_signature`, `wrong_iss`, `wrong_aud`, `wrong_azp`, `unknown_kid`, `alg_not_allowed`, `malformed`, `too_large`, `ttl_too_long`, `jwks_unavailable`, `wrong_nonce`, and the binding reasons `agent_mismatch`, `cnf_mismatch`, `agent_disabled`, `agent_unregistered`, `unbound_token`, `missing_claim`, `cert_binding_mismatch` |
+| `reason` | `none` (no reason), `bad_signature`, `wrong_iss`, `wrong_aud`, `wrong_azp`, `unknown_kid`, `alg_not_allowed`, `malformed`, `too_large`, `ttl_too_long`, `jwks_unavailable`, `wrong_nonce`, and the binding reasons `agent_mismatch`, `cnf_mismatch`, `agent_disabled`, `agent_unregistered`, `unbound_token`, `missing_claim`, `cert_binding_mismatch`, `reserved_subject` |
 | `token_type` | `idp`, `warden`, `none` (no token, or one that never reached a verifier) |
 
 A value outside these sets is recorded as `other`, so a bug or hostile input can
