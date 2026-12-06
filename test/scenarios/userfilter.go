@@ -3,6 +3,7 @@ package scenarios
 import (
 	"encoding/json"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -73,6 +74,30 @@ func userFilterAPI(t *testing.T, h *harness.H) {
 		return resp.Totals.Requests
 	}
 
+	// mcpTools returns the tool names /dashboard/api/mcp reports for a user
+	// ("" = unfiltered), restricted to this scenario's scn_* tools.
+	mcpTools := func(v view, user string) []string {
+		var resp struct {
+			Tools []struct {
+				Tool string `json:"tool"`
+			} `json:"tools"`
+		}
+		path := "/dashboard/api/mcp"
+		if user != "" {
+			path += "?user=" + url.QueryEscape(user)
+		}
+		if err := json.Unmarshal(v.get(path), &resp); err != nil {
+			t.Fatalf("%s: decode mcp: %v", v.name, err)
+		}
+		var out []string
+		for _, tl := range resp.Tools {
+			if strings.HasPrefix(tl.Tool, "scn_") {
+				out = append(out, tl.Tool)
+			}
+		}
+		return out
+	}
+
 	for _, v := range views {
 		h.Eventually(v.name+" dashboard to list the seeded events", func() bool {
 			return len(userDomains(v, "bob@corp.example")) == 1
@@ -108,6 +133,35 @@ func userFilterAPI(t *testing.T, h *harness.H) {
 		}
 		if got := userDomains(v, "x' OR '1'='1"); len(got) != 0 {
 			t.Errorf("%s traffic with an injection value = %v, want none", v.name, got)
+		}
+	}
+
+	// /dashboard/api/mcp filters its event-derived data by ?user= too, and each
+	// user (and no user) gets its own cached result. Seeded after the checks
+	// above so the earlier event counts are unaffected.
+	mcpSeed := []analytics.Event{
+		{Timestamp: now.Add(3 * time.Second), Domain: "mcp.example.com", Port: 443, Protocol: "mcp", Method: "POST", URL: "https://mcp.example.com/", Decision: "allow", Tool: "scn_read", UserSub: "sub-alice", UserEmail: "alice@corp.example", IdentityStatus: "valid"},
+		{Timestamp: now.Add(4 * time.Second), Domain: "mcp.example.com", Port: 443, Protocol: "mcp", Method: "POST", URL: "https://mcp.example.com/", Decision: "allow", Tool: "scn_write", UserSub: "sub-bob", UserEmail: "bob@corp.example", IdentityStatus: "valid"},
+	}
+	h.SeedEvents(mcpSeed...)
+	if err := h.CP().IngestEvents("worker-1", mcpSeed); err != nil {
+		t.Fatalf("seed mcp events on the control plane: %v", err)
+	}
+	for _, v := range views {
+		h.Eventually(v.name+" mcp view to list the seeded tool calls", func() bool {
+			return len(mcpTools(v, "bob@corp.example")) == 1
+		})
+		if got := mcpTools(v, "Alice@Corp.Example"); len(got) != 1 || got[0] != "scn_read" {
+			t.Errorf("%s mcp ?user=alice = %v, want [scn_read]", v.name, got)
+		}
+		if got := mcpTools(v, "sub-bob"); len(got) != 1 || got[0] != "scn_write" {
+			t.Errorf("%s mcp ?user=sub-bob = %v, want [scn_write]", v.name, got)
+		}
+		if got := mcpTools(v, ""); len(got) != 2 {
+			t.Errorf("%s mcp unfiltered = %v, want both tools (cache key must include user)", v.name, got)
+		}
+		if got := mcpTools(v, "x' OR '1'='1"); len(got) != 0 {
+			t.Errorf("%s mcp injection value = %v, want none", v.name, got)
 		}
 	}
 }

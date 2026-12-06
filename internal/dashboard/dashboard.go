@@ -2398,12 +2398,13 @@ type mcpResponse struct {
 
 // mcpAgg accumulates one tool's call counts and findings from mcp-tagged events.
 type mcpAgg struct {
-	calls    int
-	allowed  int
-	denied   int
-	lastSeen time.Time
-	findings map[string]struct{}
-	servers  map[string]struct{} // MCP server domain(s) this tool was seen on
+	calls     int
+	allowed   int
+	denied    int
+	firstSeen time.Time
+	lastSeen  time.Time
+	findings  map[string]struct{}
+	servers   map[string]struct{} // MCP server domain(s) this tool was seen on
 }
 
 // handleMCP serves GET /dashboard/api/mcp: a per-tool view joining call counts
@@ -2418,14 +2419,23 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// The only request input to the MCP payload is the ?proxy= selector, so it is
-	// the whole cache key; a different worker selection is a different key and can
-	// never be served another worker's data. Like handleAnalytics this is one of
-	// the two heavy, unbounded, 5s-auto-refreshed endpoints, so a matching TTL
-	// collapses the refresh burst to a single aggregation pass.
-	proxyID := r.URL.Query().Get("proxy")
-	body, err := s.mcpCache.getOrCompute(proxyID, s.now(), analyticsCacheTTL, func() ([]byte, error) {
-		return s.computeMCP(proxyID)
+	// The request inputs to the MCP payload are the ?proxy= selector and the
+	// optional ?user= filter, so together they are the whole cache key (NUL-
+	// separated, as in handleAnalytics; userParam rejects NUL so no tuple can
+	// alias). A different worker or user is a different key and can never be
+	// served another's data, and the unfiltered view is its own key. Like
+	// handleAnalytics this is one of the two heavy, unbounded, 5s-auto-refreshed
+	// endpoints, so a matching TTL collapses the refresh burst to one pass.
+	q := r.URL.Query()
+	user, ok := userParam(q)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "invalid user parameter")
+		return
+	}
+	proxyID := q.Get("proxy")
+	key := proxyID + "\x00" + user
+	body, err := s.mcpCache.getOrCompute(key, s.now(), analyticsCacheTTL, func() ([]byte, error) {
+		return s.computeMCP(proxyID, user)
 	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -2435,9 +2445,18 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 }
 
 // computeMCP builds the per-tool MCP view for the given proxy selector and
-// returns it serialized. It is the cache-miss path for handleMCP: byte-for-byte
-// the payload the dashboard has always returned for a given ?proxy= value.
-func (s *Server) computeMCP(proxyID string) ([]byte, error) {
+// user filter and returns it serialized. It is the cache-miss path for
+// handleMCP: with an empty user, byte-for-byte the payload the dashboard has
+// always returned for a given ?proxy= value.
+//
+// A user filter narrows the event-derived data (calls, allowed/denied, first
+// and last seen, findings, servers seen); first/last seen come only from the
+// filtered events because the inventory's timestamps are fleet-wide. The
+// gateway inventory and the observed schema are per tool, not per user, so they
+// are never filtered; instead they only enrich tools the user actually called. Tools that appear solely in the
+// inventory or schema (the user never called them) are omitted, so the view
+// reads as "the tools this user used", with the same tool-level metadata.
+func (s *Server) computeMCP(proxyID, user string) ([]byte, error) {
 	// Inventory + observed schema source: a worker's own gateway, or — on the
 	// control plane — the per-worker fleet store selected by ?proxy=.
 	var (
@@ -2456,7 +2475,7 @@ func (s *Server) computeMCP(proxyID string) ([]byte, error) {
 
 	// Counts + findings from mcp-tagged events, aggregated in-Go by tool. On the
 	// control plane the proxy filter scopes counts to the selected worker.
-	events, err := s.data.GetEvents(analytics.EventFilter{Protocol: "mcp", ProxyID: proxyID, Limit: 0})
+	events, err := s.data.GetEvents(analytics.EventFilter{Protocol: "mcp", ProxyID: proxyID, User: user, Limit: 0})
 	if err != nil {
 		return nil, err
 	}
@@ -2479,6 +2498,9 @@ func (s *Server) computeMCP(proxyID string) ([]byte, error) {
 			a.allowed++
 		case "deny":
 			a.denied++
+		}
+		if a.firstSeen.IsZero() || e.Timestamp.Before(a.firstSeen) {
+			a.firstSeen = e.Timestamp
 		}
 		if e.Timestamp.After(a.lastSeen) {
 			a.lastSeen = e.Timestamp
@@ -2507,6 +2529,9 @@ func (s *Server) computeMCP(proxyID string) ([]byte, error) {
 
 	// Inventory (present-but-uncalled tools appear here with 0 calls).
 	for _, it := range inv {
+		if _, called := aggs[it.Name]; user != "" && !called {
+			continue // not per-user data: only enrich tools this user called
+		}
 		v := row(it.Name)
 		v.Present = true
 		v.HasDescription = it.HasDescription
@@ -2514,11 +2539,16 @@ func (s *Server) computeMCP(proxyID string) ([]byte, error) {
 		if it.Server != "" {
 			v.Server = it.Server // the MCP server that declared this tool
 		}
-		if !it.FirstSeen.IsZero() {
-			v.FirstSeen = it.FirstSeen.Format(time.RFC3339)
-		}
-		if !it.LastSeen.IsZero() {
-			v.LastSeen = it.LastSeen.Format(time.RFC3339)
+		// The inventory's first/last seen are refreshed fleet-wide on every
+		// tools/list, so under a user filter they would leak fleet timing into a
+		// per-user field: there they come from the filtered events only.
+		if user == "" {
+			if !it.FirstSeen.IsZero() {
+				v.FirstSeen = it.FirstSeen.Format(time.RFC3339)
+			}
+			if !it.LastSeen.IsZero() {
+				v.LastSeen = it.LastSeen.Format(time.RFC3339)
+			}
 		}
 	}
 
@@ -2528,6 +2558,9 @@ func (s *Server) computeMCP(proxyID string) ([]byte, error) {
 		v.Calls = a.calls
 		v.Allowed = a.allowed
 		v.Denied = a.denied
+		if user != "" && !a.firstSeen.IsZero() {
+			v.FirstSeen = a.firstSeen.Format(time.RFC3339)
+		}
 		if !a.lastSeen.IsZero() {
 			ls := a.lastSeen.Format(time.RFC3339)
 			// Prefer the most recent of inventory vs event last-seen.
@@ -2558,6 +2591,9 @@ func (s *Server) computeMCP(proxyID string) ([]byte, error) {
 	for key, prof := range schema {
 		tool, dir, ok := splitProfileKey(key)
 		if !ok {
+			continue
+		}
+		if _, called := aggs[tool]; user != "" && !called {
 			continue
 		}
 		v := row(tool)
