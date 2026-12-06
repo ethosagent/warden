@@ -88,6 +88,11 @@ type Config struct {
 	Signers   Signers
 	Sessions  SessionStore
 	Resolvers map[string]SubjectResolver
+
+	// CertClients authenticates headless clients by TLS client certificate
+	// (tokenService.headlessMTLS, #818). nil leaves the feature off.
+	CertClients ClientCertAuthenticator
+
 	// AgentLimiter limits exchanges per verified agent id, checked right after
 	// the assertion verifies; UserLimiter limits per user (IdP issuer and
 	// subject), checked right after the subject token verifies. nil allows
@@ -482,7 +487,8 @@ type principal struct {
 	issuedAt, expiry time.Time
 	// boundCert is the x5t_s256 the token is bound to (#378): the machine
 	// certificate the exchange named, already checked against the registry. Empty
-	// for a headless token and for an exchange that named none.
+	// for an assertion-authenticated headless token and for an exchange that
+	// named none.
 	boundCert string
 }
 

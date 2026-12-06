@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -44,6 +45,21 @@ func (f *fakeAgents) Get(_ context.Context, id string) (agentreg.Agent, error) {
 		return agentreg.Agent{}, agentreg.ErrNotFound
 	}
 	return a, nil
+}
+
+// List returns every agent, sorted by id, for the certificate verifier.
+func (f *fakeAgents) List(context.Context) ([]agentreg.Agent, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return nil, f.err
+	}
+	out := make([]agentreg.Agent, 0, len(f.agents))
+	for _, a := range f.agents {
+		out = append(out, a)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, nil
 }
 
 // memReplay is an in-memory ReplayStore.

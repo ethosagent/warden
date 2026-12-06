@@ -46,6 +46,23 @@ type Exclusion struct {
 // exclusions lists the values no case covers by design. Every entry needs a
 // reason that names its covering tests.
 var exclusions = []Exclusion{{
+	Item: CoverToken("cert_invalid"),
+	Reason: "tls_client_auth (tokenService.headlessMTLS) needs the feature on and a machine CA bundle the client " +
+		"certificate chains to; this suite's stack does not boot tokenService.headlessMTLS or a machine CA. " +
+		"The reasons cert_invalid, cert_revoked and cert_client_mismatch are covered by " +
+		"internal/tokensvc/clientcert_test.go (TestHeadlessMTLSRefusals) and the L1 scenario token_headless_mtls " +
+		"(test/scenarios/token_headless_mtls.go), which presents real certificates over TLS",
+}, {
+	Item: CoverToken("cert_revoked"),
+	Reason: "see cert_invalid: refused by the certificate verifier, which needs a TLS client certificate. Covered by " +
+		"internal/tokensvc/clientcert_test.go (TestHeadlessMTLSRefusals, a revoked thumbprint) and the L1 scenario " +
+		"token_headless_mtls, which revokes the certificate and retries",
+}, {
+	Item: CoverToken("cert_client_mismatch"),
+	Reason: "see cert_invalid: a certificate client's client_id must name the bound agent. Covered by " +
+		"internal/tokensvc/clientcert_test.go (TestHeadlessMTLSRefusals, another agent and no client_id) and the L1 " +
+		"scenario token_headless_mtls",
+}, {
 	Item: CoverIdentity("agent_disabled"),
 	Reason: "a disabled agent is refused by the agent kill switch (403 agent_disabled) before identity runs, " +
 		"and the gate flips ahead of the snapshot install in the same bundle apply (internal/worker/agentgate.go " +

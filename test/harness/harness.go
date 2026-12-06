@@ -278,6 +278,8 @@ type H struct {
 	// wantTokenSvc (WithTokenService) boots the control plane with
 	// tokenService.enabled over the WithKeys state.
 	wantTokenSvc bool
+	// wantTokenMTLS (WithTokenHeadlessMTLS) turns on tokenService.headlessMTLS.
+	wantTokenMTLS bool
 	// tokenLimits are the token service's rate limit and retention overrides.
 	tokenLimits tokenLimits
 	// wantWorkerCA (WithWorkerCA) boots the control plane with workerCA

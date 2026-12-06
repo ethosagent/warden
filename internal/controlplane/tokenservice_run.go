@@ -3,9 +3,11 @@ package controlplane
 import (
 	"context"
 	"crypto/rand"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"strings"
 	"time"
 
@@ -180,6 +182,10 @@ type TokenEdge struct {
 	Metrics *tokensvc.Metrics
 	// Retention purges expired token rows; nil purges nothing.
 	Retention *TokenRetention
+	// HeadlessMTLS is tokenService.headlessMTLS.enabled: the token endpoint
+	// accepts a TLS client certificate as the client authentication of a
+	// client_credentials request. The listener must request one (Run does).
+	HeadlessMTLS bool
 	// Sessions is the token session store behind the admin revoke and list
 	// routes (W-P2-TOKX-07); nil leaves them 404.
 	Sessions tokensvc.SessionStore
@@ -320,6 +326,16 @@ func newTokenService(tc config.TokenServiceConfig, id config.IdentitySettings, s
 	if err != nil {
 		return nil, err
 	}
+	// tls_client_auth for headless issuance (#818): the verifier exists only
+	// when the operator turned it on with a machine CA bundle that loads.
+	var certClients tokensvc.ClientCertAuthenticator
+	if tc.HeadlessMTLS.Enabled {
+		roots, err := loadMachineCARoots(tc.HeadlessMTLS.CABundle)
+		if err != nil {
+			return nil, err
+		}
+		certClients = &tokensvc.CertVerifier{Agents: agents, Roots: roots, Now: clk.Now}
+	}
 	// One issuer value feeds both the assertion audience and the iss of every
 	// issued token.
 	assertions := &tokensvc.AssertionVerifier{
@@ -332,6 +348,7 @@ func newTokenService(tc config.TokenServiceConfig, id config.IdentitySettings, s
 		SessionIdle:     tc.Session.Idle,
 		SessionAbsolute: tc.Session.Absolute,
 		Clients:         assertions,
+		CertClients:     certClients,
 		Agents:          agents,
 		Blocks:          NewBlockChecker(srv.blocks),
 		Signers:         servedSigners{inner: km.KeySet(), records: km.KeySet().Records, now: clk.Now, served: srv.servesTokenKID, bundled: srv.servesBundleTokenKID},
@@ -351,7 +368,7 @@ func newTokenService(tc config.TokenServiceConfig, id config.IdentitySettings, s
 	}
 	edge := TokenEdge{
 		IP: ipLim, MaxInFlight: tc.RateLimit.MaxInFlight, Metrics: metrics,
-		Sessions: sessions,
+		Sessions: sessions, HeadlessMTLS: certClients != nil,
 		Retention: &TokenRetention{
 			Sessions: sessions, Replay: replay, Events: events,
 			SessionIdle: tc.Session.Idle, SubjectMax: subjectLifetimeBound(id),
@@ -385,4 +402,31 @@ func logTokenService(logger *slog.Logger, tc config.TokenServiceConfig) {
 	if strings.HasPrefix(tc.Issuer, "http://") {
 		logger.Warn("control-plane: tokenService.issuer is plain http on a loopback host; this is the development profile, use an https issuer in production", "issuer", tc.Issuer)
 	}
+}
+
+// loadMachineCARoots reads the PEM machine CA bundle of
+// tokenService.headlessMTLS.caBundle. An unreadable or empty file is an error:
+// a control plane told to authenticate by certificate must not start without
+// the CA it authenticates against.
+func loadMachineCARoots(path string) (*x509.CertPool, error) {
+	pem, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("control-plane: tokenService.headlessMTLS.caBundle: %w", err)
+	}
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(pem) {
+		return nil, errors.New("control-plane: tokenService.headlessMTLS.caBundle holds no PEM certificate")
+	}
+	return roots, nil
+}
+
+// checkHeadlessMTLSTLS refuses tokenService.headlessMTLS without TLS served by
+// this control plane. The certificate is read from this listener's own
+// handshake and from nowhere else: behind a TLS-terminating proxy there is none
+// to read, and a forwarded header is never trusted for it.
+func checkHeadlessMTLSTLS(tc config.TokenServiceConfig, haveCA bool) error {
+	if tc.Enabled && tc.HeadlessMTLS.Enabled && !haveCA {
+		return errors.New("control-plane: tokenService.headlessMTLS.enabled needs this control plane to terminate TLS itself (--ca-cert and --ca-key); behind a TLS-terminating proxy it cannot see the client certificate")
+	}
+	return nil
 }

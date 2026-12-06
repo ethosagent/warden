@@ -25,8 +25,13 @@ var serviceSubRE = regexp.MustCompile(`^svc:[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$`)
 // registered key alone.
 type HeadlessRequest struct {
 	ClientAssertion string
-	// ClientID is the optional form client_id; when set it must equal the
-	// assertion's iss.
+	// ClientCertDER is the leaf certificate the client presented in the TLS
+	// handshake (tls_client_auth), set by the endpoint only when the feature is
+	// on and no assertion was sent. Exactly one of the two authenticates.
+	ClientCertDER []byte
+	// ClientID is the form client_id: optional with an assertion (when set it
+	// must equal the assertion's iss), required with a certificate (it must
+	// equal the agent the certificate is bound to).
 	ClientID           string
 	Scope              string
 	Audience           string
@@ -56,7 +61,20 @@ func (s *Service) headless(ctx context.Context, req HeadlessRequest, st *exchang
 	default:
 		return nil, &Error{Code: CodeInvalidRequest, Reason: ReasonUnsupportedTokenType}
 	}
-	client, err := s.cfg.Clients.VerifyClientAssertionFor(ctx, req.ClientAssertion, req.ClientID)
+	var client Client
+	var err error
+	switch {
+	case req.ClientCertDER != nil && req.ClientAssertion != "":
+		// One method per request; the endpoint never sends both.
+		return nil, fail(ReasonMalformed, "", "")
+	case req.ClientCertDER != nil:
+		if s.cfg.CertClients == nil {
+			return nil, fail(ReasonVerifierMisconfigured, "", "")
+		}
+		client, err = s.cfg.CertClients.VerifyClientCert(ctx, req.ClientCertDER, req.ClientID)
+	default:
+		client, err = s.cfg.Clients.VerifyClientAssertionFor(ctx, req.ClientAssertion, req.ClientID)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -64,9 +82,13 @@ func (s *Service) headless(ctx context.Context, req HeadlessRequest, st *exchang
 	deny := func(code OAuthCode, r Reason) (*Issued, error) {
 		return nil, &Error{Code: code, Reason: r, AgentID: client.AgentID}
 	}
-	// The thumbprint of the key that verified the assertion is recorded on
-	// every row of this request; it is public-key material only.
+	// The thumbprint of the key that verified the assertion, or of the
+	// certificate that authenticated the client, is recorded on every row of
+	// this request; it is public material only.
 	st.keyJKT = client.JKT
+	if client.CertX5t != "" {
+		st.keyJKT = CertKeyJKTPrefix + client.CertX5t
+	}
 	// A per-agent budget exists only for a proven agent id, as in Exchange.
 	if e := s.allow(s.cfg.AgentLimiter, client.AgentID, client.AgentID); e != nil {
 		return nil, e
@@ -82,6 +104,15 @@ func (s *Service) headless(ctx context.Context, req HeadlessRequest, st *exchang
 		return deny(CodeInvalidClient, ReasonAgentDisabled)
 	case !hasKey(agent, client.JKT):
 		return deny(CodeInvalidClient, ReasonUnknownKID)
+	}
+	// The certificate must still be one the agent trusts: the registry may have
+	// changed since the verifier read it (revoked thumbprints are not trusted).
+	boundCert := ""
+	if client.CertX5t != "" {
+		var ok bool
+		if boundCert, ok = s.certBinding(agent, client.CertX5t); !ok || boundCert == "" {
+			return deny(CodeInvalidClient, ReasonCertNotRegistered)
+		}
 	}
 	// Default off and fail closed: the admin's switch and a well-formed
 	// service principal are both required, whatever the store holds.
@@ -123,6 +154,9 @@ func (s *Service) headless(ctx context.Context, req HeadlessRequest, st *exchang
 		// session revoke does not stop it. The kill switches are the block
 		// list and the registry status.
 		issuedAt: s.cfg.Now(),
+		// A certificate client's token is bound to that certificate (cnf
+		// x5t#S256), as RFC 8705 asks; an assertion client's is not.
+		boundCert: boundCert,
 	}, req.Scope)
 }
 
