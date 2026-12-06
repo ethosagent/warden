@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"bufio"
+	"context"
 	"io"
 	"log/slog"
 	"net"
@@ -680,5 +681,49 @@ func TestKeepAliveClosingDropsInFlightRequest(t *testing.T) {
 	}
 	if n := len(e.store.snapshot()); n != allowed {
 		t.Errorf("events = %d, want %d: the dropped request was recorded", n, allowed)
+	}
+}
+
+// TestSessionInflightDrainsOnRelease pins the harness hook: every session the
+// registry creates holds one SessionInflight unit until release, including a
+// session refused at creation, and the tracker drains once all are released.
+func TestSessionInflightDrainsOnRelease(t *testing.T) {
+	trk := NewInflight()
+	p, err := New(Config{
+		ListenAddr:      "127.0.0.1:0",
+		Policy:          policy.NewEvaluator(config.Policy{}),
+		Secrets:         &fakes.FakeSecretProvider{Values: map[string]string{}},
+		Analytics:       &syncStore{},
+		Logger:          slog.New(slog.NewTextHandler(io.Discard, nil)),
+		SessionInflight: trk,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	r := p.sessions
+	noop := closerFunc(func() error { return nil })
+	tunnel := r.newSession("tcp", "h", 443, true, noop)
+	http1 := r.newSession("http1", "h", 443, false, noop)
+	r.refuseNew()
+	refused := r.newSession("tcp", "h", 443, true, noop)
+	if got := len(trk.InFlight()); got != 3 {
+		t.Fatalf("open sessions tracked = %d, want 3", got)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	if err := trk.WaitIdle(ctx); err == nil {
+		t.Error("WaitIdle returned while sessions were still registered")
+	}
+	cancel()
+	tunnel.release()
+	http1.release()
+	refused.release()
+	refused.release() // release is idempotent for the tracker
+	ctx, cancel = context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := trk.WaitIdle(ctx); err != nil {
+		t.Fatalf("WaitIdle after every release: %v", err)
+	}
+	if got := trk.InFlight(); len(got) != 0 {
+		t.Errorf("InFlight after release = %v, want empty", got)
 	}
 }

@@ -113,7 +113,7 @@ type session struct {
 	// pending is set from newSession until the creator has bound the identity
 	// and called armExpiry; the recheck sweep leaves a pending session alone.
 	pending bool
-	// done leaves reg.track when the session is released (nil without a tracker).
+	// done leaves reg.open (Config.SessionInflight) when the session is released (nil without a tracker).
 	done func()
 }
 
