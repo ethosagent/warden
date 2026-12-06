@@ -436,12 +436,22 @@ assertion; the reason (`cert_invalid`, `cert_revoked`, `cert_not_registered`, `c
   `x5t#S256:<thumbprint>` for a certificate client: the RFC 8705 `x5t#S256` of the certificate (the
   base64url SHA-256 of its DER), the same value as the token's `cnf`. A JWK thumbprint has no
   prefix, so an audit tells the two methods apart.
-- **The token is bound to the certificate.** It carries `cnf.x5t#S256` as RFC 8705 asks, and
-  `cnf.jkt` set to one of the agent's registered keys (the worker's binding check needs a
-  registered key; the certificate is what proves possession here). A worker with
-  `proxy.clientCerts` accepts it only on a connection that presented that certificate, so
-  the worker must trust the same machine CA. A worker without client-certificate support treats it
-  as an ordinary bearer token (see `NoClientCertRegistry` in the dashboard).
+- **The token is bound to the certificate.** It carries `cnf.x5t#S256` as RFC 8705 asks, plus
+  `cnf.jkt`, which workers require and check against the agent's registered keys. So an agent
+  needs **at least one registered key** to be issued a certificate-authenticated token. `cnf.jkt` is
+  the agent's most recently registered key (the registry keeps keys in registration order): the
+  certificate, not that key, proves possession here, and choosing the newest key means the token
+  survives removing the older key in a rotation. Removing the key `cnf.jkt` names makes workers
+  refuse tokens already issued (`cnf_mismatch`) until they expire. The binding has consequences on
+  the worker: a worker with `proxy.clientCerts` accepts the token only on a connection that
+  presented that certificate, and **a worker with `proxy.clientCerts` off refuses it with
+  `403 cert_binding_mismatch`**. Enable `headlessMTLS` only when the workers serving those machines run
+  `proxy.clientCerts` and trust the same machine CA. Only a worker older than client-certificate
+  support (before #378) ignores the binding and treats the token as a bearer token (the dashboard
+  flags it, `NoClientCertRegistry`).
+- **`caBundle` must hold the whole trust path.** Only the leaf is taken from the client, so
+  include every intermediate CA the machine certificates are issued through (and the root); a
+  certificate whose issuer is not in the bundle fails with `cert_invalid`.
 - **Direct TLS termination is required.** The certificate is read only from the control plane's own TLS
   handshake. The control plane must be started with `--ca-cert` and `--ca-key` (startup fails
   otherwise), and then asks every client for a certificate without requiring one. Behind a

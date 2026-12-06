@@ -203,8 +203,9 @@ without the machine's key.
   key as usual, then checks the thumbprint is one the agent has registered and not
   revoked (otherwise `400 invalid_request`, `cert_not_registered`). The token service does
   not see the TLS connection the token will be used on; the worker enforces the binding
-  where it is used. (A headless client_credentials grant, #377, would use the same
-  parameter; it is not part of this release.)
+  where it is used. A headless `client_credentials` grant (#377) can also authenticate
+  with the machine certificate itself and gets a token bound to it; see
+  [mTLS client authentication](token-service.md#mtls-client-authentication-tls_client_auth).
 - **Using it.** A worker with `proxy.clientCerts` on accepts the token only over a
   connection whose verified client certificate has exactly that thumbprint. Another
   thumbprint, or no verified certificate (including a plaintext CONNECT in `attribute`
@@ -302,7 +303,5 @@ advertise `identity/client-cert-registry-v1`.
 ## Not yet covered
 
 - CRL/OCSP.
-- A headless token grant that issues `x5t#S256` without a user (#377); today the binding is
-  requested in the user token exchange.
 - Maximum connection age for tunnels, cutting raw tunnels opened before a revocation, and
   hot reload of the listener certificate.

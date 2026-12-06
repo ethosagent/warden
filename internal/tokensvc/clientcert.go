@@ -67,6 +67,9 @@ func (v *CertVerifier) VerifyClientCert(ctx context.Context, der []byte, formCli
 	sum := sha256.Sum256(der)
 	fp := hex.EncodeToString(sum[:])
 
+	// A full registry read per request: the registry has no thumbprint-indexed
+	// lookup, and List is served from the store's in-memory snapshot. Add an
+	// index to agentreg.Store if a very large fleet makes this show up.
 	all, err := v.Agents.List(ctx)
 	if err != nil {
 		return Client{}, fail(ReasonAgentStoreUnavailable, "", "")
@@ -93,9 +96,14 @@ func (v *CertVerifier) VerifyClientCert(ctx context.Context, der []byte, formCli
 	if formClientID == "" || formClientID != agent.ID {
 		return Client{}, fail(ReasonCertClientMismatch, agent.ID, "")
 	}
-	jkts := agentreg.Thumbprints(agent)
-	if len(jkts) == 0 {
+	// cnf.jkt must name a registered key (workers check it). The certificate is
+	// what proves possession here, so take the most recently registered key
+	// (the registry keeps keys in registration order): during a rotation the
+	// new key outlives the old one, and the token stays valid when the old key
+	// is removed. An agent with no key cannot be issued a token that workers
+	// would accept.
+	if len(agent.Keys) == 0 || agent.Keys[len(agent.Keys)-1].JKT == "" {
 		return Client{}, fail(ReasonUnknownKID, agent.ID, "")
 	}
-	return Client{AgentID: agent.ID, JKT: jkts[0], CertX5t: identity.FormatX5tS256(sum)}, nil
+	return Client{AgentID: agent.ID, JKT: agent.Keys[len(agent.Keys)-1].JKT, CertX5t: identity.FormatX5tS256(sum)}, nil
 }

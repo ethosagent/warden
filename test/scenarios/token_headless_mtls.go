@@ -5,10 +5,12 @@ import (
 	"crypto/x509"
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/ethosagent/warden/internal/config"
+	"github.com/ethosagent/warden/internal/denyreason"
 	"github.com/ethosagent/warden/internal/tokensvc"
 	"github.com/ethosagent/warden/test/harness"
 )
@@ -20,11 +22,7 @@ import (
 // in the registry (#378); that binding decides the agent and the service owner.
 
 func tokenHeadlessMTLSOpts() []harness.Option {
-	return tokenServiceOpts(
-		harness.WithClientCerts(config.ClientCertsAttribute, "machine-a", "machine-b"),
-		harness.RegistryMachineCertsOnly(),
-		harness.WithTokenHeadlessMTLS(),
-	)
+	return append(clientCertRegistryOpts(config.ClientCertsAttribute), harness.WithTokenHeadlessMTLS())
 }
 
 // tokenHeadlessMTLSOffOpts is the same deployment with the feature off.
@@ -46,6 +44,7 @@ func postCert(h *harness.H, cert *tls.Certificate, form url.Values) harness.RawR
 // chain, is expired, is unbound, or whose client_id names another agent, is
 // refused; so is a non-headless agent and a forwarded header.
 func tokenHeadlessMTLSIssues(t *testing.T, h *harness.H) {
+	h.Upstream(certHost)
 	waitTokenKeyPublished(h)
 	h.RegisterHeadlessTokenAgentServiceGroups("machine-a", "svc:fleet", []string{"eng", "ops"}, []string{"ops"}, []string{"read"})
 	h.RegisterTokenAgent("machine-b", []string{"eng"}, []string{"read"}) // headless off
@@ -64,9 +63,43 @@ func tokenHeadlessMTLSIssues(t *testing.T, h *harness.H) {
 	if len(c.Groups) != 1 || c.Groups[0] != "ops" {
 		t.Errorf("groups = %v, want only the service groups", c.Groups)
 	}
+	// An assertion of another agent beside machine-a's certificate is that other
+	// agent's request: the certificate is not looked at, the token is unbound.
+	other := h.RegisterHeadlessTokenAgent("assertion-1", "svc:assert", []string{"eng"}, []string{"read"})
+	_, oc := verifyWardenToken(t, h, decodeToken(t, postCert(h, &a, other.HeadlessForm(nil))).AccessToken)
+	if oc.Act.Sub != "assertion-1" || oc.Sub != "svc:assert" || oc.Cnf.X5tS256 != "" {
+		t.Errorf("assertion beside a certificate: act/sub/cnf = %s/%s/%+v, want assertion-1's unbound token", oc.Act.Sub, oc.Sub, oc.Cnf)
+	}
+
+	// The worker leg: the token is bound to the certificate, so a clientCerts
+	// worker serves it over a connection presenting that certificate and
+	// refuses it (cert_binding_mismatch) over one without or with another.
+	h.Eventually("the worker to serve the mTLS-issued token over the bound certificate", func() bool {
+		h.Clock().Advance(time.Second)
+		st, _, err := certBody(h.MachineClientWithToken("machine-a", tr.AccessToken))
+		return err == nil && st == http.StatusOK
+	})
+	for name, c := range map[string]*http.Client{
+		"another machine's certificate": h.MachineClientWithToken("machine-b", tr.AccessToken),
+		"no certificate":                h.NoCertClientWithToken(tr.AccessToken),
+	} {
+		if st, _, err := certBody(c); err == nil {
+			t.Errorf("the mTLS-issued token over %s got status %d, want it refused", name, st)
+		}
+	}
+	h.Eventually("the refusals to be recorded as cert_binding_mismatch", func() bool {
+		n := 0
+		for _, e := range h.Events() {
+			if e.Decision == "deny" && e.Reason == string(denyreason.CertBindingMismatch) {
+				n++
+			}
+		}
+		return n >= 2
+	})
+
 	var rows []harness.TokenEventRow
 	for _, e := range h.TokenEvents() {
-		if e.Outcome == tokensvc.OutcomeIssued {
+		if e.Outcome == tokensvc.OutcomeIssued && strings.HasPrefix(e.KeyJKT, tokensvc.CertKeyJKTPrefix) {
 			rows = append(rows, e)
 		}
 	}

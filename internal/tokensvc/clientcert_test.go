@@ -9,12 +9,14 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/hex"
+	"encoding/json"
 	"math/big"
 	"testing"
 	"time"
 
 	"github.com/ethosagent/warden/internal/agentreg"
 	"github.com/ethosagent/warden/internal/identity"
+	"github.com/ethosagent/warden/internal/keys"
 	"github.com/ethosagent/warden/internal/ratelimit"
 	"github.com/ethosagent/warden/internal/tokensvc"
 )
@@ -235,27 +237,70 @@ func TestHeadlessMTLSOffAndBothMethods(t *testing.T) {
 	wantErr(t, err, tokensvc.CodeInvalidClient, tokensvc.ReasonMalformed)
 }
 
+// stubCertClients authenticates any certificate as a fixed client, so a test
+// can exercise the service's own re-check of the binding.
+type stubCertClients struct{ client *tokensvc.Client }
+
+func (s stubCertClients) VerifyClientCert(context.Context, []byte, string) (tokensvc.Client, error) {
+	return *s.client, nil
+}
+
 // A certificate revoked between the verifier's read and the service's re-read
-// is refused: the binding is checked again against the fresh record.
+// of the agent is refused by the service itself: the binding is checked again
+// against the fresh record, whatever the authenticator said.
 func TestHeadlessMTLSRevokedBetweenReads(t *testing.T) {
 	ca := newTestCA(t, "machine-ca")
 	der := ca.validLeaf(10)
-	e := certEnv(t, ca, nil)
+	sum := sha256.Sum256(der)
+	rec := &memRecorder{}
+	stub := stubCertClients{client: &tokensvc.Client{}}
+	e := newSvcEnvWith(t, func(c *tokensvc.Config) {
+		c.Recorder = rec
+		c.CertClients = stub
+	})
 	e.setAgent(func(a *agentreg.Agent) {
 		a.HeadlessEnabled, a.ServiceOwner = true, svcOwner
-		a.CertThumbprints = []string{fpHex(der)}
+		a.RevokedCertThumbprints = []string{fpHex(der)} // revoked after the stub "verified" it
 	})
-	v := &tokensvc.CertVerifier{Agents: e.agents, Roots: ca.pool(), Now: func() time.Time { return e.now }}
-	c, err := v.VerifyClientCert(context.Background(), der, "agent-1")
-	if err != nil || c.AgentID != "agent-1" || c.CertX5t == "" {
-		t.Fatalf("verify = %+v, %v", c, err)
+	jkt := agentreg.Thumbprints(e.agents.agents["agent-1"])[0]
+	*stub.client = tokensvc.Client{AgentID: "agent-1", JKT: jkt, CertX5t: identity.FormatX5tS256(sum)}
+	got, err := e.svc.IssueHeadless(context.Background(), certReq(der, "agent-1"))
+	if got != nil {
+		t.Fatal("a token was issued for a certificate revoked after authentication")
 	}
-	e.setAgent(func(a *agentreg.Agent) {
+	wantErr(t, err, tokensvc.CodeInvalidClient, tokensvc.ReasonCertNotRegistered)
+	for _, ev := range rec.all() {
+		if ev.Outcome == tokensvc.OutcomeIssued {
+			t.Errorf("an issued row was recorded: %+v", ev)
+		}
+	}
+}
+
+// A request that carries both an assertion for agent B and (at the TLS layer) a
+// certificate of agent A is B's: the endpoint never passes the certificate on,
+// and the service issues an unbound token for B.
+func TestHeadlessAssertionIgnoresCertificateOfAnotherAgent(t *testing.T) {
+	ca := newTestCA(t, "machine-ca")
+	der := ca.validLeaf(10)
+	e := certEnv(t, ca, nil)
+	e.setAgent(func(a *agentreg.Agent) { // agent-1 signs the assertion
 		a.HeadlessEnabled, a.ServiceOwner = true, svcOwner
-		a.RevokedCertThumbprints = []string{fpHex(der)}
 	})
-	if _, err := v.VerifyClientCert(context.Background(), der, "agent-1"); err == nil {
-		t.Fatal("a revoked certificate verified")
+	e.ownedAgent("agent-a", "svc:other", func(a *agentreg.Agent) { a.CertThumbprints = []string{fpHex(der)} })
+	req := e.headlessReq() // assertion of agent-1, ClientCertDER nil as the endpoint sends it
+	if req.ClientCertDER != nil {
+		t.Fatal("the request carries a certificate")
+	}
+	got, err := e.svc.IssueHeadless(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, c := parseIssued(t, got.AccessToken, e.mint)
+	if act, _ := c["act"].(map[string]any); act["sub"] != "agent-1" || c["sub"] != svcOwner {
+		t.Errorf("act/sub = %v/%v, want agent-1 and its owner", c["act"], c["sub"])
+	}
+	if cnf, _ := c["cnf"].(map[string]any); cnf["x5t#S256"] != nil {
+		t.Errorf("cnf = %v, want no x5t#S256 on an assertion-authenticated token", cnf)
 	}
 }
 
@@ -299,5 +344,36 @@ func TestCertVerifierMisconfiguredFailsClosed(t *testing.T) {
 	} {
 		_, err := v.VerifyClientCert(context.Background(), der, "agent-1")
 		wantErr(t, err, tokensvc.CodeTemporarilyUnavailable, tokensvc.ReasonVerifierMisconfigured)
+	}
+}
+
+// With two registered keys the certificate client's cnf.jkt is the most
+// recently registered one, so removing the older key in a rotation does not
+// invalidate tokens issued meanwhile.
+func TestCertVerifierPicksNewestKey(t *testing.T) {
+	ca := newTestCA(t, "machine-ca")
+	der := ca.validLeaf(10)
+	e := certEnv(t, ca, nil)
+	e.setAgent(func(a *agentreg.Agent) { a.CertThumbprints = []string{fpHex(der)} })
+	second := fixedSigner(t, "second-key")
+	jwk, err := keys.PublicJWK(second.Public(), keys.AlgEdDSA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, _ := json.Marshal(jwk)
+	a := e.agents.agents["agent-1"]
+	a2, err := agentreg.Validate(agentreg.Agent{ID: "agent-1", AllowedGroups: a.AllowedGroups, Keys: append(append([]agentreg.Key(nil), a.Keys...), agentreg.Key{JWK: doc})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Keys = a2.Keys
+	e.agents.agents["agent-1"] = a
+	v := &tokensvc.CertVerifier{Agents: e.agents, Roots: ca.pool(), Now: func() time.Time { return e.now }}
+	c, err := v.VerifyClientCert(context.Background(), der, "agent-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := a.Keys[len(a.Keys)-1].JKT; c.JKT != want || len(a.Keys) != 2 {
+		t.Errorf("cnf.jkt = %s over %d keys, want the last registered key %s", c.JKT, len(a.Keys), want)
 	}
 }
