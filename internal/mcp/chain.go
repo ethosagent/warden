@@ -28,6 +28,38 @@ type ChainPattern struct {
 	Detect func(window []CallRecord) []ChainDetection
 }
 
+// Chain pattern names. Each becomes the suffix of the "mcp_chain_<name>"
+// deny reason and audit finding kind, so every name must match
+// [a-z0-9_]+ (the reason pattern in docs/schemas/warden.decision.v1.json).
+// The names are built in: operators cannot define new patterns, only select
+// among these (mcp.chain.patterns; internal/config keeps the allowed set and
+// TestChainPatternSetsAgree pins it to ChainPatternNames).
+const (
+	PatternRapidRepeat       = "rapid_repeat"
+	PatternPermissionProbing = "permission_probing"
+	PatternReadThenSend      = "read_then_send"
+)
+
+// builtinChainPatterns is the single list the analyzer runs. A new pattern
+// must be added here (and only here) so ChainPatternNames cannot miss it.
+func builtinChainPatterns() []ChainPattern {
+	return []ChainPattern{
+		{Name: PatternRapidRepeat, Detect: detectRapidRepeat},
+		{Name: PatternPermissionProbing, Detect: detectPermissionProbing},
+		{Name: PatternReadThenSend, Detect: detectReadThenSend},
+	}
+}
+
+// ChainPatternNames returns the name of every built-in chain pattern.
+func ChainPatternNames() []string {
+	ps := builtinChainPatterns()
+	names := make([]string, len(ps))
+	for i, p := range ps {
+		names[i] = p.Name
+	}
+	return names
+}
+
 // CallChainAnalyzer maintains a sliding window of tool calls and detects
 // suspicious patterns.
 type CallChainAnalyzer struct {
@@ -41,11 +73,7 @@ type CallChainAnalyzer struct {
 func NewCallChainAnalyzer(windowSize int) *CallChainAnalyzer {
 	a := &CallChainAnalyzer{
 		windowSize: windowSize,
-		patterns: []ChainPattern{
-			{Name: "rapid_repeat", Detect: detectRapidRepeat},
-			{Name: "permission_probing", Detect: detectPermissionProbing},
-			{Name: "read_then_send", Detect: detectReadThenSend},
-		},
+		patterns:   builtinChainPatterns(),
 	}
 	return a
 }
@@ -85,7 +113,7 @@ func detectRapidRepeat(window []CallRecord) []ChainDetection {
 	for tool, count := range counts {
 		if count > 10 {
 			detections = append(detections, ChainDetection{
-				Pattern: "rapid_repeat",
+				Pattern: PatternRapidRepeat,
 				Detail:  fmt.Sprintf("tool %q called %d times in 10s", tool, count),
 				Tools:   []string{tool},
 			})
@@ -108,7 +136,7 @@ func detectPermissionProbing(window []CallRecord) []ChainDetection {
 			tools = append(tools, t)
 		}
 		return []ChainDetection{{
-			Pattern: "permission_probing",
+			Pattern: PatternPermissionProbing,
 			Detail:  fmt.Sprintf("%d distinct denied tools in window", len(denied)),
 			Tools:   tools,
 		}}
@@ -130,7 +158,7 @@ func detectReadThenSend(window []CallRecord) []ChainDetection {
 			for j := i + 1; j < len(window); j++ {
 				if isSend(window[j].ToolName) {
 					return []ChainDetection{{
-						Pattern: "read_then_send",
+						Pattern: PatternReadThenSend,
 						Detail:  fmt.Sprintf("read tool %q followed by send tool %q", window[i].ToolName, window[j].ToolName),
 						Tools:   []string{window[i].ToolName, window[j].ToolName},
 					}}

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/ethosagent/warden/internal/denyreason"
+	"github.com/ethosagent/warden/internal/mcp"
 )
 
 const decisionSchemaPath = "../../docs/schemas/warden.decision.v1.json"
@@ -381,6 +382,29 @@ func TestDecisionSchemaReasons(t *testing.T) {
 	}
 	if !regexp.MustCompile(chainPattern).MatchString("mcp_chain_read_then_send") {
 		t.Error("chain pattern does not accept a chain reason")
+	}
+}
+
+// TestChainPatternNamesMatchSchema pins every built-in MCP chain pattern to
+// the reason pattern read from the schema file itself, so a new pattern with
+// an unschematised name (uppercase, dash, dot) fails here.
+func TestChainPatternNamesMatchSchema(t *testing.T) {
+	_, pattern := reasonSchema(t, loadDecisionSchema(t))
+	if pattern == "" {
+		t.Fatal("schema reason has no pattern branch")
+	}
+	re, err := regexp.Compile(pattern)
+	if err != nil {
+		t.Fatalf("schema reason pattern %q: %v", pattern, err)
+	}
+	names := mcp.ChainPatternNames()
+	if len(names) == 0 {
+		t.Fatal("no MCP chain patterns enumerated")
+	}
+	for _, n := range names {
+		if reason := "mcp_chain_" + n; !re.MatchString(reason) {
+			t.Errorf("chain reason %q does not match schema pattern %q", reason, pattern)
+		}
 	}
 }
 
