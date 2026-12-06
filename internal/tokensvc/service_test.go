@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -758,7 +759,7 @@ func TestIssuedNeverPrintsToken(t *testing.T) {
 	var buf bytes.Buffer
 	slog.New(slog.NewJSONHandler(&buf, nil)).Info("issued", "issued", got)
 	for _, s := range []string{fmt.Sprint(got), fmt.Sprintf("%+v", got), fmt.Sprintf("%#v", got), buf.String()} {
-		if strings.Contains(s, got.AccessToken) || strings.Contains(s, "eyJ") || strings.Contains(s, "user-1") {
+		if strings.Contains(s, got.AccessToken) || fakes.ContainsJWS(s) || strings.Contains(s, "user-1") {
 			t.Fatalf("Issued leaked: %s", s)
 		}
 	}
@@ -773,7 +774,7 @@ func TestIssuedNeverPrintsToken(t *testing.T) {
 	slog.New(slog.NewJSONHandler(&vb, nil)).Info("issued", "issued", byValue)
 	for _, s := range []string{fmt.Sprintf("%v", byValue), fmt.Sprintf("%+v", byValue), fmt.Sprintf("%#v", byValue),
 		fmt.Sprintf("%v", wrapper{byValue}), fmt.Sprintf("%v", nilIssued), vb.String()} {
-		if strings.Contains(s, got.AccessToken) || strings.Contains(s, "eyJ") {
+		if strings.Contains(s, got.AccessToken) || fakes.ContainsJWS(s) {
 			t.Fatalf("by-value Issued leaked: %s", s)
 		}
 	}
@@ -807,5 +808,62 @@ func TestExchangeConcurrent(t *testing.T) {
 	}
 	if len(seen) != 1 {
 		t.Fatalf("concurrent exchanges for one user and agent made %d sessions", len(seen))
+	}
+}
+
+// x5t_s256 (#378): an exchange may bind the issued token to one of the
+// authenticated agent's registered machine certificates; anything else is
+// refused and nothing is issued.
+func TestExchangeCertBinding(t *testing.T) {
+	ctx := context.Background()
+	sum := sha256.Sum256([]byte("machine certificate"))
+	fpHex := hex.EncodeToString(sum[:])
+	other := sha256.Sum256([]byte("another certificate"))
+	e := newSvcEnv(t)
+	e.setAgent(func(a *agentreg.Agent) { a.CertThumbprints = []string{fpHex} })
+
+	for name, requested := range map[string]string{"hex": fpHex, "upper-case hex": strings.ToUpper(fpHex), "base64url": identity.FormatX5tS256(sum)} {
+		req := e.req()
+		req.CertThumbprint = requested
+		got, err := e.svc.Exchange(ctx, req)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		_, claims := parseIssued(t, got.AccessToken, e.mint)
+		cnf, _ := claims["cnf"].(map[string]any)
+		if cnf["x5t#S256"] != identity.FormatX5tS256(sum) || cnf["jkt"] == "" {
+			t.Errorf("%s: cnf = %v, want x5t#S256 %s next to jkt", name, cnf, identity.FormatX5tS256(sum))
+		}
+	}
+
+	// Without the parameter the token is unbound, exactly as before.
+	got, err := e.svc.Exchange(ctx, e.req())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, claims := parseIssued(t, got.AccessToken, e.mint); claims["cnf"].(map[string]any)["x5t#S256"] != nil {
+		t.Errorf("an exchange without x5t_s256 issued a bound token: %v", claims["cnf"])
+	}
+
+	for name, requested := range map[string]string{
+		"not registered": hex.EncodeToString(other[:]),
+		"not a digest":   "not-a-thumbprint",
+		"short hex":      fpHex[:62],
+	} {
+		req := e.req()
+		req.CertThumbprint = requested
+		if g, err := e.svc.Exchange(ctx, req); g != nil {
+			t.Errorf("%s: issued a token", name)
+		} else {
+			wantErr(t, err, tokensvc.CodeInvalidRequest, tokensvc.ReasonCertNotRegistered)
+		}
+	}
+
+	// A revoked certificate is not in the trusted list: it cannot be bound.
+	e.setAgent(func(a *agentreg.Agent) { a.RevokedCertThumbprints = []string{fpHex} })
+	req := e.req()
+	req.CertThumbprint = fpHex
+	if _, err := e.svc.Exchange(ctx, req); err == nil {
+		t.Error("a revoked certificate was bound")
 	}
 }

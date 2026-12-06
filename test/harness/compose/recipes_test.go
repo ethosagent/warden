@@ -334,7 +334,7 @@ func TestWorkerConfigsUseWorkerTokenEnv(t *testing.T) {
 // The control-plane recipe's worker configs enroll instead (W-P2-WCA-06): an
 // enrollment variable, a state directory, and no bearer variable at all.
 func TestWorkerConfigsEnroll(t *testing.T) {
-	for _, name := range []string{"config.worker.yaml", "config.worker.bundles.yaml"} {
+	for _, name := range []string{"config.worker.yaml"} {
 		raw, err := os.ReadFile("../../../configs/" + name)
 		if err != nil {
 			t.Fatal(err)
@@ -369,7 +369,7 @@ func TestWorkerConfigsEnroll(t *testing.T) {
 // The control-plane configs the recipe mounts carry a workerCA block that loads
 // and keeps its chain and key in the cp-ca volume (/ca).
 func TestControlPlaneConfigsWorkerCA(t *testing.T) {
-	for _, name := range []string{"config.control-plane.yaml", "config.control-plane.bundles.yaml"} {
+	for _, name := range []string{"config.control-plane.yaml"} {
 		wc, err := config.LoadWorkerCA("../../../configs/" + name)
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)

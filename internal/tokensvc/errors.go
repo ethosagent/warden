@@ -64,6 +64,14 @@ const (
 	ReasonSignerUnavailable       Reason = "signer_unavailable"
 	ReasonEventStoreUnavailable   Reason = "event_store_unavailable"
 	ReasonRateLimited             Reason = "rate_limited"
+
+	// ReasonHeadlessNotEnabled is the headless grant for an agent whose
+	// registry record has headless issuance off or no valid service owner.
+	ReasonHeadlessNotEnabled Reason = "headless_not_enabled"
+	// ReasonCertNotRegistered: the exchange asked to bind the token to a machine
+	// certificate (x5t_s256) that is not one of the authenticated agent's
+	// trusted registry thumbprints, or is not a thumbprint at all (#378).
+	ReasonCertNotRegistered Reason = "cert_not_registered"
 )
 
 // AllReasons is the closed Reason enum: the label set of
@@ -79,6 +87,7 @@ func AllReasons() []Reason {
 		ReasonIdPUnavailable, ReasonUserBlocked, ReasonBlockStoreUnavailable, ReasonGroupNotAllowed,
 		ReasonScopeNotAllowed, ReasonSessionRevoked, ReasonTokenTooLarge, ReasonSignerUnavailable,
 		ReasonSessionStoreUnavailable, ReasonEventStoreUnavailable, ReasonRateLimited,
+		ReasonHeadlessNotEnabled, ReasonCertNotRegistered,
 	}
 }
 

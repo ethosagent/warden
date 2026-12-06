@@ -90,10 +90,12 @@ func (a *SettingsApplier) Apply() { a.apply(false) }
 // already set the ETag). It differs from Apply in one way: a block the control
 // plane does not distribute (judge, DLP, compliance) leaves the local boot
 // config of that block in place instead of turning it off. Identity and agents
-// go together: an absent identity block keeps the local identity and agents; a
-// present one is applied with the CP's agents (which may replace a stricter
-// local per-agent mode: that is the CP's intent). The first changed long-poll
-// then applies the full Apply semantics. The MCP gateway is skipped: Run builds the boot gateway from the distributed
+// go together, at boot and on every changed poll: when the CP distributes no
+// identity block and no identity mode for this worker's agent, the worker keeps (or returns
+// to) its local identity and agents; otherwise the CP's block and agents are
+// applied (which may replace a stricter local per-agent mode: that is the CP's
+// intent). The first changed long-poll then applies the full Apply
+// semantics for the other blocks. The MCP gateway is skipped: Run builds the boot gateway from the distributed
 // block already, and rebuilding it here would orphan the handle the dashboard
 // and the MCP snapshot push hold.
 func (a *SettingsApplier) ApplyBoot() { a.apply(true) }
@@ -156,7 +158,8 @@ func (a *SettingsApplier) applyMCP(settings *config.SettingsWire) {
 
 // applyRest applies every block but the MCP gateway. With boot set, a block
 // absent from settings keeps the local boot config; identity and agents are
-// gated together on the identity block (see ApplyBoot).
+// chosen together by the identity block, on boot and changed polls alike (see
+// ApplyBoot).
 func (a *SettingsApplier) applyRest(settings *config.SettingsWire, boot bool) {
 	// --- Judge swap ---
 	// The API key is resolved LOCALLY inside buildJudgeFrom (the distributed
@@ -293,11 +296,21 @@ func (a *SettingsApplier) applyRest(settings *config.SettingsWire, boot bool) {
 	// The wiring rebuilds the verifier only when an issuer, internalIssuerURL,
 	// audience, JWKS, azp, groupsClaim, skew or TTL input moved; a mode-only change swaps the mode. A rebuild
 	// failure or an unknown mode keeps the previous config.
-	// At boot an absent identity block keeps the local identity and agents; a
-	// present one is applied with the CP's agents. (A missing block turns
-	// identity off on a changed long-poll, never at boot.)
-	if settings != nil && a.identity != nil && (!boot || settings.Identity != nil) {
-		a.identity.apply(config.IdentityFromSettings(settings.Identity), config.AgentsFromSettings(settings.Agents))
+	// Identity and agents go together, at boot and on every changed poll. The
+	// control plane manages identity when it distributes an identity block or
+	// a per-agent identity mode for this worker's agent (a require-only agents
+	// entry needs no issuer): then the CP's block and agents are applied, so a CP-set mode is
+	// never dropped. Only when it distributes neither does the worker serve its
+	// LOCAL boot identity block and agents (a.pol): a dashboard policy save
+	// never turns a locally configured identity off, and a CP that stops
+	// distributing identity returns the worker to its local config instead of
+	// leaving the last distributed one in place.
+	if settings != nil && a.identity != nil {
+		if cpManagesIdentity(settings, a.agentID) {
+			a.identity.apply(config.IdentityFromSettings(settings.Identity), config.AgentsFromSettings(settings.Agents))
+		} else {
+			a.identity.apply(a.pol.Identity, a.pol.Agents)
+		}
 	}
 
 	// --- Warden token keys (live) ---
@@ -324,6 +337,24 @@ func (a *SettingsApplier) applyRest(settings *config.SettingsWire, boot bool) {
 				"runningOTLPEndpoint", a.obsCfg.OTLPEndpoint, "requestedOTLPEndpoint", wantObs.OTLPEndpoint)
 		}
 	}
+}
+
+// cpManagesIdentity reports whether the settings carry identity config for
+// this worker: an identity block, or an agents entry for THIS worker's agent id
+// with its own identity mode. A worker serves exactly one agent id (the one
+// identityWiring resolves its mode with), so no other id is considered: a mode
+// the control plane sets for another agent must not discard this worker's local
+// identity config (EffectiveIdentityMode would resolve an unlisted agent to off).
+func cpManagesIdentity(s *config.SettingsWire, agentID string) bool {
+	if s.Identity != nil {
+		return true
+	}
+	for _, ag := range s.Agents {
+		if ag.ID == agentID && ag.Identity != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // bindTokens installs the Warden verifier snapshot from the verified bundle

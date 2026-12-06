@@ -1271,6 +1271,16 @@ NODE_EXTRA_CA_CERTS=/certs/proxy-ca.crt</code><button class="copy" onclick="copy
         </div>
       </div>
 
+      <!-- Token service totals (#726): issued and denied counters of this control plane replica. loadTokenSummary
+           hides the card when the API answers 404 (tokenService is off, or this is a worker dashboard). Counts only. -->
+      <div class="card" id="tsum-card" style="margin-bottom:16px; display:none">
+        <div class="card-head"><h3>Token service</h3><span class="sub" id="tsum-status"></span></div>
+        <div class="card-pad">
+          <div class="note" style="margin-bottom:10px">Totals for this control plane replica since it started; a restart resets them. Denials before the client assertion verified have no issuance record, so the denied total can exceed the records.</div>
+          <div id="tsum-body"></div>
+        </div>
+      </div>
+
       <div class="demo-only">
       <div class="kpi-row">
         <div class="card stat"><div class="k"><span class="health-dot" style="background:var(--green)"></span>Online</div><div class="v">—</div><div class="delta"></div></div>
@@ -1343,6 +1353,13 @@ NODE_EXTRA_CA_CERTS=/certs/proxy-ca.crt</code><button class="copy" onclick="copy
             <div class="field"><label for="ag-name">Display name</label><input type="text" id="ag-name" maxlength="128" autocomplete="off" /></div>
             <div class="field"><label for="ag-groups">Allowed groups (comma separated)</label><input type="text" id="ag-groups" maxlength="1024" autocomplete="off" placeholder="e.g. warden-agents, eng" /></div>
             <div class="field"><label for="ag-scopes">Allowed scopes (comma separated)</label><input type="text" id="ag-scopes" maxlength="1024" autocomplete="off" /></div>
+            <div class="field"><label for="ag-headless"><input type="checkbox" id="ag-headless" /> Headless issuance (unattended machine, no human login)</label><div class="note">Off by default. When on, this agent gets tokens whose subject is the service owner below, carrying all of the allowed groups above.</div></div>
+            <div class="field"><label for="ag-owner">Service owner (svc:name)</label><input type="text" id="ag-owner" maxlength="68" autocomplete="off" placeholder="e.g. svc:team-payments" /></div>
+          </div>
+          <div class="note" style="margin:8px 0">Machine client certificates (optional): the SHA-256 of each certificate's DER, 64 hex characters, one per line. A worker with client certificates on attributes a connection presenting one to this agent. A revoked certificate is refused everywhere, on open connections too; it stays revoked even if its line is deleted (to trust it again, list it under Trusted).</div>
+          <div class="form-row">
+            <div class="field"><label for="ag-certs">Trusted certificate thumbprints</label><textarea id="ag-certs" rows="3" maxlength="2048" spellcheck="false" autocomplete="off" class="mono"></textarea></div>
+            <div class="field"><label for="ag-revoked-certs">Revoked certificate thumbprints</label><textarea id="ag-revoked-certs" rows="3" maxlength="20000" spellcheck="false" autocomplete="off" class="mono"></textarea></div>
           </div>
           <div class="note" style="margin:8px 0">Paste the agent's PUBLIC key as a JWK (up to two, so a key can be rotated). A JWK with a private member (d) is refused. When editing, leave a slot empty to keep its registered key.</div>
           <div class="form-row">
@@ -2267,6 +2284,7 @@ document.querySelectorAll('#actSubtabs button').forEach(b=>{
 async function loadFleet(){
   loadWorkerTokens();
   loadEnrollments();
+  loadTokenSummary();
   let ws;
   try{ ws=await jget('/dashboard/api/workers'); }catch(e){ ws=[]; }
   ws=Array.isArray(ws)?ws:[];
@@ -2279,13 +2297,39 @@ async function loadFleet(){
   if(empty) return;
   renderFleet(ws);
 }
+/* Token service totals (#726): GET /dashboard/api/token-service through api(). Counts only; built with textContent. */
+async function loadTokenSummary(){
+  const card=document.getElementById('tsum-card'); if(!card) return;
+  await authInit();
+  let r=null, d=null;
+  try{ r=await api('GET','/dashboard/api/token-service'); if(r.ok) d=await r.json(); }catch(e){ d=null; }
+  if(!r||r.status===404||r.status===403||r.status===401){ card.style.display='none'; return; }
+  card.style.display='';
+  const body=document.getElementById('tsum-body'), st=document.getElementById('tsum-status');
+  body.textContent='';
+  if(!d||!Array.isArray(d.denied_by_reason)){ body.appendChild(enEl('div','Token service totals unavailable.','note')); st.textContent=''; return; }
+  st.textContent=fmtNum(d.issued_total)+' issued · '+fmtNum(d.denied_total)+' denied';
+  const table=(title,rows)=>{
+    body.appendChild(enEl('h4',title));
+    const tbl=enEl('table'), head=enEl('tr');
+    ['Name','Count'].forEach(h=>head.appendChild(enEl('th',h)));
+    tbl.appendChild(enEl('thead')).appendChild(head);
+    const tb=tbl.appendChild(enEl('tbody'));
+    rows.forEach(x=>{ const tr=tb.appendChild(enEl('tr')); tr.appendChild(enEl('td',x.name,'mono')); tr.appendChild(enEl('td',fmtNum(x.count))); });
+    body.appendChild(tbl);
+  };
+  table('Issued by agent',d.issued_by_agent||[]);
+  table('Denied by reason',(d.denied_by_reason||[]).filter(x=>x.count>0));
+  if(d.since) body.appendChild(enEl('div','Since '+d.since,'note'));
+}
 function fleetStat(k,v,delta){ return '<div class="card stat"><div class="k">'+k+'</div><div class="v">'+v+'</div><div class="delta">'+esc(delta)+'</div></div>'; }
 /* fleetAuthBadge: how the worker authenticates. A shared-token (legacy) or open (none) worker's
    proxy id is self-reported, so it is flagged; a token worker shows its token's name. */
 function fleetAuthBadge(w){
   const k=w.authKind;
   if(k==='legacy'||k==='none') return '<span class="pill p-redact" title="the proxy id is self-reported, not verified">legacy / unverified</span>';
-  if(k==='cert') return (w.certRevoked?'<span class="pill p-high" title="the certificate is revoked; the worker is refused until it re-enrolls">cert revoked</span>':'<span class="pill p-allow">cert</span>');
+  if(k==='cert') return (w.certRevoked?'<span class="pill p-high" title="the certificate is revoked; the worker is refused until it re-enrolls">cert revoked</span>':'<span class="pill p-allow">cert</span>')
+    +(w.certNotAfter?' <span class="muted" style="font-size:12px" title="certificate expiry">expires '+esc(w.certNotAfter)+'</span>':'');
   if(k==='token') return '<span class="pill p-allow">token</span> <span class="mono" style="font-size:12px">'+esc(w.tokenName||'')+'</span>';
   return '<span class="muted">—</span>';
 }
@@ -2313,10 +2357,14 @@ function renderFleet(ws){
     if(w.noGroupPolicy) pending+=(pending?' ':'')+'<span class="pill p-high" title="Denies group-scoped rules until upgraded">no groupPolicy</span>';
     if(w.noIdentityChallenge) pending+=(pending?' ':'')+'<span class="pill p-high" title="This worker cannot apply identity challenge mode and keeps allowing callers it should challenge. Upgrade it.">identity: challenge not supported, still allowing</span>';
     if(w.noIdentityRequire) pending+=(pending?' ':'')+'<span class="pill p-high" title="This worker cannot apply identity require mode and keeps attribute mode, letting token-less traffic through. Upgrade it.">identity: require not supported, still allowing</span>';
+    if(w.noSignedBundles) pending+=(pending?' ':'')+'<span class="pill p-high" title="This worker asked for a signed bundle but the control plane serves none (bundles off), so it cannot load policy. Run the control plane with signed bundles or remove the worker\'s bundle key pins.">signed bundle requested, control plane unsigned</span>';
+    if(w.noSourceZones) pending+=(pending?' ':'')+'<span class="pill p-high" title="This worker cannot apply source-IP zones and ignores the strict unmappedSource: deny fence, admitting connections from unmapped sources. Upgrade it.">source zones: fence not supported, still allowing</span>';
+    if(w.noClientCertRegistry) pending+=(pending?' ':'')+'<span class="pill p-high" title="This worker cannot apply the registry machine certificates: a revoked certificate stays accepted and a certificate-bound token works as a plain bearer token. Upgrade it.">client-cert registry: revocation and token binding not applied</span>';
     if(w.noUserSecrets) pending+=(pending?' ':'')+'<span class="pill p-high" title="This worker cannot apply per-user secrets (usersecrets/v1): it forwards the placeholder and may keep a cached user token after a revoke. Upgrade it.">per-user secrets not supported</span>';
     if(w.online&&!w.agentID) pending+=(pending?' ':'')+'<span class="pill p-redact" title="This worker reports no agent id, so a per-agent require switch does not wait for it. Set --agent-id or central.agentID.">agent unknown</span>';
     if(w.bundleSeqAhead) pending+=(pending?' ':'')+'<span class="pill p-high" title="The worker reports a bundle seq above the control plane head: the control plane may have been restored to an older state.">bundle seq ahead of control plane</span>';
     if(w.lastRejectReason) pending+=(pending?' ':'')+'<span class="pill p-high bundle-rej" data-i="'+i+'"></span>'; // text set below with textContent
+    if(w.certExpiring) pending+=(pending?' ':'')+'<span class="pill p-high" title="Less than 25% of this worker certificate\'s life is left: its renewals are failing (Finding worker_cert_expiring). See the worker-certs runbook.">cert expiring</span>';
     if(w.bundleStale) pending+=(pending?' ':'')+'<span class="pill p-high" title="The signed bundle this worker enforces is past its expiry.">bundle expired</span>';
     if(!pending) pending='<span class="muted">—</span>';
     const revokeBtn=(w.authKind==='cert'&&!w.certRevoked)?' <button data-min-role="admin" class="btn sm fleet-revoke" data-id="'+esc(w.proxyID)+'" style="color:#ff8098">Revoke</button>':'';
@@ -2675,6 +2723,7 @@ function agEl(tag,text,cls){
 function agMsg(text){ const m=document.getElementById('ag-msg'); if(!m) return; m.style.display=text?'':'none'; m.textContent=text||''; }
 function agFormErr(text){ const m=document.getElementById('ag-form-err'); m.style.display=text?'':'none'; m.textContent=text||''; }
 function agSplit(v){ return v.split(',').map(x=>x.trim()).filter(x=>x); }
+function agSplitLines(v){ return v.split(/[\s,]+/).map(x=>x.trim()).filter(x=>x); }
 /* The identity mode served for an agent: its own settings agents[].identity, else identity.defaultMode, else off. */
 function agMode(id){
   if(!ag.settings) return 'unknown'; // settings could not be read: do not claim off
@@ -2737,18 +2786,21 @@ function agRenderList(){
   const list=document.getElementById('ag-list'); list.textContent='';
   if(!ag.rows.length){ list.appendChild(agEl('div','No agents registered yet.','card-pad note')); return; }
   const table=agEl('table'), head=agEl('tr');
-  ['Agent','Owner','Groups','Scopes','Keys','Status','Rev','Identity mode','Bound workers',''].forEach(h=>head.appendChild(agEl('th',h)));
+  ['Agent','Owner','Groups','Scopes','Keys','Machine certs','Status','Rev','Identity mode','Bound workers',''].forEach(h=>head.appendChild(agEl('th',h)));
   const thead=agEl('thead'); thead.appendChild(head); table.appendChild(thead);
   const tb=agEl('tbody');
   ag.rows.forEach(a=>{
     const tr=agEl('tr');
     const c0=agEl('td'); c0.appendChild(agEl('b',a.displayName||a.id)); c0.appendChild(agEl('div',a.id,'mono muted')); tr.appendChild(c0);
-    tr.appendChild(agEl('td',a.ownerEmail||'—'));
+    const co=agEl('td',a.ownerEmail||'—');
+    if(a.headlessEnabled){ co.appendChild(agEl('div','service ('+(a.serviceOwner||'')+')','pill p-allow')); }
+    tr.appendChild(co);
     tr.appendChild(agEl('td',(a.allowedGroups||[]).join(', ')||'—'));
     tr.appendChild(agEl('td',(a.allowedScopes||[]).join(', ')||'—'));
     const ck=agEl('td');
     (a.keys||[]).forEach(k=>{ ck.appendChild(agEl('div',k.kid+' · '+k.alg+' · '+String(k.jkt||'').slice(0,8),'mono')); });
     tr.appendChild(ck);
+    tr.appendChild(agEl('td',((a.certThumbprints||[]).length+' trusted')+((a.revokedCertThumbprints||[]).length?' · '+(a.revokedCertThumbprints||[]).length+' revoked':'')));
     const cs=agEl('td'); cs.appendChild(agEl('span',a.status,'pill '+(a.status==='active'?'p-allow':'p-redact'))); tr.appendChild(cs);
     tr.appendChild(agEl('td',a.revision));
     tr.appendChild(agEl('td',agMode(a.id),'mono'));
@@ -2776,6 +2828,10 @@ function agShowForm(a){
   document.getElementById('ag-name').value=a?(a.displayName||''):'';
   document.getElementById('ag-groups').value=a?(a.allowedGroups||[]).join(', '):'';
   document.getElementById('ag-scopes').value=a?(a.allowedScopes||[]).join(', '):'';
+  document.getElementById('ag-headless').checked=!!(a&&a.headlessEnabled);
+  document.getElementById('ag-owner').value=a?(a.serviceOwner||''):'';
+  document.getElementById('ag-certs').value=a?(a.certThumbprints||[]).join('\n'):'';
+  document.getElementById('ag-revoked-certs').value=a?(a.revokedCertThumbprints||[]).join('\n'):'';
   for(let i=0;i<2;i++){
     const k=a&&a.keys&&a.keys[i];
     document.getElementById('ag-key'+i).value='';
@@ -2811,8 +2867,17 @@ async function agSave(){
     }
   }
   if(!keys.length){ agFormErr('At least one public JWK is required.'); return; }
+  /* A thumbprint already revoked and now listed under Trusted is an explicit re-trust; one newly listed under Revoked is a revocation and leaves Trusted. */
+  const prevRevoked=(e&&e.revokedCertThumbprints)||[];
+  const typedTrusted=agSplitLines(document.getElementById('ag-certs').value).map(x=>x.toLowerCase());
+  const typedRevoked=agSplitLines(document.getElementById('ag-revoked-certs').value).map(x=>x.toLowerCase());
+  const newlyRevoked=typedRevoked.filter(x=>!prevRevoked.includes(x));
+  const certsTrusted=typedTrusted.filter(x=>!newlyRevoked.includes(x));
+  const certsRevoked=typedRevoked.filter(x=>!(prevRevoked.includes(x)&&typedTrusted.includes(x)));
   const body={id:id,displayName:document.getElementById('ag-name').value.trim(),keys:keys,
-    allowedGroups:agSplit(document.getElementById('ag-groups').value),allowedScopes:agSplit(document.getElementById('ag-scopes').value)};
+    allowedGroups:agSplit(document.getElementById('ag-groups').value),allowedScopes:agSplit(document.getElementById('ag-scopes').value),
+    headlessEnabled:document.getElementById('ag-headless').checked,serviceOwner:document.getElementById('ag-owner').value.trim(),
+    certThumbprints:certsTrusted,revokedCertThumbprints:certsRevoked};
   const btn=document.getElementById('ag-save'); btn.disabled=true;
   let r=null;
   try{
@@ -2833,6 +2898,7 @@ async function agShowWriteError(r){
   else if(code==='agent_conflict'){ why='this agent was changed elsewhere since you opened it. Reload it and apply your edit again.'; document.getElementById('ag-reload').style.display=''; }
   else if(code==='agent_exists') why='an agent with this id already exists.';
   else if(code==='key_in_use') why='a key is already bound to another agent.';
+  else if(code==='cert_in_use') why='a certificate is already bound to another agent.';
   else if(code==='use_cli') why='this console has no sign-in; use warden control-plane agent on the control plane host.';
   else if(code) why=code;
   agFormErr('Save failed: '+why);

@@ -26,12 +26,11 @@ secrets:
 
 controlPlane:
   endpoint: https://control-plane:7070/policy
-  # Signed policy bundles are required by default. This stack's control plane
-  # serves the unsigned policy (file policy store, no bundle keys), so this worker
-  # opts out EXPLICITLY and logs a WARN at boot. Temporary: for a signed path use
-  # deploy/compose/docker-compose.bundles.yml (docs/control-plane.md, "Upgrading
-  # to required signed bundles").
-  requireSignedBundles: false
+  # Signed policy bundles are required (the default). The quickstart control plane
+  # signs what it serves; the cp-pins service of docker-compose.yml exports its PUBLIC
+  # bundle JWKS into a volume mounted here, so the worker applies only bundles that
+  # verify. Rotation: docs/runbooks/key-rotation.md.
+  bundleKeysFile: /etc/warden/pins/bundle-keys.json   # public keys only
   tokenEnv: WARDEN_CP_TOKEN
   caCert: /etc/warden/certs/proxy-ca.crt
   longPollWait: 30s

@@ -52,4 +52,10 @@ type WardenActor struct {
 // WardenConfirmation is the cnf claim (RFC 7800).
 type WardenConfirmation struct {
 	JKT string `json:"jkt"`
+	// X5tS256 is cnf x5t#S256 (RFC 8705): the base64url, unpadded SHA-256 of the
+	// DER of the machine client certificate the token is bound to (#378). Omitted
+	// for a token not bound to a certificate. A worker that has client
+	// certificates on accepts the token only over a connection that presented
+	// that certificate.
+	X5tS256 string `json:"x5t#S256,omitempty"`
 }

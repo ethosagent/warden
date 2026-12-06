@@ -4,6 +4,7 @@ import (
 	"container/list"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -258,7 +259,8 @@ type wardenPayload struct {
 	Exp             *int64          `json:"exp"`
 	Scope           string          `json:"scope"`
 	Cnf             *struct {
-		JKT string `json:"jkt"`
+		JKT     string `json:"jkt"`
+		X5tS256 string `json:"x5t#S256"`
 	} `json:"cnf"`
 }
 
@@ -346,6 +348,10 @@ func (v *WardenVerifier) Verify(_ context.Context, raw string, opts ...VerifyOpt
 	case *p.Iat > now.Add(skew).Unix():
 		return fail(ReasonMalformed) // issued in the future
 	}
+	x5t, hasX5t, ok := ParseX5tS256(p.Cnf.X5tS256)
+	if !ok {
+		return fail(ReasonMalformed)
+	}
 	exp := time.Unix(*p.Exp, 0)
 	if now.After(exp.Add(skew)) {
 		v.debug("warden token expired", "", hdr.Kid, sum)
@@ -360,7 +366,7 @@ func (v *WardenVerifier) Verify(_ context.Context, raw string, opts ...VerifyOpt
 		Sub: p.Sub, Email: p.Email, EmailVerified: p.EmailVerified && p.Email != "",
 		Groups: groups, GroupsTruncated: p.GroupsTruncated || trunc,
 		SID: p.SID, Issuer: p.Iss, IssuedAt: time.Unix(*p.Iat, 0), Expiry: exp,
-		Act: p.Act.Sub, CnfJKT: p.Cnf.JKT, Scope: p.Scope, KID: hdr.Kid, TokenType: TokenWarden,
+		Act: p.Act.Sub, CnfJKT: p.Cnf.JKT, CnfX5tS256: x5t, HasCnfX5tS256: hasX5t, Scope: p.Scope, KID: hdr.Kid, TokenType: TokenWarden,
 	}
 	v.cache.put(ck, c, exp.Add(skew))
 	return c, StatusValid, ""
@@ -466,3 +472,23 @@ func (c *wardenCache) reset() {
 	c.ll.Init()
 	c.m = make(map[wardenKey]*list.Element)
 }
+
+// ParseX5tS256 decodes a cnf x5t#S256 value: 43 base64url characters without
+// padding, the SHA-256 of a certificate's DER. An empty value is absent (ok,
+// has false); anything else that is not exactly that is not ok.
+func ParseX5tS256(s string) (sum [32]byte, has, ok bool) {
+	if s == "" {
+		return sum, false, true
+	}
+	if len(s) != base64.RawURLEncoding.EncodedLen(len(sum)) {
+		return sum, false, false
+	}
+	n, err := base64.RawURLEncoding.Strict().Decode(sum[:], []byte(s))
+	if err != nil || n != len(sum) {
+		return [32]byte{}, false, false
+	}
+	return sum, true, true
+}
+
+// FormatX5tS256 is the cnf x5t#S256 text of a certificate SHA-256.
+func FormatX5tS256(sum [32]byte) string { return base64.RawURLEncoding.EncodeToString(sum[:]) }

@@ -44,6 +44,10 @@ type policyServer struct {
 	// lintWarned holds the per-user limit lint warnings already logged, so a
 	// reload logs each distinct one once.
 	lintWarned sync.Map
+	// scopedNoIDWarned is the scoped-entry count last warned about while the
+	// served policy has no identity block (0 = none), so the WARN repeats only
+	// when that count changes or the block comes and goes.
+	scopedNoIDWarned atomic.Int64
 
 	// overlays are applied in order by loadPolicy after the base wire is built.
 	// overlayMu guards appends; sealed is set by the first Refresh or ServePolicy,
@@ -73,6 +77,10 @@ type policyServer struct {
 	// /policy is the code it was before bundles existed. Set once at wiring
 	// time, before the first Refresh.
 	bundles *bundlePublisher
+	// onUnsignedAsk is called on every authenticated pull while bundles is nil,
+	// with whether the pull asked for a signed bundle, so the worker's flag
+	// also clears. Set once at wiring time; may be nil.
+	onUnsignedAsk func(p WorkerPrincipal, asked bool)
 	// now is the clock the envelope's expiry is checked against.
 	now func() time.Time
 	// refreshMu serializes Refresh end to end (load, publish-log append, sign,
@@ -290,6 +298,7 @@ func (ps *policyServer) refreshLocked(ctx context.Context, resign bool) {
 		// linted here, when it is applied.
 		ps.lintServed(wire)
 	}
+	ps.lintScopedWithoutIdentity(wire)
 	etag := etagFor(wire)
 	ps.recordPublish(ctx, head, etag, fps)
 	ps.watch.set(wire, etag, fps)
@@ -545,6 +554,34 @@ func (ps *policyServer) lintServed(w policyWire) {
 	}
 }
 
+// lintScopedWithoutIdentity warns, once, when the served policy has group- or
+// user-scoped allow entries but no identity block. Workers then keep their own
+// local identity config, and a worker without one denies every scoped entry
+// (identity_required). It logs no group or user names.
+func (ps *policyServer) lintScopedWithoutIdentity(w policyWire) {
+	if w.Settings != nil && w.Settings.Identity != nil {
+		ps.scopedNoIDWarned.Store(0) // re-arm: removing the block later warns again
+		return
+	}
+	n := 0
+	for _, e := range w.Allowlist {
+		if isScopedEntry(e) {
+			n++
+		}
+	}
+	n += len(w.ScopedAllowlist)
+	if n == 0 {
+		ps.scopedNoIDWarned.Store(0)
+		return
+	}
+	if ps.scopedNoIDWarned.Swap(int64(n)) == int64(n) {
+		return
+	}
+	ps.logger.Warn("control plane: policy has group- or user-scoped allow entries but the control plane distributes no identity block; "+
+		"workers keep their local identity config, and a worker with identity off denies every scoped entry (identity_required)",
+		"scopedEntries", n)
+}
+
 // lintPolicyOfWire is the policy LintUserLimits needs from a served wire: the
 // limit rules plus the agents' and the default identity modes.
 func lintPolicyOfWire(w policyWire) config.Policy {
@@ -602,6 +639,11 @@ func (ps *policyServer) ServePolicy(w http.ResponseWriter, r *http.Request) {
 			writeBundleError(w, http.StatusNotAcceptable, "signed_bundle_required")
 			return
 		}
+	}
+	// Bundles off: a worker that pinned keys asked for a signed bundle this
+	// control plane will never serve, and would otherwise stall silently.
+	if ps.bundles == nil && ps.onUnsignedAsk != nil {
+		ps.onUnsignedAsk(principal, acceptsBundle(r))
 	}
 	ps.longPoll(w, r, principal, inm, wait, ps.legacyView)
 }

@@ -1,6 +1,8 @@
 package auditlog
 
 import (
+	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -13,6 +15,7 @@ import (
 
 	"github.com/ethosagent/warden/internal/config"
 	"github.com/ethosagent/warden/internal/denyreason"
+	"github.com/ethosagent/warden/internal/keys"
 )
 
 // The SIEM shipping guide, its shipper examples and the compose override are
@@ -303,6 +306,34 @@ func TestSIEMComposeAndExamples(t *testing.T) {
 	}
 	if cfgPath == "" {
 		t.Fatal("compose override must mount a worker config at /etc/warden/config.yaml")
+	}
+	// The worker pins the control plane's exported bundle keys (a compose volume
+	// the quickstart's cp-pins service writes); stand a real JWKS in at that path.
+	rawCfg, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jwk, err := keys.PublicJWK(pub, keys.AlgEdDSA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jwks, err := json.Marshal(keys.JWKS{Keys: []keys.JWK{jwk}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmp := t.TempDir()
+	pinFile := filepath.Join(tmp, "bundle-keys.json")
+	if err := os.WriteFile(pinFile, jwks, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath = filepath.Join(tmp, "worker.yaml")
+	body := strings.ReplaceAll(string(rawCfg), "/etc/warden/pins/bundle-keys.json", pinFile)
+	if err := os.WriteFile(cfgPath, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
 	}
 	prov, err := config.NewLocalYAMLProvider(cfgPath)
 	if err != nil {

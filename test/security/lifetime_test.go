@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 )
@@ -147,6 +148,15 @@ var issuanceCases = []Case{{
 	WantBody:   "invalid_scope",
 	WantResult: "denied",
 	WantReason: "scope_not_allowed",
+}, {
+	Name:       "a token cannot be bound to a certificate the agent never registered",
+	Path:       PathToken,
+	Covers:     []string{CoverToken("cert_not_registered")},
+	Attack:     userExchange("user-3", []string{"eng"}, url.Values{"x5t_s256": {strings.Repeat("ab", 32)}}),
+	WantStatus: http.StatusBadRequest,
+	WantBody:   "invalid_request",
+	WantResult: "denied",
+	WantReason: "cert_not_registered",
 }, {
 	Name: "a subject token issued before the session was revoked is refused",
 	Path: PathToken,

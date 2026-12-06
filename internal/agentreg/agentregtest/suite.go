@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -33,6 +34,9 @@ func Run(t *testing.T, s agentreg.Store) {
 		{"KeyInUse", keyInUse},
 		{"StaleRevisionConflicts", staleRevision},
 		{"UpdateReplacesKeys", updateReplacesKeys},
+		{"CertThumbprints", certThumbprints},
+		{"CertInUse", certInUse},
+		{"ForgetRevokedCerts", forgetRevokedCerts},
 		{"DisableKeepsRow", disableKeepsRow},
 		{"NotFound", notFound},
 		{"ResultsAreCopies", resultsAreCopies},
@@ -395,4 +399,147 @@ func contains(list []agentreg.Agent, id string) bool {
 		}
 	}
 	return false
+}
+
+// fp is a distinct 64-hex certificate thumbprint for tests.
+func fp(n int) string {
+	return fmt.Sprintf("%064x", n)
+}
+
+// certThumbprints: machine certificate thumbprints round-trip normalized, the
+// trusted and revoked sets are disjoint, and a revocation is sticky: an update
+// that omits it keeps it, and only an explicit re-trust clears it.
+func certThumbprints(t *testing.T, ctx context.Context, s agentreg.Store) {
+	a := base(t, "cert-roundtrip")
+	a.CertThumbprints = []string{strings.ToUpper(fp(0xa2)), fp(0xa1), fp(0xa1)}
+	got := mustCreate(t, ctx, s, a)
+	if want := []string{fp(0xa1), fp(0xa2)}; !slices.Equal(got.CertThumbprints, want) {
+		t.Fatalf("CertThumbprints = %v, want %v", got.CertThumbprints, want)
+	}
+	if len(got.RevokedCertThumbprints) != 0 {
+		t.Fatalf("RevokedCertThumbprints = %v, want none", got.RevokedCertThumbprints)
+	}
+
+	// Revoke a1: move it from trusted to revoked.
+	got.CertThumbprints = []string{fp(0xa2)}
+	got.RevokedCertThumbprints = []string{fp(0xa1)}
+	got, err := s.Update(ctx, got, actor)
+	if err != nil {
+		t.Fatalf("Update (revoke): %v", err)
+	}
+	if !slices.Equal(got.RevokedCertThumbprints, []string{fp(0xa1)}) || !slices.Equal(got.CertThumbprints, []string{fp(0xa2)}) {
+		t.Fatalf("after revoke: trusted %v revoked %v", got.CertThumbprints, got.RevokedCertThumbprints)
+	}
+
+	// A stale client that sends neither list cannot un-revoke or lose a1.
+	got.CertThumbprints, got.RevokedCertThumbprints = []string{fp(0xa2)}, nil
+	got, err = s.Update(ctx, got, actor)
+	if err != nil {
+		t.Fatalf("Update (omit revoked): %v", err)
+	}
+	if !slices.Equal(got.RevokedCertThumbprints, []string{fp(0xa1)}) {
+		t.Fatalf("an update that omitted the revoked list lost it: %v", got.RevokedCertThumbprints)
+	}
+
+	// Removing a trusted thumbprint does not revoke it.
+	got.CertThumbprints = nil
+	got, err = s.Update(ctx, got, actor)
+	if err != nil {
+		t.Fatalf("Update (remove): %v", err)
+	}
+	if len(got.CertThumbprints) != 0 || !slices.Equal(got.RevokedCertThumbprints, []string{fp(0xa1)}) {
+		t.Fatalf("after removing a2: trusted %v revoked %v", got.CertThumbprints, got.RevokedCertThumbprints)
+	}
+
+	// Listing a revoked thumbprint as trusted is an explicit re-trust.
+	got.CertThumbprints, got.RevokedCertThumbprints = []string{fp(0xa1)}, nil
+	got, err = s.Update(ctx, got, actor)
+	if err != nil {
+		t.Fatalf("Update (re-trust): %v", err)
+	}
+	if !slices.Equal(got.CertThumbprints, []string{fp(0xa1)}) || len(got.RevokedCertThumbprints) != 0 {
+		t.Fatalf("after re-trust: trusted %v revoked %v", got.CertThumbprints, got.RevokedCertThumbprints)
+	}
+
+	// Both lists naming one thumbprint, and malformed values, are invalid.
+	got.CertThumbprints, got.RevokedCertThumbprints = []string{fp(0xa3)}, []string{fp(0xa3)}
+	if _, err := s.Update(ctx, got, actor); !errors.Is(err, agentreg.ErrInvalid) {
+		t.Fatalf("Update (overlap) err = %v, want ErrInvalid", err)
+	}
+	got.CertThumbprints, got.RevokedCertThumbprints = []string{"not-hex"}, nil
+	if _, err := s.Update(ctx, got, actor); !errors.Is(err, agentreg.ErrInvalid) {
+		t.Fatalf("Update (malformed) err = %v, want ErrInvalid", err)
+	}
+}
+
+// certInUse: a certificate, trusted or revoked, belongs to one agent.
+func certInUse(t *testing.T, ctx context.Context, s agentreg.Store) {
+	a := base(t, "cert-owner")
+	a.CertThumbprints, a.RevokedCertThumbprints = []string{fp(0xb1)}, []string{fp(0xb2)}
+	mustCreate(t, ctx, s, a)
+	for _, taken := range []string{fp(0xb1), fp(0xb2)} {
+		other := base(t, "cert-thief-"+taken[len(taken)-2:])
+		other.CertThumbprints = []string{taken}
+		if _, err := s.Create(ctx, other, actor); !errors.Is(err, agentreg.ErrCertInUse) {
+			t.Errorf("Create with a taken certificate: err = %v, want ErrCertInUse", err)
+		}
+	}
+	// The failed create wrote nothing: the id is free.
+	other := base(t, "cert-thief-b1")
+	other.CertThumbprints = []string{fp(0xb3)}
+	got := mustCreate(t, ctx, s, other)
+	got.CertThumbprints = []string{fp(0xb1)}
+	if _, err := s.Update(ctx, got, actor); !errors.Is(err, agentreg.ErrCertInUse) {
+		t.Errorf("Update to a taken certificate: err = %v, want ErrCertInUse", err)
+	}
+}
+
+// forgetRevokedCerts: the revoked list is capped and sticky, so the only way to
+// shrink it is an explicit forget. An agent at the cap cannot revoke one more,
+// can after forgetting one, and a forgotten thumbprint is free to bind again.
+func forgetRevokedCerts(t *testing.T, ctx context.Context, s agentreg.Store) {
+	a := base(t, "cert-forget")
+	for i := 0; i < agentreg.MaxRevokedCerts; i++ {
+		a.RevokedCertThumbprints = append(a.RevokedCertThumbprints, fp(0xc000+i))
+	}
+	got := mustCreate(t, ctx, s, a)
+	if len(got.RevokedCertThumbprints) != agentreg.MaxRevokedCerts {
+		t.Fatalf("revoked = %d, want the cap", len(got.RevokedCertThumbprints))
+	}
+	// A plain edit still works at the cap.
+	got.DisplayName = "renamed"
+	got, err := s.Update(ctx, got, actor)
+	if err != nil {
+		t.Fatalf("Update at the cap: %v", err)
+	}
+	// One more revocation does not fit.
+	more := got
+	more.RevokedCertThumbprints = []string{fp(0xd001)}
+	if _, err := s.Update(ctx, more, actor); !errors.Is(err, agentreg.ErrInvalid) {
+		t.Fatalf("Update over the cap: err = %v, want ErrInvalid", err)
+	}
+	// Forgetting one makes room, and removes it from the revoked list.
+	more.ForgetRevokedCertThumbprints = []string{fp(0xc000)}
+	got, err = s.Update(ctx, more, actor)
+	if err != nil {
+		t.Fatalf("Update after forgetting: %v", err)
+	}
+	if len(got.RevokedCertThumbprints) != agentreg.MaxRevokedCerts || slices.Contains(got.RevokedCertThumbprints, fp(0xc000)) || !slices.Contains(got.RevokedCertThumbprints, fp(0xd001)) {
+		t.Fatalf("revoked after forgetting: %d entries, forgotten present %v, new present %v",
+			len(got.RevokedCertThumbprints), slices.Contains(got.RevokedCertThumbprints, fp(0xc000)), slices.Contains(got.RevokedCertThumbprints, fp(0xd001)))
+	}
+	if len(got.ForgetRevokedCertThumbprints) != 0 {
+		t.Error("the write-only forget list came back from the store")
+	}
+	// The forgotten thumbprint is free for another agent.
+	other := base(t, "cert-forget-other")
+	other.CertThumbprints = []string{fp(0xc000)}
+	mustCreate(t, ctx, s, other)
+	// Forgetting and revoking one thumbprint in one write is refused.
+	bad := got
+	bad.RevokedCertThumbprints = []string{fp(0xc001)}
+	bad.ForgetRevokedCertThumbprints = []string{fp(0xc001)}
+	if _, err := s.Update(ctx, bad, actor); !errors.Is(err, agentreg.ErrInvalid) {
+		t.Fatalf("forget and revoke together: err = %v, want ErrInvalid", err)
+	}
 }

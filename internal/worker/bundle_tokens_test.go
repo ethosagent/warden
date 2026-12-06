@@ -22,6 +22,7 @@ import (
 	"github.com/ethosagent/warden/internal/keys"
 	"github.com/ethosagent/warden/internal/keys/adapters/signer"
 	"github.com/ethosagent/warden/internal/proxy"
+	"github.com/ethosagent/warden/test/fakes"
 )
 
 const (
@@ -305,7 +306,7 @@ func TestBundleTokenKeysFailClosed(t *testing.T) {
 			if tc.wantLog != "" && !strings.Contains(logs, "level=ERROR") {
 				t.Fatalf("not logged at error level:\n%s", logs)
 			}
-			if strings.Contains(logs, "eyJ") {
+			if fakes.ContainsJWS(logs) {
 				t.Fatalf("a token-shaped string was logged:\n%s", logs)
 			}
 			// Asking again for the same bundle does not log again.

@@ -200,6 +200,33 @@ const (
 	// so it is refused rather than passed unmetered (W-P3-PUL-04).
 	UserCostUnmeasurable Reason = "user_cost_unmeasurable"
 
+	// SourceUnmapped: identity.unmappedSource is deny and the connection's
+	// socket peer address is in none of identity.sourceMappings. The
+	// connection is closed at accept, before any policy decision or dial
+	// (#379).
+	SourceUnmapped Reason = "source_unmapped"
+
+	// CertRequired: proxy.clientCerts.mode is require and the connection
+	// presented no TLS client certificate. The connection is closed before any
+	// policy decision or dial (#378).
+	CertRequired Reason = "cert_required"
+
+	// CertUntrusted: proxy.clientCerts.mode is require and the presented client
+	// certificate does not verify (unknown CA, expired, not valid for client
+	// auth) or its fingerprint is on the revoked list (#378).
+	CertUntrusted Reason = "cert_untrusted"
+
+	// AgentUnregistered: the client certificate verified but maps to no agent in
+	// proxy.clientCerts.mappings (#378).
+	AgentUnregistered Reason = "agent_unregistered"
+
+	// CertBindingMismatch: a Warden token carries cnf x5t#S256 and the
+	// connection did not present the client certificate it names: the
+	// thumbprint differs, or there was no verified certificate at all (#378).
+	// Refused in every identity mode, before the block list, policy and any
+	// dial: a token bound to a machine is worthless without that machine.
+	CertBindingMismatch Reason = "cert_binding_mismatch"
+
 	// Unspecified: the never-in-practice fallback the proxy's emitDeny
 	// substitutes when a deny reaches it without a reason. The deny path is one
 	// chokepoint (internal/proxy emitDeny/emitDenyEvent), so this label on a
@@ -229,7 +256,7 @@ var declared = []Reason{
 	MCPWS, MCPWSUnscannable, MCPSSEEventTooLarge, MCPGatewayDeny,
 	HTTPResponseLeak, HTTPResponseInjection,
 	UserBlocked, AgentDisabled, UserRateLimited, UserCostLimited, UserCostUnmeasurable,
-	Unspecified,
+	SourceUnmapped, CertRequired, CertUntrusted, AgentUnregistered, CertBindingMismatch, Unspecified,
 }
 
 // Declared returns every reason in the set, for tests and tooling. The order

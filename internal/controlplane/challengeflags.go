@@ -24,6 +24,8 @@ type challengeFlags struct {
 	logged   map[string]string // proxy id -> etag the lack was logged for
 	// loggedRequire is the same for identity/require-v1 (noteIdentityRequire).
 	loggedRequire map[string]string
+	// loggedZones is the same for identity/source-zones-v1 (noteSourceZones).
+	loggedZones map[string]string
 }
 
 // challengeServedWire reports whether w's settings put any agent in challenge

@@ -63,6 +63,13 @@ func (r *identityRunner) runForward(cmd *cobra.Command, o forwardOpts) error {
 	if o.maxTunnels < 1 {
 		return errors.New("--max-tunnels must be at least 1")
 	}
+	// A headless forwarder carries the service owner's identity with no user
+	// behind it: without a per-client secret any process that can reach the
+	// listener (on loopback too, on a shared runner) acts as that owner.
+	if (r.f.headless || identityclient.EnvTrue(r.deps.getenv(identityclient.EnvHeadless))) && o.credentialEnv == "" {
+		return errors.New("--headless needs --client-credential-env: the forwarder holds a service principal's token, " +
+			"and without a client secret any process that can reach --listen (loopback included) could use it")
+	}
 	var credential string
 	if o.credentialEnv != "" {
 		if credential = r.deps.getenv(o.credentialEnv); credential == "" {

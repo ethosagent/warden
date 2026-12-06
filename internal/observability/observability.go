@@ -44,6 +44,8 @@
 //	                              no user, agent or sub label (provider is a registered id or "other")
 //	RecordCPUserTokenWritebackFailure: warden.cp.user_token.writeback_failures.total, no labels
 //	RecordBlocklist*:             unlabelled (an entry count and a closed-session count)
+//	RecordIdentitySource(result): warden.identity.source.total{result}: mapped, anonymous, denied
+//	                              (source zones) and cert_mapped, cert_anonymous, cert_denied (client certs);
 //	RecordUserLimitDenied(kind):  warden.user_limit.denied.total{kind}: rate, cost, unmeasurable;
 //	                              any other value is recorded as "other". Never a user, email,
 //	                              group or rule label.
@@ -118,6 +120,7 @@ type Metrics struct {
 	judge              metric.Int64Counter
 	scoped             metric.Int64Counter
 	userLimitDeny      metric.Int64Counter
+	identitySource     metric.Int64Counter
 	identityVerify     metric.Int64Counter
 	signInStarted      metric.Int64Counter
 	cpUserTokenRefresh metric.Int64Counter
@@ -288,6 +291,12 @@ func newMetrics(provider *sdkmetric.MeterProvider, serviceVersion string) (*Metr
 		metric.WithDescription("Requests refused by a per-user limit, by kind (rate, cost, unmeasurable)."),
 	); err != nil {
 		return nil, fmt.Errorf("observability: user limit denied counter: %w", err)
+	}
+	if m.identitySource, err = meter.Int64Counter(
+		"warden.identity.source.total",
+		metric.WithDescription("Connections by source-IP zone or client-certificate result at accept (mapped, anonymous, denied, cert_mapped, cert_anonymous, cert_denied)."),
+	); err != nil {
+		return nil, fmt.Errorf("observability: identity source counter: %w", err)
 	}
 	if m.auditLines, err = meter.Int64Counter(
 		"warden.auditlog.lines.total",
@@ -538,6 +547,22 @@ func (m *Metrics) RecordUserLimitDenied(kind string) {
 	))
 }
 
+// identitySourceResults is the allowlist of warden.identity.source.total results.
+var identitySourceResults = setOf("mapped", "anonymous", "denied", "cert_mapped", "cert_anonymous", "cert_denied")
+
+// RecordIdentitySource increments warden.identity.source.total{result}: the
+// source-IP zone outcome of one accepted connection. result is bounded
+// (mapped|anonymous|denied, anything else is "other"); there is deliberately
+// no agent, zone or address label.
+func (m *Metrics) RecordIdentitySource(result string) {
+	if m == nil {
+		return
+	}
+	m.identitySource.Add(context.Background(), 1, metric.WithAttributes(
+		attribute.String("result", boundedLabel(identitySourceResults, result)),
+	))
+}
+
 // RegisterUserLimitBuckets wires two unlabelled observables read on each
 // collection: warden.user_limit.buckets (open per-user rate buckets) and
 // warden.user_limit.bucket_cap_denied.total (charges refused because the
@@ -613,7 +638,7 @@ var (
 		"alg_not_allowed", "malformed", "too_large", "ttl_too_long", "jwks_unavailable",
 		"wrong_nonce",
 		"agent_mismatch", "cnf_mismatch", "agent_disabled", "agent_unregistered",
-		"unbound_token", "missing_claim",
+		"unbound_token", "missing_claim", "cert_binding_mismatch",
 	)
 	identityTokenTypes = setOf("idp", "warden", "none")
 )
@@ -639,7 +664,7 @@ func boundedLabel(allowed map[string]struct{}, v string) string {
 // token_type}. result is the bounded identity status, reason the bounded
 // identity reason ("none" when there is none, including the Phase 2 binding
 // reasons agent_mismatch, cnf_mismatch, agent_disabled, agent_unregistered,
-// unbound_token, missing_claim) and tokenType (an IdP token, a Warden token or none). Every label is
+// unbound_token, missing_claim and cert_binding_mismatch) and tokenType (an IdP token, a Warden token or none). Every label is
 // checked against a fixed allowlist and anything else is recorded as "other",
 // so cardinality stays bounded. Never pass token text or a claim value.
 func (m *Metrics) RecordIdentityVerify(result, reason, tokenType string) {

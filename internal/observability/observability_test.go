@@ -518,3 +518,49 @@ func TestCPUserTokenMetrics(t *testing.T) {
 	nilM.RecordCPUserTokenRefresh("google", "refreshed") // nil-safe
 	nilM.RecordCPUserTokenWritebackFailure()
 }
+
+// TestIdentitySourceMetric: warden.identity.source.total carries only the
+// bounded result (anything else is "other"), never an agent or an address.
+func TestIdentitySourceMetric(t *testing.T) {
+	m, h, shutdown := newWithHandler(t)
+	defer func() { _ = shutdown(context.Background()) }()
+
+	for _, r := range []string{"mapped", "mapped", "anonymous", "denied", "10.0.4.9"} {
+		m.RecordIdentitySource(r)
+	}
+	body := scrape(t, h)
+	for _, want := range []string{
+		`result="mapped"} `,
+		`result="anonymous"} `,
+		`result="denied"} `,
+		`result="other"} `,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("scrape lacks %s\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, "10.0.4.9") {
+		t.Errorf("an identity.source series carries an address\n%s", body)
+	}
+	var nilM *Metrics
+	nilM.RecordIdentitySource("mapped")
+}
+
+// TestIdentitySourceMetricCertResults: the client-certificate results are
+// bounded labels too, and no agent, fingerprint or address leaks into a series.
+func TestIdentitySourceMetricCertResults(t *testing.T) {
+	m, h, shutdown := newWithHandler(t)
+	defer func() { _ = shutdown(context.Background()) }()
+	for _, r := range []string{"cert_mapped", "cert_anonymous", "cert_denied", "ab:cd:ef"} {
+		m.RecordIdentitySource(r)
+	}
+	body := scrape(t, h)
+	for _, want := range []string{`result="cert_mapped"} `, `result="cert_anonymous"} `, `result="cert_denied"} `, `result="other"} `} {
+		if !strings.Contains(body, want) {
+			t.Errorf("scrape lacks %s\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, "ab:cd:ef") {
+		t.Errorf("an identity.source series carries a raw value\n%s", body)
+	}
+}

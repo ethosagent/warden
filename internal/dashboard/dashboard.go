@@ -300,6 +300,10 @@ type WorkerView struct {
 	CertSerial   string `json:"certSerial,omitempty"`
 	CertNotAfter string `json:"certNotAfter,omitempty"`
 	CertRevoked  bool   `json:"certRevoked,omitempty"`
+	// CertExpiring is true when less than 25% of the certificate's life remains
+	// (a renewal is overdue): the worker_cert_expiring Finding is raised for it
+	// and clears when the worker authenticates with a renewed certificate.
+	CertExpiring bool `json:"certExpiring,omitempty"`
 	// LegacyRequests counts the worker's requests authenticated with the shared
 	// token since the control plane started (in memory; a restart resets it).
 	LegacyRequests int64 `json:"legacyRequests"`
@@ -324,6 +328,26 @@ type WorkerView struct {
 	// the worker does not advertise identity/require-v1: it keeps attribute mode
 	// and lets token-less traffic through. Set by the control plane per snapshot.
 	NoIdentityRequire bool `json:"noIdentityRequire"`
+	// SignedBundleAsked is true when the worker sent the signed-bundle Accept
+	// header to a control plane that serves no bundles (the input of
+	// NoSignedBundles).
+	SignedBundleAsked bool `json:"-"`
+	// NoSignedBundles is true when the worker asked for a signed bundle and the
+	// control plane serves none (--bundles=off): the worker cannot load policy
+	// until the control plane signs or the worker drops its pins. Set by the
+	// control plane per snapshot.
+	NoSignedBundles bool `json:"noSignedBundles"`
+	// NoSourceZones is true when the served settings carry a strict source-IP
+	// fence (identity.unmappedSource: deny) and the worker does not advertise
+	// identity/source-zones-v1: it ignores the fence and admits unmapped sources.
+	// Set by the control plane per snapshot.
+	NoSourceZones bool `json:"noSourceZones"`
+	// NoClientCertRegistry is true when the registry holds machine certificate
+	// thumbprints (#378) and the worker does not advertise
+	// identity/client-cert-registry-v1: it ignores a registry revocation and
+	// treats a certificate-bound token as a plain bearer token. Set by the
+	// control plane per snapshot.
+	NoClientCertRegistry bool `json:"noClientCertRegistry"`
 	// NoUserSecrets is true when the served bundle carries per-user secret
 	// mappings for the worker's agent and the worker does not advertise
 	// usersecrets/v1: it forwards the placeholder and may keep serving a cached

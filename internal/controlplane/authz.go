@@ -237,6 +237,10 @@ func authzTable() map[routeKey]authzRow {
 		{get, tokenSessionsListPath, readRow(admin, "token_sessions.read", none)},
 		{post, tokenSessionsRevokeAllPath, auditedRow(admin, "token_sessions.revoke_all", auditTargetTokenSessions, none)},
 		{post, tokenSessionRevokePath, auditedRow(admin, "token_sessions.revoke", auditTargetTokenSessions, none)},
+		// Token-service totals (#726): viewers read counts only (no identifier,
+		// no token); 404 unless tokenService.enabled. ScopeNone like the other
+		// token routes: no API key reads them.
+		{get, tokenSummaryPath, readRow(viewer, "token_service.read", none)},
 		// Per-user secrets block (W-P3-PUS-08): admin only; ScopeNone, so no API
 		// key reaches it. The writer repeats the admin check and applies the
 		// workers_lack_capability rollout guard.

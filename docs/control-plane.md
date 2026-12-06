@@ -170,8 +170,9 @@ as `unsigned`, and an unpinned worker does not start without the opt-out.
 3. **Upgrade the control plane**, keeping `--bundles=offer` until the fleet view
    shows no worker without `bundle/v1`. Then remove the flag: the control plane
    resolves to `require` and answers an unpinned request `406 signed_bundle_required`.
-   (`docker-compose.bundles.yml` is this path in compose: it exports the pins and
-   starts each worker pinned.)
+   (The stock recipes `docker-compose.control-plane.yml` and the quickstart `docker-compose.yml` are already at the end of
+   this path: it exports the pins with its `cp-pins` service, starts each worker
+   pinned and runs the control plane with the flag unset, so it resolves to `require`.)
 
 **Opting out, temporarily.** Both opt-outs are explicit and log a WARN (the
 control plane's unset-flag fallback above logs one too):
@@ -197,6 +198,34 @@ closed, not open:
 - `406 signed_bundle_required` to a worker without pins (a control plane on
   `require`, a worker on the opt-out) is a failed pull with a hint to pin.
 - An upgraded worker with no pins and no opt-out does not start.
+
+**A pinned worker stalls against an unsigned control plane.** When the control
+plane resolved `--bundles` to `off` (the opt-out, or a missing prerequisite named
+in the startup WARN) and a worker pulls `/policy` with the signed-bundle `Accept`
+header, the worker rejects the unsigned policy and keeps waiting. The control
+plane says so in two places:
+
+- One Finding, `bundle_unsigned_requested` (medium, rule `bundle_unsigned_requested`,
+  dedup key `bundle_unsigned_requested:<proxy id>`), per worker. The evidence is
+  the worker id and `bundles_mode=off`, nothing else. It is raised on the worker's
+  first pull after the control plane booted and again at most once a day while the
+  worker keeps asking (the stored alert auto-resolves after 15 minutes, like other
+  one-shot Findings). The proxy id is an unchecked header on an open or
+  shared-token control plane, so the Finding is per worker only for an
+  authenticated worker with a well-formed id, and at most 50 per day; open mode,
+  malformed ids and anything past the cap share one `bundle_unsigned_requested:fleet`
+  Finding per day (the fleet view says which workers). The state lives in memory:
+  restart the control plane with signed bundles and no further Finding is raised.
+- The fleet view flags the worker "signed bundle requested, control plane unsigned"
+  (`noSignedBundles`). The flag clears on the worker's next pull without the
+  signed-bundle `Accept` header (it dropped its pins), and when the control plane
+  serves bundles.
+
+Fix: give the control plane its prerequisites (`--state-dir`,
+`--policy-store=versioned`, `keys.enabled: true`) and drop `--bundles=off`, or
+remove the worker's `bundleKeysFile`/`bundleKeys` pins and set
+`requireSignedBundles: false` until it is ready. `/healthz` is not degraded by
+this: the control plane itself is healthy and a restart would not help.
 
 **Mixed-version fleets.** Mixed is safe only through `--bundles=offer`. Against a
 control plane on `require`, a worker without pins keeps its in-memory policy until
@@ -365,6 +394,13 @@ the image from the repo (the published image predates the worker CA commands). A
 without a client certificate gets `401`. The e2e stack and the other recipes still run on per-worker
 `wwt_` tokens.
 
+**Signed bundles.** The recipe is signed by default. The control plane runs `--policy-store=versioned`
+with `keys.enabled` and no `--bundles` flag, so its startup log shows `control plane bundles mode` with
+`mode=require`. A one-shot `cp-pins` service waits for the control plane's first start (which creates
+the bundle key), exports the public bundle JWKS into the `cp-pins` volume, and each worker starts only
+after it, pinning that file, so each worker logs `bundle applied`. `down -v` regenerates the bundle key and
+the pins together; a plain `down` and `up` keeps both. Rotation: [key rotation runbook](runbooks/key-rotation.md).
+
 **Recovery.** A certificate lives 24h and is renewed at about 12h, an enrollment token is good for one\
 use and one hour, and the CA for one year. A stack left stopped past a certificate's expiry, a first `up`\
 retried after the token's hour, or a CA past its year leaves workers unable to enroll, and `cp-bootstrap`\
@@ -406,15 +442,16 @@ a new token ([re-enroll a worker](runbooks/worker-certs.md#re-enroll-a-worker)).
   worker. The **policy panel is live** — it reflects the current served policy.
 - Per-worker dashboards: http://localhost:9091/dashboard/ and http://localhost:9092/dashboard/.
 
-Edit [`configs/config.control-plane.yaml`](../configs/config.control-plane.yaml)
-(add/remove an allowed domain) and within one poll interval both workers enforce
-the change — no restart.
+Edit the policy in the dashboard (add/remove an allowed domain; the versioned store saves each change
+as a new version) and within one poll interval both workers enforce the change — no restart.
+[`configs/config.control-plane.yaml`](../configs/config.control-plane.yaml) is only the seed for the first start.
 
 ## Standalone (no Docker)
 
 ```sh
 # Control plane (HTTPS, minted from the proxy CA):
 warden control-plane --config configs/config.control-plane.yaml \
+  --state-dir /var/lib/warden-cp --policy-store=versioned \
   --listen 0.0.0.0:7070 --legacy-token-env WARDEN_CP_TOKEN \
   --admin-token-env WARDEN_CP_ADMIN_TOKEN \
   --ca-cert certs/proxy-ca.crt --ca-key certs/proxy-ca.key --tls-host control-plane
@@ -1762,6 +1799,7 @@ fails when the two differ.
 | `/dashboard/api/settings` | POST | editor | `settings.write` | `none` |
 | `/dashboard/api/settings` | PUT | editor | `settings.write` | `none` |
 | `/dashboard/api/setup` | GET | viewer | `setup.read` | `none` |
+| `/dashboard/api/token-service` | GET | viewer | `token_service.read` | `none` |
 | `/dashboard/api/token-sessions` | GET | admin | `token_sessions.read` | `none` |
 | `/dashboard/api/token-sessions/revoke` | POST | admin | `token_sessions.revoke_all` | `none` |
 | `/dashboard/api/token-sessions/{sid}/revoke` | POST | admin | `token_sessions.revoke` | `none` |
@@ -2271,7 +2309,7 @@ Admins manage the registry under `/dashboard/api/agents`; viewers and editors ma
 | `GET /dashboard/api/agents` | viewer | 200 `{"agents":[...]}`, every agent (disabled included) ordered by id. |
 | `POST /dashboard/api/agents` | admin | 201 with `Location` and `ETag: "r1"`; the body is the agent. |
 | `GET /dashboard/api/agents/{id}` | viewer | 200 with `ETag: "r<revision>"`, or 404. |
-| `PUT /dashboard/api/agents/{id}` | admin | 200 with the new `ETag`. Replaces `displayName`, `keys`, `allowedGroups`, `allowedScopes`; the status and the owner are kept. |
+| `PUT /dashboard/api/agents/{id}` | admin | 200 with the new `ETag`. Replaces `displayName`, `keys`, `allowedGroups`, `allowedScopes`, `headlessEnabled` and `serviceOwner` (an edit that omits the last two switches headless issuance off); the status and the owner are kept. `certThumbprints` and `revokedCertThumbprints` replace their lists only when present (see below). |
 | `POST /dashboard/api/agents/{id}/disable` and `/enable` | admin | 200 with the new `ETag`. Enabling an agent with no allowed groups is 400. |
 
 A create or edit body is one JSON object (unknown fields, including `ownerSub` and `status`, are
@@ -2283,6 +2321,12 @@ A create or edit body is one JSON object (unknown fields, including `ownerSub` a
  "allowedGroups":["warden-agents"],"allowedScopes":["read"]}
 ```
 
+For an unattended machine add `"headlessEnabled":true,"serviceOwner":"svc:team-payments"`
+(see [headless issuance](token-service.md#headless-issuance-unattended-machines)). The service
+owner must match `^svc:[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$` and is required when headless is on;
+the machine receives **all** of the agent's `allowedGroups`. Both fields are replaced by every
+`PUT`, so a client that edits an agent must send them back; the console form does.
+
 `keys` holds 1 or 2 public JWKs (two during a rotation): `OKP`/`Ed25519` or `EC`/`P-256`; a private
 member (`d`, `p`, ...) or a member that makes a verifier fetch something (`jku`, `x5u`, `x5c`) is
 refused. `id` matches `^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$` and is the path's id on a `PUT`.
@@ -2290,13 +2334,29 @@ refused. `id` matches `^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$` and is the path's id 
 The owner (`ownerIss`, `ownerSub`, `ownerEmail`) is the signed-in admin who registered the agent;
 it is informational and never an authorization input.
 
+Machine client certificates (optional, [client-certificate identity](client-cert-identity.md)): a
+body may carry `certThumbprints` (the SHA-256 of each certificate's DER, 64 hex characters, at most
+16) and `revokedCertThumbprints` (at most 256). A list that is **absent or `null` leaves the stored
+list as it is**, so a client that predates them (or an edit of the display name) cannot drop a
+certificate; an empty array clears a trusted list. A revoked thumbprint is sticky: a body that omits
+it keeps it revoked, a thumbprint sent under `revokedCertThumbprints` leaves the trusted list, and
+only listing it under `certThumbprints` while no longer revoking it is an explicit re-trust. A
+certificate belongs to one agent registry-wide, trusted or revoked (`409 cert_in_use`).
+`forgetRevokedCertThumbprints` drops revoked thumbprints from the revoked list (capped at 256
+per agent, a revocation is otherwise permanent); it un-revokes them, so it is held for approval
+as `agent.cert_unrevoked` and audited. With
+approvals on, trusting a certificate (a new one, or a re-trust) widens access and is held as a draft
+(`agent.cert_added`); removing or revoking one applies at once. Both lists ride the served policy
+wire (and so the signed bundle) in `registeredAgents[].certs` and `.revokedCerts`.
+
 The agent view, the same in every response:
 
 ```json
 {"id":"claude-code","displayName":"Claude Code","ownerIss":"https://idp.example","ownerSub":"u1",
  "ownerEmail":"ada@example.com",
  "keys":[{"kid":"<jkt>","alg":"EdDSA","jkt":"<jkt>","jwk":{"kty":"OKP","crv":"Ed25519","x":"...","kid":"<jkt>","alg":"EdDSA","use":"sig"}}],
- "allowedGroups":["warden-agents"],"allowedScopes":[],"status":"active","revision":1,
+ "allowedGroups":["warden-agents"],"allowedScopes":[],"headlessEnabled":false,"certThumbprints":[],"revokedCertThumbprints":[],
+ "status":"active","revision":1,
  "createdAt":"2026-01-01T00:00:00Z","createdBy":"oidc:u1","updatedAt":"2026-01-01T00:00:00Z","updatedBy":"oidc:u1"}
 ```
 
@@ -2314,7 +2374,7 @@ increments the revision.
 |---|---|
 | 400 `{"error":"invalid_agent","field":"keys[0].crv","message":"..."}` | A validation failure; `field` names the member in the API's names (`displayName`, `keys[1].jwk`, `allowedGroups[0]`), `message` is a fixed phrase. The submitted value is never echoed. |
 | 404 `{"error":"not_found"}` | No agent has the id. |
-| 409 `{"error":"agent_exists"}` / `{"error":"key_in_use"}` / `{"error":"agent_conflict"}` | The id is registered, a key is bound to another agent, or the `If-Match` revision is stale. |
+| 409 `{"error":"agent_exists"}` / `{"error":"key_in_use"}` / `{"error":"cert_in_use"}` / `{"error":"agent_conflict"}` | The id is registered, a key or a machine certificate is bound to another agent, or the `If-Match` revision is stale. |
 | 422 `{"error":"registry_full"}` | The registry holds the maximum of 1000 agents. |
 | 403 `{"error":"use_cli"}` | Writes with `console.auth: none`. |
 | 503 `{"error":"state_dir_required"}` | The control plane has no `--state-dir`; every route answers it. |
@@ -2327,7 +2387,7 @@ write is `403 role_required`. With admin audit on, each successful write is one 
 `agent:<id>`). A refused or failed write is a row too (`denied`, `rejected` or `error`). The row
 details name what changed, never key material, and use these keys only: `op` (`create`,
 `update`, `disable` or `enable`), `changed` (an update's edited fields: `displayName`, `keys`,
-`allowedGroups`, `allowedScopes`, `status`), `kidsAdded` and `kidsRemoved` (key ids), `jktsAdded`
+`allowedGroups`, `allowedScopes`, `machineCerts`, `status`, `headlessEnabled`, `serviceOwner`), `headless` (`enabled` or `disabled`, when a write switched headless issuance), `certsAdded`, `certsRemoved` and `certsRevoked` and `certsForgotten` (machine certificate thumbprints trusted, dropped, revoked and forgotten, each the first 12 hex digits only, never the whole value; omitted when empty, `truncated` when cut), `kidsAdded` and `kidsRemoved` (key ids), `jktsAdded`
 and `jktsRemoved` (full RFC 7638 thumbprints, so swapping key material under one kid is visible),
 `groupsAdded` and `groupsRemoved`, `statusFrom` (only when there was a previous row) and `statusTo`.
 A list holds its elements sorted by raw value, each percent-encoded (every byte outside
@@ -2818,7 +2878,7 @@ Exit codes:
 | 0 | Applied. |
 | 1 | Nothing changed — a refusal: no or too-young `next` key, a bundle rotation without `--stage` or `--activate`, an `--activate` the pin check refused, or `reset` under the running control plane's state-dir lock. A reset that partially applied also exits 1: its rows are gone and its audit row has outcome `error` with the removed count. |
 | 2 | Usage error: a bad flag, a missing or unopenable state dir or audit key, a missing `--yes` or a declined confirmation, or `rotate --purpose ca`. |
-| 3 | A stood rotation: the promotion committed, so the old key is out of the signing slot — revoked under `--emergency`, retired otherwise — and only the fresh `next` key is missing. |
+| 3 | A stood `--emergency` rotation: the promotion committed, so the compromised key is revoked and out of the signing slot, and only the fresh `next` key is missing. A scheduled or manual rotation never stands: its fresh `next` row commits in the promotion's transaction, so it either completes or changes nothing (exit 1). |
 
 Key material never appears in the database, logs, errors or audit entries.
 
@@ -3623,8 +3683,8 @@ A worker that pins the key and verifies the envelope is described in
   `--bundle-seq-floor` after a restore are in the
   [key rotation runbook](runbooks/key-rotation.md#6-staged-bundle-rotation); the
   compose recipe
-  [`deploy/compose/docker-compose.bundles.yml`](../deploy/compose/docker-compose.bundles.yml)
-  exports the public JWKS and pins every worker to it.
+  [`deploy/compose/docker-compose.control-plane.yml`](../deploy/compose/docker-compose.control-plane.yml)
+  exports the public JWKS (its `cp-pins` service) and pins every worker to it.
 - **Failure.** If signing fails, the control plane keeps serving the last
   envelope until it expires, logs `bundle sign failed` with the seq and kid, and
   `/healthz` answers `200 degraded: bundle signing failed`. With no envelope,
@@ -3701,7 +3761,10 @@ route-level reference.
   bearer. The revokes are audited (`token_sessions.revoke` with target_ref `sid:<sid>`,
   `token_sessions.revoke_all` with target_ref `filter:agent=<id>` (or `filter` without an agent) and
   details `has_sub` and `has_iss`; like the block list, a subject or issuer is never recorded,
-  not even hashed).
+  not even hashed). Revoking a headless session (`idp_iss` `urn:warden:service-principal` or a
+  `sub` starting `svc:`) works on the session id only: a headless machine has no upstream proof,
+  so its next issuance starts a new session at once. The revoke-all answer then carries a `hint`;
+  to cut a machine block the service owner on the block list or disable the agent.
   A revoke sets `revoked_at` and keeps the row. The service reads the session table on every
   exchange, so the **next exchange takes effect at once**: one whose subject token was issued at
   or before `revoked_at` gets 400 `invalid_grant`/`session_revoked`, and the user must sign in
@@ -3837,6 +3900,19 @@ agents:
     identity: attribute          # per-agent override of defaultMode (admin-only field)
 ```
 
+- **Precedence between the control plane and the worker's local config.** A present
+  control-plane `identity` block (including an explicit `defaultMode: off`) or a
+  control-plane `agents[].identity` mode for this worker's agent id wins: the worker applies the control plane's
+  block and agents, and its local identity block and agents are ignored. Only when the
+  control plane distributes neither does the worker keep its local identity block and
+  agents (an agent the control plane does not list keeps its local identity config), so a policy save on a control plane with no identity config never turns a
+  locally configured identity off. A control plane that stops distributing identity
+  returns the worker to its local config. An empty `identity: {}` counts as absent. To
+  turn identity off fleet-wide, set `identity.defaultMode: off` rather than deleting the
+  block. A control-plane identity block with no `defaultMode` (for example `issuer` and
+  `audience` only, as in `configs/config.cp-served.*.yaml`) still counts as present:
+  agents it does not list resolve to off and the worker's local `defaultMode` is
+  discarded; set `defaultMode` on the control plane to keep them on.
 - A worker resolves its mode from the `agents` entry whose `id` matches the
   agent id the worker uses (the single configured agent's id, otherwise
   `agent:<port>`), then `identity.defaultMode`, then off. `require` is a Phase 2
@@ -4019,7 +4095,7 @@ three bounded labels. There is no separate failure or success counter.
 | Label | Values |
 |---|---|
 | `result` | `off`, `none`, `valid`, `invalid`, `expired`, `unverified`, `conflict` |
-| `reason` | `none` (no reason), `bad_signature`, `wrong_iss`, `wrong_aud`, `wrong_azp`, `unknown_kid`, `alg_not_allowed`, `malformed`, `too_large`, `ttl_too_long`, `jwks_unavailable`, `wrong_nonce`, and the binding reasons `agent_mismatch`, `cnf_mismatch`, `agent_disabled`, `agent_unregistered`, `unbound_token`, `missing_claim` |
+| `reason` | `none` (no reason), `bad_signature`, `wrong_iss`, `wrong_aud`, `wrong_azp`, `unknown_kid`, `alg_not_allowed`, `malformed`, `too_large`, `ttl_too_long`, `jwks_unavailable`, `wrong_nonce`, and the binding reasons `agent_mismatch`, `cnf_mismatch`, `agent_disabled`, `agent_unregistered`, `unbound_token`, `missing_claim`, `cert_binding_mismatch` |
 | `token_type` | `idp`, `warden`, `none` (no token, or one that never reached a verifier) |
 
 A value outside these sets is recorded as `other`, so a bug or hostile input can

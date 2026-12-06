@@ -946,6 +946,10 @@ func Run(ctx context.Context, out io.Writer, p Params) error {
 		OnTransparentReady:     p.OnTransparentReady,
 
 		UpstreamAllowPrivateCIDRs: pol.Upstream.AllowPrivateCIDRs,
+
+		// Per-machine client-certificate identity (#378): local-only, validated
+		// by config.ValidateClientCerts at load; the proxy loads the files.
+		ClientCerts: pol.Proxy.ClientCerts,
 	}
 	if judge != nil {
 		cfg.Judge = judge

@@ -93,6 +93,12 @@ func TestIndexAgentsTab(t *testing.T) {
 		`workers.filter(w=>w.agentID===a.id&&w.online)`,
 		`if(w.online&&w.agentID&&!known[w.agentID])`,
 		`if(!ag.settings) return 'unknown'`,
+		// Headless is replaced by every PUT: the form must carry it, or any
+		// UI edit would silently switch an unattended fleet off.
+		`document.getElementById('ag-headless').checked=!!(a&&a.headlessEnabled)`,
+		`headlessEnabled:document.getElementById('ag-headless').checked`,
+		`serviceOwner:document.getElementById('ag-owner').value.trim()`,
+		`'service ('+(a.serviceOwner||'')+')'`,
 	} {
 		if !strings.Contains(js, want) {
 			t.Errorf("agents script lacks %q", want)
@@ -117,5 +123,31 @@ func TestIndexAgentsCapLiterals(t *testing.T) {
 	want := "const AG_REQUIRE_CAP='" + config.CapIdentityRequireV1 + "', AG_REG_CAP='" + config.CapAgentRegV1 + "';"
 	if block := agentsBlock(t, servedIndex(t)); !strings.Contains(block, want) {
 		t.Errorf("the Agents script lacks %q", want)
+	}
+}
+
+// TestIndexAgentsTabMachineCerts pins the machine certificate fields (#378): the
+// edit form loads the registered lists, always sends both back (so a save from
+// the console cannot drop a certificate), treats a thumbprint typed under
+// Revoked as a revocation that leaves Trusted, and a revoked one listed under
+// Trusted as an explicit re-trust.
+func TestIndexAgentsTabMachineCerts(t *testing.T) {
+	script := agentsBlock(t, servedIndex(t))
+	html := servedIndex(t)
+	for _, want := range []string{`id="ag-certs"`, `id="ag-revoked-certs"`} {
+		if !strings.Contains(html, want) {
+			t.Errorf("index.html lacks %q", want)
+		}
+	}
+	for _, want := range []string{
+		`(a.certThumbprints||[]).join('\n')`,
+		`(a.revokedCertThumbprints||[]).join('\n')`,
+		`certThumbprints:certsTrusted,revokedCertThumbprints:certsRevoked`,
+		`newlyRevoked`,
+		`code==='cert_in_use'`,
+	} {
+		if !strings.Contains(script, want) {
+			t.Errorf("the agents script lacks %q", want)
+		}
 	}
 }

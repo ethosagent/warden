@@ -606,7 +606,7 @@ func TestPortalIdPDown(t *testing.T) {
 		}
 	}
 	// A raw ID token is a JWS: base64url JSON starting {"... = eyJ.
-	if strings.Contains(logs, "eyJ") {
+	if fakes.ContainsJWS(logs) {
 		t.Error("logs contain what looks like a raw ID token")
 	}
 }

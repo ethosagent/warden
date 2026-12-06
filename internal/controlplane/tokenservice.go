@@ -53,7 +53,11 @@ const (
 	asMetadataMaxAge = 5 * 60
 
 	grantTypeTokenExchange = "urn:ietf:params:oauth:grant-type:token-exchange"
-	clientAssertionJWT     = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
+	// grantTypeClientCredentials is the headless grant (RFC 6749 section 4.4)
+	// with private_key_jwt client authentication (RFC 7523): an unattended
+	// registered agent, no human subject token.
+	grantTypeClientCredentials = "client_credentials"
+	clientAssertionJWT         = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
 )
 
 // Request-shape reasons of the handler itself. Like the tokensvc reasons they
@@ -81,6 +85,8 @@ const tokenWarnMaxKeys = 4096
 // *tokensvc.Service is the implementation and tests pass a fake.
 type TokenExchanger interface {
 	Exchange(ctx context.Context, req tokensvc.ExchangeRequest) (*tokensvc.Issued, error)
+	// IssueHeadless serves the client_credentials grant.
+	IssueHeadless(ctx context.Context, req tokensvc.HeadlessRequest) (*tokensvc.Issued, error)
 }
 
 // tokenFormParams is the set of parameters the endpoint reads. Every other
@@ -91,6 +97,9 @@ var tokenFormParams = map[string]bool{
 	"client_assertion_type": true, "client_assertion": true, "client_id": true,
 	"audience": true, "requested_token_type": true, "scope": true,
 	"actor_token": true, "actor_token_type": true, "resource": true,
+	// x5t_s256 optionally binds the issued token to a registered machine
+	// certificate (cnf x5t#S256, #378).
+	"x5t_s256": true,
 }
 
 // handleToken serves POST /oauth2/token.
@@ -137,21 +146,37 @@ func (s *Server) handleToken(w http.ResponseWriter, r *http.Request) {
 		writeOAuthError(w, http.StatusUnauthorized, tokensvc.CodeInvalidClient, reqClientAuthFailed)
 		return
 	}
-	if form["subject_token"] == "" || form["subject_token_type"] == "" {
+	headless := form["grant_type"] == grantTypeClientCredentials
+	if !headless && (form["subject_token"] == "" || form["subject_token_type"] == "") {
 		s.tokenRefused(r, tokensvc.CodeInvalidRequest, reqMissingParameter)
 		writeOAuthError(w, http.StatusBadRequest, tokensvc.CodeInvalidRequest, reqMissingParameter)
 		return
 	}
 
-	issued, err := s.cfg.Tokens.Exchange(r.Context(), tokensvc.ExchangeRequest{
-		ClientAssertion:    form["client_assertion"],
-		ClientID:           form["client_id"],
-		SubjectToken:       form["subject_token"],
-		SubjectTokenType:   form["subject_token_type"],
-		Scope:              form["scope"],
-		Audience:           form["audience"],
-		RequestedTokenType: form["requested_token_type"],
-	})
+	var (
+		issued *tokensvc.Issued
+		err    error
+	)
+	if headless {
+		issued, err = s.cfg.Tokens.IssueHeadless(r.Context(), tokensvc.HeadlessRequest{
+			ClientAssertion:    form["client_assertion"],
+			ClientID:           form["client_id"],
+			Scope:              form["scope"],
+			Audience:           form["audience"],
+			RequestedTokenType: form["requested_token_type"],
+		})
+	} else {
+		issued, err = s.cfg.Tokens.Exchange(r.Context(), tokensvc.ExchangeRequest{
+			ClientAssertion:    form["client_assertion"],
+			ClientID:           form["client_id"],
+			SubjectToken:       form["subject_token"],
+			SubjectTokenType:   form["subject_token_type"],
+			Scope:              form["scope"],
+			Audience:           form["audience"],
+			RequestedTokenType: form["requested_token_type"],
+			CertThumbprint:     form["x5t_s256"],
+		})
+	}
 	if err != nil {
 		var te *tokensvc.Error
 		if !errors.As(err, &te) {
@@ -234,7 +259,17 @@ func readTokenForm(w http.ResponseWriter, r *http.Request) (form map[string]stri
 	}
 	// The grant type comes first: a caller on the wrong grant learns that
 	// before anything else about the request.
-	if form["grant_type"] != grantTypeTokenExchange {
+	switch form["grant_type"] {
+	case grantTypeTokenExchange:
+	case grantTypeClientCredentials:
+		// A headless request proves the machine and nothing else: a subject
+		// token beside it is a confused client, not a hint to use.
+		for _, p := range []string{"subject_token", "subject_token_type"} {
+			if _, ok := form[p]; ok {
+				return bad(reqUnsupportedParam)
+			}
+		}
+	default:
 		return nil, http.StatusBadRequest, tokensvc.CodeUnsupportedGrantType, reqUnsupportedGrant
 	}
 	if _, ok := form["actor_token"]; ok {
@@ -334,7 +369,7 @@ func (s *Server) handleASMetadata(w http.ResponseWriter, r *http.Request) {
 		"issuer":                                iss,
 		"token_endpoint":                        iss + tokensvc.TokenPath,
 		"jwks_uri":                              iss + jwksPath,
-		"grant_types_supported":                 []string{grantTypeTokenExchange},
+		"grant_types_supported":                 []string{grantTypeTokenExchange, grantTypeClientCredentials},
 		"token_endpoint_auth_methods_supported": []string{"private_key_jwt"},
 		"token_endpoint_auth_signing_alg_values_supported": []string{"EdDSA", "ES256"},
 	}

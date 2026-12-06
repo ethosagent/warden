@@ -34,6 +34,11 @@ type workerState struct {
 	agentID         string   // the agent the worker says it serves (latest heartbeat; valid or empty)
 	identityMode    string   // the identity mode the worker says it runs (latest heartbeat; enum or empty)
 	bundle          WorkerBundle
+	// askedSignedBundle is set when a policy pull sent the signed-bundle Accept
+	// header to a control plane that serves none (bundles off); findingAt is
+	// when its Finding was last published. In memory: a restart starts over.
+	askedSignedBundle bool
+	findingAt         time.Time
 	// loggedReject is the rejection reason last logged for the worker and
 	// aheadLogged whether the ahead-of-head ERROR was logged, so each is
 	// logged once per change, not once per heartbeat (NoteBundleSignals).
@@ -47,8 +52,15 @@ type workerState struct {
 	tokenName string
 	// certSerial and certNotAfter describe the certificate of the latest cert
 	// authentication (kind cert only).
-	certSerial   string
-	certNotAfter time.Time
+	certSerial    string
+	certNotBefore time.Time
+	certNotAfter  time.Time
+	// expiringSerial is the certificate serial a worker_cert_expiring Finding was
+	// published for (WorkerRegistry.expiringCerts), so one cert raises it once.
+	// A renewal changes certSerial, which re-arms the Finding for the next cert.
+	// It is in memory: a control plane restart can re-raise the Finding once for
+	// each worker whose certificate is already expiring.
+	expiringSerial string
 	// seenSerials are the last few certificate serials the worker authenticated
 	// with, oldest first. Renewal's lineage rule asks whether a successor was
 	// ever used; the latest alone would be overwritten by the predecessor's own
@@ -75,6 +87,31 @@ func (r *WorkerRegistry) SeenPolicyPull(proxyID string) {
 	now := r.now()
 	w := r.touch(proxyID, now)
 	w.lastPolicyPull = now
+}
+
+// NoteSignedBundleAsk records whether the worker's latest pull to a control
+// plane that serves no bundles asked for a signed one: a worker that dropped its
+// pins is cleared by its next plain pull. With asked true it returns true when
+// the caller should raise the unsigned-bundle Finding: the first ask, and again
+// after unsignedBundleRefinding while the worker keeps asking. A blank proxyID
+// is ignored.
+func (r *WorkerRegistry) NoteSignedBundleAsk(proxyID string, asked bool) bool {
+	if proxyID == "" {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := r.now()
+	w := r.touch(proxyID, now)
+	w.askedSignedBundle = asked
+	if !asked {
+		return false
+	}
+	if !w.findingAt.IsZero() && now.Sub(w.findingAt) < unsignedBundleRefinding {
+		return false
+	}
+	w.findingAt = now
+	return true
 }
 
 // SeenIngest records that the named worker forwarded n analytics events.
@@ -194,6 +231,16 @@ func FlagBundleState(views []dashboard.WorkerView, headSeq int64) {
 	}
 }
 
+// FlagNoSignedBundles sets NoSignedBundles on every online view whose worker
+// asked for a signed bundle while the control plane serves none (bundles off):
+// it waits for a bundle that never comes. signed is whether the control plane
+// serves signed bundles; with it true no worker is flagged.
+func FlagNoSignedBundles(views []dashboard.WorkerView, signed bool) {
+	for i := range views {
+		views[i].NoSignedBundles = !signed && views[i].Online && views[i].SignedBundleAsked
+	}
+}
+
 // FlagNoGroupPolicy sets NoGroupPolicy on every view whose caps lack
 // grouppolicy/v1 when the served policy has scopedEntries > 0. A legacy worker
 // (no caps) is flagged too.
@@ -242,7 +289,7 @@ func (r *WorkerRegistry) recordAuth(p WorkerPrincipal) {
 	defer r.mu.Unlock()
 	w := r.touch(p.ProxyID, r.now())
 	w.authKind, w.tokenID, w.tokenName = p.Kind, p.TokenID, p.TokenName
-	w.certSerial, w.certNotAfter = p.CertSerial, p.NotAfter
+	w.certSerial, w.certNotBefore, w.certNotAfter = p.CertSerial, p.NotBefore, p.NotAfter
 	if p.Kind == KindCert && !slices.Contains(w.seenSerials, p.CertSerial) {
 		if len(w.seenSerials) >= maxSeenSerials {
 			w.seenSerials = w.seenSerials[1:]
@@ -258,6 +305,64 @@ func (r *WorkerRegistry) certSeen(proxyID, serial string) bool {
 	defer r.mu.Unlock()
 	w, ok := r.workers[proxyID]
 	return ok && slices.Contains(w.seenSerials, serial)
+}
+
+// certExpiryFraction is the share of a certificate's life that, once left, makes
+// it "expiring": under a quarter remaining (W-P2-WCA-06).
+const certExpiryFraction = 4
+
+// certExpiring reports whether less than a quarter of the certificate's life
+// remains at now (an expired certificate counts). A certificate without a valid
+// life (zero or inverted bounds) is never reported: nothing to compare against.
+func certExpiring(notBefore, notAfter, now time.Time) bool {
+	life := notAfter.Sub(notBefore)
+	if notBefore.IsZero() || life <= 0 {
+		return false
+	}
+	return notAfter.Sub(now) < life/certExpiryFraction
+}
+
+// expiringCert is a worker whose current certificate is under 25% of its life
+// and has no Finding yet.
+type expiringCert struct {
+	proxyID, serial     string
+	notBefore, notAfter time.Time
+}
+
+// expiringCerts returns the cert-authenticated workers whose latest certificate
+// is expiring at now and was not reported yet. A worker not seen within
+// staleAfter is skipped: the registry never prunes, so a stopped or scaled-down
+// worker would otherwise raise a false "renewals are failing" Finding. One that
+// comes back still presenting the old certificate is caught on the next sweep.
+// keep may drop a worker (a
+// revoked certificate needs no warning); it is called without the lock.
+func (r *WorkerRegistry) expiringCerts(now time.Time, keep func(serial string) bool) []expiringCert {
+	r.mu.Lock()
+	var out []expiringCert
+	for id, w := range r.workers {
+		if w.authKind != KindCert || w.certSerial == "" || w.expiringSerial == w.certSerial ||
+			now.Sub(w.lastSeen) >= staleAfter || !certExpiring(w.certNotBefore, w.certNotAfter, now) {
+			continue
+		}
+		out = append(out, expiringCert{proxyID: id, serial: w.certSerial, notBefore: w.certNotBefore, notAfter: w.certNotAfter})
+	}
+	r.mu.Unlock()
+	if keep != nil {
+		out = slices.DeleteFunc(out, func(e expiringCert) bool { return !keep(e.serial) })
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].proxyID < out[j].proxyID })
+	return out
+}
+
+// markCertExpiring records that the Finding for the worker's certificate of this
+// serial was published. A worker that has already moved to another certificate
+// is left alone: that one still needs its own Finding when it ages.
+func (r *WorkerRegistry) markCertExpiring(proxyID, serial string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if w, ok := r.workers[proxyID]; ok && w.certSerial == serial {
+		w.expiringSerial = serial
+	}
 }
 
 // touch returns the worker's state, creating it on first contact. Caller holds mu.
@@ -300,9 +405,11 @@ func (r *WorkerRegistry) Views() []dashboard.WorkerView {
 			LastRejectReason: w.bundle.RejectReason,
 			LastRejectAt:     w.bundle.RejectAt,
 		}
+		v.SignedBundleAsked = w.askedSignedBundle
 		if w.authKind == KindCert {
 			v.CertSerial = w.certSerial
 			v.CertNotAfter = w.certNotAfter.UTC().Format(time.RFC3339)
+			v.CertExpiring = certExpiring(w.certNotBefore, w.certNotAfter, now)
 		}
 		if !w.lastPolicyPull.IsZero() {
 			v.LastPolicyPull = w.lastPolicyPull.UTC().Format(time.RFC3339)

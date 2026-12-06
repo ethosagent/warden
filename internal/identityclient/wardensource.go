@@ -70,6 +70,13 @@ func (f FileSubject) Subject(context.Context) (string, error) {
 
 const maxTokenFile = 64 << 10
 
+// NoSubject is the SubjectSource of a headless agent: there is no user, so the
+// subject is empty and the Exchanger's client_credentials grant ignores it.
+type NoSubject struct{}
+
+// Subject implements SubjectSource.
+func (NoSubject) Subject(context.Context) (string, error) { return "", nil }
+
 // TokenExchanger is what the source needs from an Exchanger.
 type TokenExchanger interface {
 	Exchange(ctx context.Context, subject string) (WardenToken, error)
@@ -97,6 +104,9 @@ type WardenTokenSource struct {
 	// the control plane answers 429 or 503; zero means 3. invalid_client and
 	// the other refusals are never retried.
 	Attempts int
+	// RefreshNum/RefreshDen is the share of the lifetime after which the token
+	// is renewed; zero means 2/3. A headless agent uses 1/2.
+	RefreshNum, RefreshDen int
 
 	mu          sync.Mutex
 	cur         WardenToken
@@ -447,7 +457,11 @@ func (s *WardenTokenSource) backoff(failures int) time.Duration {
 // holds no lock.
 func (s *WardenTokenSource) store(tok WardenToken) []func() {
 	life := tok.Expiry.Sub(tok.ReceivedAt)
-	at := tok.ReceivedAt.Add(time.Duration(float64(life*refreshNum/refreshDen) * (1 - refreshJitter*s.jitter())))
+	num, den := time.Duration(refreshNum), time.Duration(refreshDen)
+	if s.RefreshNum > 0 && s.RefreshDen > 0 {
+		num, den = time.Duration(s.RefreshNum), time.Duration(s.RefreshDen)
+	}
+	at := tok.ReceivedAt.Add(time.Duration(float64(life*num/den) * (1 - refreshJitter*s.jitter())))
 	s.mu.Lock()
 	s.cur, s.have, s.refreshAt = tok, true, at
 	s.nextAttempt, s.lastErr, s.failures = time.Time{}, nil, 0

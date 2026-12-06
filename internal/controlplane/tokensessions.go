@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/ethosagent/warden/internal/adminaudit"
+	"github.com/ethosagent/warden/internal/agentreg"
 	"github.com/ethosagent/warden/internal/tokensvc"
 )
 
@@ -215,6 +216,12 @@ func (s *Server) handleTokenSessionsRevokeAll(w http.ResponseWriter, r *http.Req
 	}
 	s.cfg.Logger.Info("token_sessions_revoked", "by", tokenSessionActor(r.Context()), "count", n,
 		"by_agent", filter.AgentID != "", "by_sub", filter.Sub != "", "by_idp_iss", filter.IdPIss != "")
+	if filter.IdPIss == tokensvc.ServicePrincipalIdPIss || strings.HasPrefix(filter.Sub, agentreg.ServiceSubPrefix) {
+		// A headless machine has no upstream proof, so a revoke only stops the
+		// session id: the next issuance starts a new session at once.
+		writeAuthJSON(w, http.StatusOK, map[string]any{"revoked": n, "hint": "headless sessions are not a kill switch: block the service owner on the block list or disable the agent in the registry"})
+		return
+	}
 	writeAuthJSON(w, http.StatusOK, map[string]int64{"revoked": n})
 }
 

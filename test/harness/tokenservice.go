@@ -39,6 +39,7 @@ const TokenEndpointPath = "/oauth2/token"
 
 const (
 	grantTypeExchange   = "urn:ietf:params:oauth:grant-type:token-exchange"
+	grantTypeHeadless   = "client_credentials"
 	assertionTypeJWT    = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
 	subjectTypeIDToken  = "urn:ietf:params:oauth:token-type:id_token"
 	tokenAssertionKeyID = "-key-1"
@@ -130,6 +131,19 @@ type TokenAgent struct {
 // sees it. Needs WithTokenService.
 func (h *H) RegisterTokenAgent(id string, groups, scopes []string) *TokenAgent {
 	h.tb.Helper()
+	return h.registerTokenAgent(id, groups, scopes, false, "")
+}
+
+// RegisterHeadlessTokenAgent is RegisterTokenAgent for an unattended machine:
+// the registry record has headless issuance on with service owner owner
+// (svc:<name>), so the agent can get tokens with client_credentials.
+func (h *H) RegisterHeadlessTokenAgent(id, owner string, groups, scopes []string) *TokenAgent {
+	h.tb.Helper()
+	return h.registerTokenAgent(id, groups, scopes, true, owner)
+}
+
+func (h *H) registerTokenAgent(id string, groups, scopes []string, headless bool, owner string) *TokenAgent {
+	h.tb.Helper()
 	priv, err := signer.GenerateLocal(keys.AlgEdDSA)
 	if err != nil {
 		h.tb.Fatalf("harness: generate an agent key: %v", err)
@@ -149,7 +163,7 @@ func (h *H) RegisterTokenAgent(id string, groups, scopes []string) *TokenAgent {
 	defer closeDB()
 	_, err = store.Create(context.Background(), agentreg.Agent{
 		ID: id, DisplayName: id, Keys: []agentreg.Key{{KID: kid, JWK: jwk}},
-		AllowedGroups: groups, AllowedScopes: scopes,
+		AllowedGroups: groups, AllowedScopes: scopes, HeadlessEnabled: headless, ServiceOwner: owner,
 	}, "harness")
 	if err != nil {
 		h.tb.Fatalf("harness: register agent %s: %v", id, err)
@@ -354,6 +368,21 @@ func (a *TokenAgent) Form(subjectToken string, extra url.Values, opts ...Asserti
 		"grant_type":            {grantTypeExchange},
 		"subject_token":         {subjectToken},
 		"subject_token_type":    {subjectTypeIDToken},
+		"client_assertion_type": {assertionTypeJWT},
+		"client_assertion":      {a.Assertion(opts...)},
+	}
+	for k, v := range extra {
+		f[k] = v
+	}
+	return f
+}
+
+// HeadlessForm is a complete client_credentials request body: the grant, a
+// fresh assertion and the extra parameters. There is no subject token.
+func (a *TokenAgent) HeadlessForm(extra url.Values, opts ...AssertionOption) url.Values {
+	a.h.tb.Helper()
+	f := url.Values{
+		"grant_type":            {grantTypeHeadless},
 		"client_assertion_type": {assertionTypeJWT},
 		"client_assertion":      {a.Assertion(opts...)},
 	}

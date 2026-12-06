@@ -89,6 +89,18 @@ type IdentitySettings struct {
 	// is what an agent in require mode needs; the key name keeps the first
 	// IdP the flow was built against.
 	AcceptDexTokens *bool `json:"acceptDexTokens,omitempty" yaml:"acceptDexTokens"`
+	// SourceMappings maps the peer address of a connection to an agent id, the
+	// first rung of the identity ladder (#379). Network position is attribution,
+	// not authentication, and never satisfies require mode. Empty means the
+	// feature is off. See sourcezones.go.
+	SourceMappings []SourceMapping `json:"sourceMappings,omitempty" yaml:"sourceMappings"`
+	// UnmappedSource is tag-anonymous (default: attribute, never deny) or deny
+	// (refuse a connection whose source is in no mapping, before any policy
+	// decision or dial). Only meaningful with SourceMappings.
+	UnmappedSource string `json:"unmappedSource,omitempty" yaml:"unmappedSource"`
+	// LogSourceIP adds the raw peer address to decision log lines. Off by
+	// default: no raw IP reaches a log or the analytics store unless set.
+	LogSourceIP bool `json:"logSourceIp,omitempty" yaml:"logSourceIp"`
 }
 
 // AcceptIdPTokens resolves identity.acceptDexTokens: the explicit value, else
@@ -286,6 +298,9 @@ func validateIdentity(s IdentitySettings, agents []AgentPolicy) error {
 	if err := validateSignIn(s); err != nil {
 		return err
 	}
+	if err := ValidateSourceMappings(s); err != nil {
+		return err
+	}
 	if s.AcceptDexTokens != nil && *s.AcceptDexTokens && strings.TrimSpace(s.Issuer) == "" {
 		return fmt.Errorf("config: identity.acceptDexTokens true requires identity.issuer")
 	}
@@ -360,12 +375,16 @@ func IdentityFromSettings(s *IdentitySettings) IdentitySettings {
 func (s IdentitySettings) isZero() bool {
 	return s.DefaultMode == "" && s.Issuer == "" && s.Audience == "" && len(s.AllowedAZP) == 0 &&
 		s.JWKSURL == "" && s.GroupsClaim == "" && s.ClockSkewSeconds == 0 &&
-		s.MaxTokenTTLSeconds == 0 && s.InternalIssuerURL == "" && s.SignIn == nil && s.AcceptDexTokens == nil
+		s.MaxTokenTTLSeconds == 0 && s.InternalIssuerURL == "" && s.SignIn == nil && s.AcceptDexTokens == nil &&
+		len(s.SourceMappings) == 0 && s.UnmappedSource == "" && !s.LogSourceIP
 }
 
 func (s IdentitySettings) clone() *IdentitySettings {
 	if s.AllowedAZP != nil {
 		s.AllowedAZP = append([]string(nil), s.AllowedAZP...)
+	}
+	if s.SourceMappings != nil {
+		s.SourceMappings = append([]SourceMapping(nil), s.SourceMappings...)
 	}
 	if s.AcceptDexTokens != nil {
 		v := *s.AcceptDexTokens

@@ -21,6 +21,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ethosagent/warden/test/fakes"
 	"github.com/ethosagent/warden/test/harness/compose"
 )
 
@@ -287,7 +288,7 @@ func TestDexTokenClaims(t *testing.T) {
 			if err := json.Unmarshal([]byte(stdout), &shown); err != nil {
 				t.Fatalf("dex-token.sh output is not JSON claims: %v", err)
 			}
-			if strings.Contains(stdout, "eyJ") {
+			if fakes.ContainsJWS(stdout) {
 				t.Errorf("dex-token.sh printed something JWT-shaped without --raw")
 			}
 			// The script prints sub/email/groups/aud/azp/exp/iat (no iss), and

@@ -161,8 +161,8 @@ func (p *Proxy) armExpiry(s *session, ci connIdentity, enforce bool) (cut bool) 
 	if !enforce {
 		return false
 	}
-	if br := p.rebind(h, idResult{claims: ci.Claims, status: identity.StatusValid}); br.status != identity.StatusValid {
-		p.cutItems([]cutItem{{s: s, ci: connIdentity{Claims: ci.Claims, Status: br.status, Reason: br.reason}}}, true)
+	if br := p.rebind(h, idResult{claims: ci.Claims, status: identity.StatusValid}, ci.cert); br.status != identity.StatusValid {
+		p.cutItems([]cutItem{{s: s, ci: connIdentity{Claims: ci.Claims, Status: br.status, Reason: br.reason, zone: ci.zone, cert: ci.cert}}}, true)
 		return true
 	}
 	return false
@@ -361,11 +361,11 @@ func (p *Proxy) RecheckIdentitySessions() {
 	var items []cutItem
 	now := p.validityClock()
 	check := func(a seen) (ok bool) {
-		br := p.rebind(h, idResult{claims: a.ci.Claims, status: identity.StatusValid})
+		br := p.rebind(h, idResult{claims: a.ci.Claims, status: identity.StatusValid}, a.ci.cert)
 		if br.status == identity.StatusValid {
 			return true
 		}
-		items = append(items, cutItem{s: a.s, ci: connIdentity{Claims: a.ci.Claims, Status: br.status, Reason: br.reason}})
+		items = append(items, cutItem{s: a.s, ci: connIdentity{Claims: a.ci.Claims, Status: br.status, Reason: br.reason, zone: a.ci.zone, cert: a.ci.cert}})
 		return false
 	}
 	for _, a := range armed {
@@ -375,7 +375,7 @@ func (p *Proxy) RecheckIdentitySessions() {
 		switch {
 		case a.ci.status() != identity.StatusValid:
 			if a.interruptible {
-				items = append(items, cutItem{s: a.s, ci: connIdentity{Status: identity.StatusNone}})
+				items = append(items, cutItem{s: a.s, ci: connIdentity{Status: identity.StatusNone, zone: a.ci.zone, cert: a.ci.cert}})
 			}
 		case check(a):
 			if a.ci.Claims.TokenType == identity.TokenWarden {

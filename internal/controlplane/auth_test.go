@@ -247,11 +247,14 @@ func TestOIDCLoginEndToEnd(t *testing.T) {
 	}
 	for name, secret := range map[string]string{
 		"code": code, "verifier": verifier, "nonce": a.Nonce, "state": a.State, "session id": sc.Value,
-		"jwt": "eyJ", "access token": "fake-access-token", "client secret": rigClientSecret,
+		"access token": "fake-access-token", "client secret": rigClientSecret,
 	} {
 		if strings.Contains(out, secret) {
 			t.Errorf("logs leak the %s", name)
 		}
+	}
+	if fakes.ContainsJWS(out) {
+		t.Error("logs leak a JWT-shaped string")
 	}
 }
 

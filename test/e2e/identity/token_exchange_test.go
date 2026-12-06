@@ -180,7 +180,7 @@ func TestTokenExchangeDex(t *testing.T) {
 			t.Errorf("the control-plane log holds the %s", name)
 		}
 	}
-	if strings.Contains(logs, "eyJ") {
-		t.Errorf("the control-plane log holds a JWT-shaped string (eyJ)")
+	if fakes.ContainsJWS(logs) {
+		t.Errorf("the control-plane log holds a JWT-shaped string")
 	}
 }

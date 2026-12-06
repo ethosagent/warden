@@ -288,6 +288,22 @@ var errLostRace = errors.New("metastore: the row moved first")
 // expected state, or absent, writes nothing and reports false; the whole
 // transaction rolls back, the old key staying active.
 func (s *Store) Promote(ctx context.Context, purpose, oldKID string, oldTo keys.State, nextKID string, at time.Time) (bool, error) {
+	return s.promote(ctx, purpose, oldKID, oldTo, nextKID, nil, at)
+}
+
+// PromoteWithNext is Promote plus the fresh next row fresh, inserted in the
+// same BEGIN IMMEDIATE transaction after the promotion. A peer therefore
+// never sees the purpose with an active key and an empty next slot (its
+// scheduler would heal into a second next key), and a failing insert rolls the
+// promotion back with it: the old key stays active and nothing changed.
+func (s *Store) PromoteWithNext(ctx context.Context, purpose, oldKID string, oldTo keys.State, nextKID string, fresh keys.Record, at time.Time) (bool, error) {
+	if fresh.Purpose != purpose || fresh.State != keys.StateNext {
+		return false, fmt.Errorf("metastore: fresh row %s must be a next row of %s", fresh.KID, purpose)
+	}
+	return s.promote(ctx, purpose, oldKID, oldTo, nextKID, &fresh, at)
+}
+
+func (s *Store) promote(ctx context.Context, purpose, oldKID string, oldTo keys.State, nextKID string, fresh *keys.Record, at time.Time) (bool, error) {
 	retireCol, ok := stampColumn[oldTo]
 	if !ok {
 		return false, fmt.Errorf("metastore: no timestamp for state %q", oldTo)
@@ -313,6 +329,11 @@ func (s *Store) Promote(ctx context.Context, purpose, oldKID string, oldTo keys.
 		}
 		if n != 1 {
 			return errLostRace
+		}
+		if fresh != nil {
+			if err := insert(ctx, conn, *fresh); err != nil {
+				return err
+			}
 		}
 		changed = true
 		return nil

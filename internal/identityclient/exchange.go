@@ -18,6 +18,7 @@ import (
 // RFC 8693 and RFC 7523 identifiers of the token endpoint's request.
 const (
 	grantTypeTokenExchange = "urn:ietf:params:oauth:grant-type:token-exchange"
+	grantTypeClientCreds   = "client_credentials"
 	assertionTypeJWT       = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
 	subjectTypeIDToken     = "urn:ietf:params:oauth:token-type:id_token"
 
@@ -114,6 +115,10 @@ type Exchanger struct {
 	Key      AgentKey
 	// Scope is the optional space-delimited scope to request.
 	Scope string
+	// Headless selects the client_credentials grant (RFC 6749 section 4.4)
+	// for an unattended machine: the same private_key_jwt assertion, no
+	// subject token. Exchange then ignores its subject argument.
+	Headless bool
 	// HTTP defaults to NewCPHTTPClient("").
 	HTTP *http.Client
 	Now  func() time.Time
@@ -151,7 +156,7 @@ func ValidateTokenEndpoint(raw string) error {
 // typed error: ErrExchangeDenied, ErrRateLimited, ErrUnavailable,
 // ErrCPUnreachable or ErrBadExchangeResponse.
 func (e *Exchanger) Exchange(ctx context.Context, subject string) (WardenToken, error) {
-	if subject == "" {
+	if subject == "" && !e.Headless {
 		return WardenToken{}, errors.New("identityclient: no subject token to exchange")
 	}
 	if err := ValidateTokenEndpoint(e.Endpoint); err != nil {
@@ -172,6 +177,16 @@ func (e *Exchanger) Exchange(ctx context.Context, subject string) (WardenToken, 
 		"client_assertion_type": {assertionTypeJWT},
 		"client_assertion":      {assertion},
 		"audience":              {WardenAudience},
+	}
+	if e.Headless {
+		// No subject_token or subject_token_type: the endpoint refuses them
+		// on this grant.
+		form = url.Values{
+			"grant_type":            {grantTypeClientCreds},
+			"client_assertion_type": {assertionTypeJWT},
+			"client_assertion":      {assertion},
+			"audience":              {WardenAudience},
+		}
 	}
 	if e.Scope != "" {
 		form.Set("scope", e.Scope)

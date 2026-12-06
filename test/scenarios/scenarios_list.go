@@ -32,6 +32,23 @@ var All = slices.Concat(
 		{Name: "fleet_agent_id", Opts: []harness.Option{harness.Fleet(1)}, Run: fleetAgentID},
 		{Name: "user_usage_api", Opts: []harness.Option{harness.Fleet(1)}, Run: userUsageAPI},
 
+		// Source-IP zones (#379): attribution by the socket's peer address
+		// (longest prefix, forged forwarding headers ignored) and the strict
+		// fence that refuses unmapped sources at accept. In-process only: a
+		// second loopback source address is a property of the harness's dialer.
+		{Name: "source_zone_attribution", Opts: sourceZoneAttributionOpts(), Run: sourceZoneAttribution},
+		{Name: "source_zone_strict_deny", Opts: sourceZoneStrictOpts(), Run: sourceZoneStrictDeny},
+
+		// Per-machine client certificates (#378): machines sharing one worker are
+		// told apart by the certificate they present to the TLS CONNECT listener.
+		// In-process only: proxy.clientCerts is local worker config.
+		{Name: "client_cert_require", Opts: clientCertRequireOpts(), Run: clientCertRequire},
+		{Name: "client_cert_attribute", Opts: clientCertAttributeOpts(), Run: clientCertAttribute},
+		{Name: "client_cert_disabled_agent", Opts: clientCertDisabledOpts(), Run: clientCertDisabledAgent},
+		// Registry-held machine certificates, live revocation and token binding.
+		{Name: "client_cert_midflight_revocation", Opts: clientCertRegistryRequireOpts(), Run: clientCertMidflightRevocation},
+		{Name: "client_cert_token_binding", Opts: clientCertRegistryAttributeOpts(), Run: clientCertTokenBinding},
+
 		// Fail closed: the control plane is down when the worker boots.
 		{Name: "fail_closed_at_boot", Opts: []harness.Option{harness.Fleet(1), harness.ControlPlaneDownAtBoot()}, Run: failClosedAtBoot},
 
@@ -431,6 +448,8 @@ var All = slices.Concat(
 		// clock, CP state dir, issuer fake).
 		{Name: "token_exchange_issues_token", Opts: tokenServiceOpts(), Run: tokenExchangeIssuesToken},
 		{Name: "token_exchange_refusals", Opts: tokenServiceOpts(), Run: tokenExchangeRefusals},
+		{Name: "token_headless_issuance", Opts: tokenServiceOpts(), Run: tokenHeadlessIssuance},
+		{Name: "token_headless_worker", Opts: tokenHeadlessWorkerOpts(), Run: tokenHeadlessWorker},
 		// Token endpoint limits, records and retention (W-P2-TOKX-04).
 		{Name: "token_exchange_rate_limited_per_agent", Opts: tokenLimitsOpts(harness.WithTokenRateLimit("", "5/minute", "")), Run: tokenExchangeRateLimitedPerAgent},
 		{Name: "token_exchange_forged_agent_no_dos", Opts: tokenLimitsOpts(harness.WithTokenRateLimit("20/minute", "5/minute", ""), harness.WithTokenTrustedLoopbackProxy()), Run: tokenExchangeForgedAgentNoDoS},
@@ -443,6 +462,9 @@ var All = slices.Concat(
 		// against that endpoint: token injected, 407 -> refresh -> retry, rotation
 		// drain, signer window and a disabled agent on /healthz.
 		{Name: "identity_forwarder", Opts: identityForwarderOpts(), Run: identityForwarder},
+		// The unattended client of headless issuance (#377): client_credentials, renewal at
+		// 50% of the lifetime, backoff while the CP is not ready, fail closed once the agent is disabled.
+		{Name: "identity_headless_client", Opts: identityForwarderOpts(), Run: identityHeadlessClient},
 		{Name: "token_service_disabled_by_default", Opts: tokenServiceDisabledOpts(), Run: tokenServiceDisabledByDefault},
 		// Admin revocation of token sessions (W-P2-TOKX-07).
 		{Name: "token_session_revoke_one", Opts: tokenLimitsOpts(harness.WithAdminAudit()), Run: tokenSessionRevokeOne},
@@ -500,6 +522,10 @@ var All = slices.Concat(
 		{Name: "bundles_off_legacy_wire", Opts: bundlesOffOpts(), Run: bundlesOffLegacyWire},
 		{Name: "bundles_offer_serves", Opts: bundlesOfferOpts(), Run: bundlesOfferServes},
 		{Name: "bundles_default_requires", Opts: bundlesDefaultOpts(), Run: bundlesDefaultRequires},
+		// An unsigned control plane asked for a signed bundle (#789): one
+		// bundle_unsigned_requested Finding per worker, a fleet flag that clears
+		// when the worker drops its pins. In-process only.
+		{Name: "bundle_unsigned_ask", Opts: bundlesUnsignedAskOpts(), Run: bundleUnsignedAsk},
 		// Agent binding, CP half (W-P2-WBND-06): the signed bundle names the token
 		// issuer (never cpID), the served jkt equals the minted token's cnf.jkt,
 		// and a registry change moves the bundle. In-process only.
@@ -533,6 +559,9 @@ var All = slices.Concat(
 		{Name: "identity_boot_distributed_mode", Opts: identityBootOpts(), Run: identityBootDistributedMode},
 		{Name: "identity_boot_distributed_agent", Opts: identityBootOpts(), Run: identityBootDistributedAgent},
 		{Name: "identity_boot_from_cache", Opts: identityBootCacheOpts(), Run: identityBootFromCache},
+		{Name: "identity_local_kept", Opts: identityLocalKeptOpts(), Run: identityLocalKept},
+		{Name: "identity_cp_require_only", Opts: identityCPRequireOnlyOpts(), Run: identityCPRequireOnly},
+		{Name: "identity_cp_other_agent", Opts: identityCPOtherAgentOpts(), Run: identityCPOtherAgent},
 		// Identity require mode (W-P2-WBND-03): only the agent's Warden token is
 		// admitted; no token and an IdP token get the 407, a header naming another
 		// subject or agent is a 403 identity_conflict, and a restarted worker

@@ -340,11 +340,13 @@ func TestApplier_ApplyBoot(t *testing.T) {
 	})
 	t.Run("absent blocks keep the local config", func(t *testing.T) {
 		a, fake, _, _, _ := identityApplier(t)
-		// The local boot config: DLP enforce, compliance on, identity attribute.
+		// The local boot config: DLP enforce, compliance on, identity attribute
+		// (the local file's identity block, which Run applied at boot).
+		a.pol.Identity = config.IdentitySettings{DefaultMode: "attribute", Issuer: "http://idp.test", Audience: "warden", InternalIssuerURL: "http://idp.test"}
+		a.identity.apply(a.pol.Identity, a.pol.Agents)
 		fake.settings = &config.SettingsWire{
 			DLP:        &config.DLPSettings{Mode: config.DLPModeEnforce},
 			Compliance: &config.ToggleSetting{Enabled: true},
-			Identity:   &config.IdentitySettings{DefaultMode: "attribute", Issuer: "http://idp.test", Audience: "warden", InternalIssuerURL: "http://idp.test"},
 		}
 		a.Apply()
 		for _, s := range []*config.SettingsWire{nil, {}} {

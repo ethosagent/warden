@@ -98,7 +98,7 @@ const CapIdentityChallengeV1 = "identity/challenge-v1"
 // WorkerCaps returns the sorted capabilities this binary implements. Later
 // features append their own constant here.
 func WorkerCaps() []string {
-	caps := []string{CapAgentRegV1, CapBlocklistV1, CapGroupPolicyV1, CapIdentityChallengeV1, CapIdentityRequireV1, CapUserCostV1, CapUserLimitsV1}
+	caps := []string{CapAgentRegV1, CapBlocklistV1, CapClientCertRegistryV1, CapClientCertsV1, CapGroupPolicyV1, CapIdentityChallengeV1, CapIdentityRequireV1, CapSourceZonesV1, CapUserCostV1, CapUserLimitsV1}
 	sort.Strings(caps)
 	return caps
 }
@@ -132,6 +132,28 @@ const CapUserLimitsV1 = "userlimits/v1"
 // not know and keeps its previous config, so the control plane uses the cap to
 // tell which workers enforce require.
 const CapIdentityRequireV1 = "identity/require-v1"
+
+// CapClientCertsV1 is the capability a worker advertises when it can serve its
+// CONNECT listener over TLS and identify machines by client certificate
+// (proxy.clientCerts, #378). The block is local-only, so nothing is served to
+// a worker for it: the capability lets an operator see in the fleet view which
+// workers can take that config (an old worker rejects the unknown key at boot).
+const CapClientCertsV1 = "identity/client-certs-v1"
+
+// CapClientCertRegistryV1 is the capability a worker advertises when it applies
+// the machine certificate thumbprints and the revoked list the registry serves
+// in registeredAgents (certs, revokedCerts, #378) to its client-certificate
+// listener on every poll: it maps a verified certificate to the registry agent
+// and refuses a revoked one on new and open connections. An old worker decodes
+// and ignores both members, so a registry revocation would not reach it; the
+// control plane flags such a worker while the registry holds any certificate.
+const CapClientCertRegistryV1 = "identity/client-cert-registry-v1"
+
+// CapSourceZonesV1 is the capability a worker advertises when it enforces
+// identity.sourceMappings and identity.unmappedSource (#379). An old worker
+// ignores the keys, so a served `unmappedSource: deny` fence is not enforced by
+// it; the control plane logs such a worker once per policy version.
+const CapSourceZonesV1 = "identity/source-zones-v1"
 
 // CapUserSecretsV1 is the capability a worker advertises when it enforces
 // per-user secret mappings (W-P3-PUS-09): it swaps a per-user placeholder for

@@ -324,6 +324,9 @@ type Server struct {
 	// tokenEdge is the token endpoint's runtime state (in-flight slots, trusted
 	// proxies, the unauthenticated-failure log limiter); set by Handler.
 	tokenEdge *tokenEdgeState
+	// tokenMetricsSince is when EnableTokens installed the counters the
+	// token-service summary reports.
+	tokenMetricsSince time.Time
 	// workerCA is the live worker CA; nil while disabled or degraded.
 	workerCA atomic.Pointer[workerca.CA]
 	central  analytics.FleetStore
@@ -365,6 +368,8 @@ type Server struct {
 	gp groupPolicyFlags
 	// cf is the fail-open guard state of identity challenge mode (challengeflags.go).
 	cf challengeFlags
+	// unsignedAsk bounds the unsigned-bundle Findings (bundle_unsigned_ask.go).
+	unsignedAsk unsignedBundleLimiter
 	// pipeline is the embeddable alert-delivery assembly (manager + engine + tick +
 	// bridge). Nil when no alert DB path is configured (or when its store/manager
 	// failed to build — fail-open: a broken alert config never stops policy
@@ -495,6 +500,7 @@ func New(cfg Config) *Server {
 		store = analytics.NewCentralStore(cfg.MaxEvents)
 	}
 	registry := NewWorkerRegistry()
+	registry.now = cfg.Clock.Now
 	s := &Server{
 		cfg:      cfg,
 		central:  store,
@@ -537,6 +543,7 @@ func New(cfg Config) *Server {
 	}
 	s.policy.auth = s.workerAuth
 	s.policy.now = cfg.Clock.Now
+	s.policy.onUnsignedAsk = s.noteUnsignedBundleAsk
 	s.workerAuth.LogMode()
 	// Register serve-time wire overlays (s.policy.addOverlay) here, before the
 	// initial load, so they apply to the first served wire. Versioned mode
@@ -955,7 +962,10 @@ func (s *Server) Handler() http.Handler {
 		FlagNoUserLimits(views, s.userLimitsServed())
 		FlagNoIdentityChallenge(views, s.challengeServed())
 		FlagNoIdentityRequire(views, s.servedSettings())
+		FlagNoSourceZones(views, s.servedSettings())
+		FlagNoClientCertRegistry(views, s.servedClientCertRegistry())
 		FlagNoUserSecrets(views, s.policy.servedPerUserAgents())
+		FlagNoSignedBundles(views, s.policy.bundles != nil)
 		for i := range views {
 			views[i].Behind = views[i].PolicyETag != "" && views[i].PolicyETag != cur
 		}
@@ -1071,6 +1081,7 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 	s.noteGroupPolicy(principal.ProxyID, caps)
 	s.noteIdentityChallenge(principal.ProxyID, caps)
 	s.noteIdentityRequire(principal.ProxyID, agentID, caps)
+	s.noteSourceZones(principal.ProxyID, caps)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -2014,6 +2025,17 @@ type identityYAML struct {
 	InternalIssuerURL  string      `yaml:"internalIssuerURL,omitempty"`
 	AcceptDexTokens    *bool       `yaml:"acceptDexTokens,omitempty"`
 	SignIn             *signInYAML `yaml:"signIn,omitempty"`
+	// Source-IP zones (#379). Dropping these here would silently remove a deny
+	// fence from the fleet on the next dashboard settings write.
+	SourceMappings []sourceMappingYAML `yaml:"sourceMappings,omitempty"`
+	UnmappedSource string              `yaml:"unmappedSource,omitempty"`
+	LogSourceIP    bool                `yaml:"logSourceIp,omitempty"`
+}
+
+// sourceMappingYAML mirrors config.SourceMapping.
+type sourceMappingYAML struct {
+	CIDR  string `yaml:"cidr"`
+	Agent string `yaml:"agent"`
 }
 
 // signInYAML mirrors config.SignInSettings (challenge-mode sign-in tuning).
@@ -2031,6 +2053,10 @@ func newIdentityYAML(in config.IdentitySettings) identityYAML {
 		AllowedAZP: in.AllowedAZP, JWKSURL: in.JWKSURL, GroupsClaim: in.GroupsClaim,
 		ClockSkewSeconds: in.ClockSkewSeconds, MaxTokenTTLSeconds: in.MaxTokenTTLSeconds,
 		InternalIssuerURL: in.InternalIssuerURL, AcceptDexTokens: in.AcceptDexTokens,
+		UnmappedSource: in.UnmappedSource, LogSourceIP: in.LogSourceIP,
+	}
+	for _, m := range in.SourceMappings {
+		out.SourceMappings = append(out.SourceMappings, sourceMappingYAML{CIDR: m.CIDR, Agent: m.Agent})
 	}
 	if si := in.SignIn; si != nil {
 		out.SignIn = &signInYAML{ClientID: si.ClientID, Scopes: si.Scopes, MaxPending: si.MaxPending, StartsPerMinute: si.StartsPerMinute}

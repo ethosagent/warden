@@ -24,6 +24,12 @@ Related: the reference identity provider is Dex
 operator guide [`docs/identity-dex.md`](identity-dex.md)), and the recipes index
 [`docs/recipes/README.md`](recipes/README.md#per-user-identity).
 
+A connection can also be attributed by the network it comes from, with no token: see
+[source-IP zones](source-ip-zones.md). That is network trust, not authentication, and it
+never satisfies `require` mode. A machine can also be identified by a TLS client certificate
+at the proxy listener: see [client-certificate identity](client-cert-identity.md). That
+authenticates the machine, not a user, and does not satisfy identity `require` mode either.
+
 ## Token
 
 The token is an **OIDC ID token** for the end user, issued by the issuer the
@@ -301,6 +307,7 @@ strings never become a reason.
 | `agent_disabled` | Warden token, but the bound agent is disabled in the current bundle |
 | `agent_mismatch` | Warden token whose `act.sub` is not the worker's bound agent |
 | `cnf_mismatch` | Warden token whose `cnf.jkt` is not one of the bound agent's registered key thumbprints |
+| `cert_binding_mismatch` | Warden token bound to a machine certificate (`cnf` `x5t#S256`) over a connection that did not present that certificate: another thumbprint, or no verified client certificate (a worker without `proxy.clientCerts` has none). Refused with `403 cert_binding_mismatch` in every identity mode. See [client-certificate identity](client-cert-identity.md#binding-a-token-to-a-machine-certificate) |
 
 ### Challenge mode: 407 with a sign-in URL
 
@@ -488,7 +495,7 @@ Connection: close
 ```
 
 - `reason` is the verifier's reason (`unbound_token`, `agent_unregistered`,
-  `agent_disabled`, `agent_mismatch`, `cnf_mismatch`, `bad_signature`,
+  `agent_disabled`, `agent_mismatch`, `cnf_mismatch`, `cert_binding_mismatch`, `bad_signature`,
   `jwks_unavailable`, ...) or, with none, the status: `none`, `expired`,
   `invalid` or `unverified`. It is never token text or a library error.
 - An IdP (Dex) token is `invalid` with reason `unbound_token` whatever
@@ -570,6 +577,11 @@ order, and the first failure is the reason:
 3. `act.sub` is another agent: `agent_mismatch`;
 4. `cnf.jkt` is not one of the agent's registered key thumbprints: `cnf_mismatch`.
 
+A token that also carries `cnf` `x5t#S256` (bound to a machine certificate) is checked
+against the connection's client certificate first (`cert_binding_mismatch`), and is then
+bound to the agent that certificate maps to instead of the worker's own agent in steps 1
+to 4; see [client-certificate identity](client-cert-identity.md#binding-a-token-to-a-machine-certificate).
+
 A failure gives status `invalid` and no subject. In `attribute` mode the request
 continues as anonymous under policy, so identity-scoped allow entries deny with
 `identity_required`; the block list still matches the parsed `sub` and `email`,
@@ -617,6 +629,7 @@ Event fields (on `/dashboard/api/traffic` and in the fleet view):
 | `user_sid` | Status `valid` and the token has `sid` |
 | `user_act` | Status `valid` and the token is a Warden token: the agent it was minted for (`act.sub`) |
 | `identity_token_type` | Status `valid` and the verifier says which kind: `warden` or `idp` |
+| `identity_source` | Only while source-IP zones or client certificates are configured: where `agent_id` came from, `token`, `cert`, `zone` or `anonymous` (see [source-IP zones](source-ip-zones.md) and [client-certificate identity](client-cert-identity.md)) |
 | `agent_id` | Every event when the worker has a resolved agent id: the agent that made the request (the token's `act.sub` for a valid Warden token, else the worker's agent) |
 | `limit_rule` | The per-user limit rule that applied; empty until per-user limits are enabled |
 | `user_token_provider` | The per-user OAuth provider involved in the request (swapped, or required by a JIT deny): the registered provider id, never a token or scope (not the LLM cost `provider`) |
@@ -830,6 +843,24 @@ or files.
   into it with the `TIOCSTI` ioctl, whatever its uid. Use Linux 6.2 or later
   with `sysctl dev.tty.legacy_tiocsti=0`, or run `sudo` with `use_pty`, or run
   `exec` without a terminal.
+
+#### Headless addendum: `--headless`
+
+```sh
+warden identity exec --headless --agent-id batch-1 --token-endpoint https://cp.example.com/oauth2/token --worker 127.0.0.1:8080 -- my-agent
+```
+
+For an unattended machine (CI runner, batch worker, fleet sidecar) with no user to log in,
+`--headless` (or `WARDEN_IDENTITY_HEADLESS=1`) on `exec`, `forward`, `token` or `status` gets the
+agent's Warden token with the `client_credentials` grant: the agent key alone, no login, no
+`--subject-token-file` (refused together with `--headless`). It needs `--agent-id` and
+`--token-endpoint`, and an admin must have turned headless issuance on for that agent. The token
+has the service owner as `sub`; see [Headless issuance](token-service.md#headless-issuance-unattended-machines).
+The client renews at about 50% of the token's lifetime with a jittered backoff, serves the held token
+until `exp` and then fails closed (a `503` with the reason, never a request without a token).
+`forward --headless` refuses to start without `--client-credential-env`, on any `--listen` address: it holds a
+service principal's token and no user stands behind it. Everything else (the forwarder, tunnels, child environment, `--run-as`, exit codes 3 and 4) is as
+above.
 
 ### warden identity forward
 

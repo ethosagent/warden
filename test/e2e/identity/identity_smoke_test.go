@@ -3,14 +3,13 @@
 package identity
 
 import (
-	"fmt"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/ethosagent/warden/internal/analytics"
+	"github.com/ethosagent/warden/test/fakes"
 	"github.com/ethosagent/warden/test/harness/compose"
 )
 
@@ -30,9 +29,6 @@ const (
 	attribWait   = 60 * time.Second
 	envWorkerArg = compose.SvcWorker1 + ":" + compose.ProxyPort
 )
-
-// jwtShaped matches the start of any compact JWT (a base64url JSON header).
-var jwtShaped = regexp.MustCompile(`eyJ[A-Za-z0-9_-]{20,}`)
 
 // routedCurl runs curl through the worker with the identity environment built
 // by `warden identity env --token-stdin` from token (stdin only). host is
@@ -238,8 +234,8 @@ func TestIdentitySmoke(t *testing.T) {
 			if strings.Contains(text, token) {
 				t.Errorf("%s contain the alice token", name)
 			}
-			if m := jwtShaped.FindString(text); m != "" {
-				t.Errorf("%s contain a JWT-shaped string (%s)", name, fmt.Sprintf("%d chars", len(m)))
+			if fakes.ContainsJWS(text) {
+				t.Errorf("%s contain a JWT-shaped string (%d chars scanned)", name, len(text))
 			}
 		}
 	})

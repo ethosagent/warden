@@ -253,8 +253,8 @@ func TestMetricReasonsBounded(t *testing.T) {
 		t.Errorf("malformed = %d, want 1 own count + 4 folded", n)
 	}
 	// The enum itself is pinned: the p2-security-tests case and docs list it.
-	if len(want) != 31 || !tokensvc.KnownReason(tokensvc.ReasonSessionStoreUnavailable) || !tokensvc.KnownReason(tokensvc.ReasonEventStoreUnavailable) {
-		t.Errorf("the Reason enum has %d members, want 31 including session_store_unavailable and event_store_unavailable", len(want))
+	if len(want) != 33 || !tokensvc.KnownReason(tokensvc.ReasonSessionStoreUnavailable) || !tokensvc.KnownReason(tokensvc.ReasonEventStoreUnavailable) {
+		t.Errorf("the Reason enum has %d members, want 33 including session_store_unavailable, event_store_unavailable, headless_not_enabled and cert_not_registered", len(want))
 	}
 	seen := map[tokensvc.Reason]bool{}
 	for _, r := range tokensvc.AllReasons() {

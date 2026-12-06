@@ -66,6 +66,10 @@ This writes:
 - **`agent`** — a stand-in `alpine` container on `agent-internal` **only**. It has
   `HTTPS_PROXY=http://proxy:8080`, holds **placeholder** secrets, and mounts `proxy-ca.crt` so its
   HTTPS clients trust Warden.
+- **`control-plane`** and the one-shot **`cp-pins`** — the stack is signed by default: the control
+  plane (`--policy-store=versioned`, `keys.enabled`) signs the policy it serves, `cp-pins` exports its
+  PUBLIC bundle keys into a volume, and the `proxy` mounts that volume read-only and applies only
+  bundles that verify (`controlPlane.bundleKeysFile`). The first `up` builds the image from the repo; after a `git pull`, run `docker compose ... up --build`, since the shared local image tag is reused otherwise.
 - **`agent-internal`** is `internal: true` (no internet); **`egress`** carries real internet and is
   attached to the proxy only.
 

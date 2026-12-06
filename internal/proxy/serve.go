@@ -202,6 +202,23 @@ func readBoundedLine(br *bufio.Reader, limit int) (string, error) {
 func (p *Proxy) handleConn(conn net.Conn) {
 	defer func() { _ = conn.Close() }()
 
+	// Source-IP zone (#379): resolved from the socket's peer address at accept,
+	// and a strict fence or a disabled zone agent refuses the connection here,
+	// before a byte is read, a policy decision made or anything dialed.
+	zci, ok := p.admitSource(conn, "tcp", 0)
+	if !ok {
+		return
+	}
+
+	// Client-certificate identity (#378): when on, the listener speaks TLS and
+	// the machine's certificate is verified and mapped here, before a byte of
+	// the CONNECT is read. conn becomes the TLS connection; the deferred Close
+	// above follows it.
+	conn, zci, ok = p.admitClientCert(conn, zci, 0)
+	if !ok {
+		return
+	}
+
 	br := bufio.NewReader(conn)
 
 	// Slowloris floor: the whole preamble (line + headers) must arrive within
@@ -219,7 +236,7 @@ func (p *Proxy) handleConn(conn net.Conn) {
 	line, err := readBoundedLine(br, maxConnectLineBytes)
 	if err != nil {
 		if errors.Is(err, errLineTooLong) {
-			p.rejectPreamble(conn, br, connectLineTooLongResponse, "request_line_too_long")
+			p.rejectPreamble(conn, br, zci, connectLineTooLongResponse, "request_line_too_long")
 			return
 		}
 		// The client closed (or errored/timed out) before sending a request line —
@@ -236,20 +253,20 @@ func (p *Proxy) handleConn(conn net.Conn) {
 	// HTTP"). No domain is known at this pre-protocol stage, so the deny is
 	// recorded without one.
 	if !strings.HasPrefix(line, "CONNECT ") || !strings.Contains(line, "HTTP/") {
-		p.storeDeny(connIdentity{}, "", 0, "tcp", denyreason.UnsupportedProtocol, "")
+		p.storeDeny(zci, "", 0, "tcp", denyreason.UnsupportedProtocol, "")
 		return
 	}
 
 	fields := strings.Fields(line)
 	if len(fields) < 2 {
-		p.storeDeny(connIdentity{}, "", 0, "tcp", denyreason.MalformedConnect, "")
+		p.storeDeny(zci, "", 0, "tcp", denyreason.MalformedConnect, "")
 		return
 	}
 	target := fields[1]
 
 	domain, port, err := SplitHostPort(target)
 	if err != nil {
-		p.storeDeny(connIdentity{}, "", 0, "tcp", denyreason.MalformedConnect, "")
+		p.storeDeny(zci, "", 0, "tcp", denyreason.MalformedConnect, "")
 		return
 	}
 
@@ -269,7 +286,7 @@ func (p *Proxy) handleConn(conn net.Conn) {
 		hdr, err := readBoundedLine(br, maxConnectHeaderBytes-total)
 		if err != nil {
 			if errors.Is(err, errLineTooLong) {
-				p.rejectPreamble(conn, br, connectHeadersTooLargeResponse, "headers_too_large")
+				p.rejectPreamble(conn, br, zci, connectHeadersTooLargeResponse, "headers_too_large")
 				return
 			}
 			return
@@ -300,14 +317,23 @@ func (p *Proxy) handleConn(conn net.Conn) {
 
 	// A disabled agent refuses every CONNECT first, in every identity mode:
 	// before identity resolution, the block list, the policy and any dial.
-	if p.connectAgentDisabled(conn, domain, port) {
+	if p.connectAgentDisabled(conn, zci, domain, port) {
 		return
 	}
 
 	// Resolve who is asking before the policy check, so a CONNECT deny is
 	// attributable too. A CONNECT with no token (the common case) does no work
 	// here; one with a token is bounded by identityVerifyTimeout.
-	ci := p.resolveConnIdentity(proxyAuthLines, proxyAuth)
+	ci := p.resolveConnIdentity(proxyAuthLines, proxyAuth, zci.cert)
+	ci.zone = zci.zone
+	ci.cert = zci.cert
+
+	// A verified token and a verified client certificate must name the same
+	// agent (#378): a mismatch is refused before challenge, require, the block
+	// list, the policy and any dial.
+	if p.certConnectConflict(conn, ci, domain, port) {
+		return
+	}
 
 	// Challenge mode: no valid identity gets a 407 with a sign-in URL (or, when
 	// the client asked and the worker terminates TLS, a tunnel that answers 403
@@ -446,8 +472,8 @@ func isHeaderLine(line, name string) bool {
 // mid-send when the limit trips, and closing on it unread would reset the
 // connection before it can read the rejection. This is the standard error
 // close (nginx/HAProxy lingering close).
-func (p *Proxy) rejectPreamble(conn net.Conn, br *bufio.Reader, resp, detail string) {
-	p.storeDeny(connIdentity{}, "", 0, "tcp", denyreason.MalformedConnect, detail)
+func (p *Proxy) rejectPreamble(conn net.Conn, br *bufio.Reader, zci connIdentity, resp, detail string) {
+	p.storeDeny(zci, "", 0, "tcp", denyreason.MalformedConnect, detail)
 	_, _ = fmt.Fprint(conn, resp)
 	_, _ = io.Copy(io.Discard, br)
 }

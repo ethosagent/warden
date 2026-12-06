@@ -216,6 +216,8 @@ func (p Policy) DeepCopy() Policy {
 		cp.RegisteredAgents = make([]RegisteredAgent, len(p.RegisteredAgents))
 		for i, a := range p.RegisteredAgents {
 			a.JKT = append([]string(nil), a.JKT...)
+			a.Certs = append([]string(nil), a.Certs...)
+			a.RevokedCerts = append([]string(nil), a.RevokedCerts...)
 			cp.RegisteredAgents[i] = a
 		}
 	}
@@ -816,6 +818,12 @@ func validate(p Policy) error {
 		return err
 	}
 	if err := validateIdentity(p.Identity, p.Agents); err != nil {
+		return err
+	}
+	if err := validateSourceMappingAgents(p); err != nil {
+		return err
+	}
+	if err := ValidateClientCerts(p); err != nil {
 		return err
 	}
 	if err := validateJudge(p.Judge, p.Agents); err != nil {
