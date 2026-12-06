@@ -340,7 +340,7 @@ func TestAdminAuditAuthNoSecrets(t *testing.T) {
 		secrets = append(secrets, a.Nonce, a.State, a.Challenge)
 	}
 	secrets = append(secrets, verifiers...)
-	secrets = append(secrets, "eyJ", "fake-access-token", rigClientSecret)
+	secrets = append(secrets, "fake-access-token", rigClientSecret)
 
 	rec.set(nil, nil)
 	rows := fmt.Sprintf("%+v", rec.inputs())
@@ -358,6 +358,9 @@ func TestAdminAuditAuthNoSecrets(t *testing.T) {
 		if strings.Contains(logs, s) {
 			t.Errorf("a log line contains a secret value (%d bytes)", len(s))
 		}
+	}
+	if fakes.ContainsJWS(rows) || fakes.ContainsJWS(logs) {
+		t.Error("a recorded row or log line contains a JWT-shaped string")
 	}
 }
 
