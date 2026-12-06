@@ -636,13 +636,11 @@ func TestUserLimit_RefusedTunnelNotCharged(t *testing.T) {
 	}
 }
 
-// TestUserLimit_H2SSRFRefusedIsCharged pins a known gap: the h2 transport
-// dials the upstream inside RoundTrip, after the charge, so an h2 stream the
-// SSRF dialer refuses has already consumed budget (on HTTP/1.1 it has not, see
-// TestUserLimit_SSRFDeniedNotCharged). The stream still gets 502 with the
-// ssrf_* deny. Follow-up: own the h2 upstream connection
-// (http2.Transport.NewClientConn + ClientConn.ReserveNewRequest) so the dial
-// happens before the charge; this test then flips to "not charged".
+// TestUserLimit_H2SSRFRefusedIsCharged: the name is historical (#759). The
+// proxy owns the h2 upstream connection and dials (reserves a stream) before it
+// charges, so an h2 stream the SSRF dialer refuses is NOT charged, matching
+// HTTP/1.1 (TestUserLimit_SSRFDeniedNotCharged). The stream still gets 502 with
+// the ssrf_* deny.
 func TestUserLimit_H2SSRFRefusedIsCharged(t *testing.T) {
 	e := newIDEnvCfg(t, IdentityModeAttribute, limitEdit(config.Policy{UserLimits: []config.UserLimit{engRule("5/hour")}}, nil))
 	e.p.dialTLS = func(string, string, *tls.Config) (*tls.Conn, error) {
@@ -652,8 +650,8 @@ func TestUserLimit_H2SSRFRefusedIsCharged(t *testing.T) {
 	if st := h2Get(t, cc, map[string]string{"X-Warden-Identity": "Bearer tok-alice"}); st != http.StatusBadGateway {
 		t.Fatalf("SSRF-refused h2 stream = %d, want 502", st)
 	}
-	if n := bucketsOf(e); n != 1 {
-		t.Errorf("buckets = %d, want 1: the h2 stream is charged before the transport dials (known gap)", n)
+	if n := bucketsOf(e); n != 0 {
+		t.Errorf("buckets = %d, want 0: an SSRF-refused h2 stream is never charged", n)
 	}
 	evs := waitEvents(t, e.store, 1)
 	if len(evs) != 1 || evs[0].Decision != "deny" || !strings.HasPrefix(evs[0].Reason, "ssrf_") || evs[0].Protocol != "http2" {

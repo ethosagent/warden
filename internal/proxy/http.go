@@ -64,7 +64,7 @@ type requestScope struct {
 	// transparent plain-HTTP listener, "http2" or "grpc" on h2 (an MCP request
 	// is always "mcp").
 	out   responseSink
-	rt    http.RoundTripper
+	rt    *h2Upstream
 	proto string
 	// streamBody marks a gRPC request: its (protobuf, possibly unbounded
 	// bidirectional-stream) body is never buffered whole or swapped — it is
@@ -1181,9 +1181,12 @@ func (p *Proxy) forward(s *requestScope) (endSession bool) {
 	// Reused conn: charge the per-user limit once (a stale redial below re-sends
 	// the same request and is not charged again), then serialize once so a
 	// stale redial can re-send identical bytes. The charge is made before the
-	// first write because no dial is needed here; so, like an h2 stream (see
-	// forwardH2), a stale-conn redial that the SSRF dialer then refuses has
-	// already been charged. That needs a stale keep-alive conn and a
+	// first write because no dial is needed here; so a stale-conn redial that
+	// the SSRF dialer then refuses has already been charged (an h2 stream does
+	// not have this gap: forwardH2 reserves its upstream stream, dialing first,
+	// before it charges. Its one retry after a GOAWAY redials after the charge,
+	// so the same rare gap exists there: a retry whose redial is SSRF-refused
+	// was already charged). That needs a stale keep-alive conn and a
 	// destination that started resolving to a refused address: rare.
 	if p.chargeUserLimitNow(s) {
 		return true
