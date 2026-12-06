@@ -495,6 +495,7 @@ func New(cfg Config) *Server {
 		store = analytics.NewCentralStore(cfg.MaxEvents)
 	}
 	registry := NewWorkerRegistry()
+	registry.now = cfg.Clock.Now
 	s := &Server{
 		cfg:      cfg,
 		central:  store,
