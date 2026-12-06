@@ -353,6 +353,13 @@ func (p *Proxy) handleHTTP(clientConn net.Conn, br *bufio.Reader, domain string,
 	sess.bindForRequests(ci)
 	p.armExpiry(sess, ci, false)
 	defer sess.release()
+	// The registry closed this session at creation (the agent is disabled): write
+	// the one agent_disabled deny event and serve nothing, like the TLS and raw
+	// paths. Without it the pre-read request would be dropped by beginRequest
+	// with no audit event.
+	if p.refusedAtCreate(sess, ci, domain, port, schemeProto(scheme)) {
+		return
+	}
 	defer func() {
 		if upstream != nil {
 			_ = upstream.Close()
