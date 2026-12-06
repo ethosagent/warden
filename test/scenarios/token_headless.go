@@ -100,8 +100,26 @@ func tokenHeadlessWorker(t *testing.T, h *harness.H) {
 	const owner = "svc:team-w"
 	agent := h.RegisterHeadlessTokenAgent(headlessWorkerAgent, owner, []string{"eng"}, []string{"read"})
 	waitTokenKeyPublished(h)
-	tok := decodeToken(t, exchangeForm(h, agent.HeadlessForm(nil))).AccessToken
+	// A token lives 15 minutes of fake time, and each polled phase below
+	// advances the clock. Every phase therefore starts on a fresh token (minted
+	// while the owner is unblocked and the agent enabled), advances in one
+	// second steps, and fails loudly if it would outlive the token.
+	var minted []string
+	mint := func() string {
+		tok := decodeToken(t, exchangeForm(h, agent.HeadlessForm(nil))).AccessToken
+		minted = append(minted, tok)
+		return tok
+	}
+	tok := mint()
 	auth := basicAuth("session", tok)
+	var advanced time.Duration
+	tick := func() {
+		advanced += time.Second
+		if advanced > 10*time.Minute {
+			t.Fatalf("a polled phase advanced the fake clock %s: the 15-minute token would expire, not the behaviour under test", advanced)
+		}
+		h.Clock().Advance(time.Second)
+	}
 
 	editSettings(t, h, func(s *config.SettingsWire) {
 		s.Agents = append(s.Agents, config.AgentSettings{ID: headlessWorkerAgent, Identity: config.IdentityModeRequire})
@@ -128,9 +146,11 @@ func tokenHeadlessWorker(t *testing.T, h *harness.H) {
 	}
 
 	// Block the service owner: new use is refused until it is unblocked.
+	tok, advanced = mint(), 0
+	auth = basicAuth("session", tok)
 	id := h.BlockUser(owner, "")
 	h.Eventually("the worker refuses the blocked service owner", func() bool {
-		h.Clock().Advance(3 * time.Second)
+		tick()
 		status, _ := connect(auth)
 		return status == http.StatusForbidden
 	})
@@ -140,21 +160,25 @@ func tokenHeadlessWorker(t *testing.T, h *harness.H) {
 	if code, body, err := h.CP().Do(http.MethodDelete, "/dashboard/api/blocked-users/"+id, h.ControlPlaneAdminToken(), nil); err != nil || code >= 300 {
 		t.Fatalf("unblock = %d %s %v", code, body, err)
 	}
+	tok, advanced = mint(), 0
+	auth = basicAuth("session", tok)
 	h.Eventually("the worker serves the unblocked owner again", func() bool {
-		h.Clock().Advance(3 * time.Second)
+		tick()
 		status, _ := connect(auth)
 		return status == http.StatusOK
 	})
 
 	// Disable the agent: this machine is refused.
+	tok, advanced = mint(), 0
+	auth = basicAuth("session", tok)
 	h.DisableTokenAgent(headlessWorkerAgent)
 	h.Eventually("the worker refuses the disabled agent", func() bool {
-		h.Clock().Advance(3 * time.Second)
+		tick()
 		status, _ := connect(auth)
 		return status == http.StatusForbidden
 	})
 	if status, body := connect(auth); status != http.StatusForbidden || !strings.Contains(body, "agent_disabled") {
 		t.Errorf("CONNECT for the disabled agent = %d %q, want 403 agent_disabled", status, body)
 	}
-	requireNoCredentialsInLogs(t, h, tok)
+	requireNoCredentialsInLogs(t, h, minted...)
 }
