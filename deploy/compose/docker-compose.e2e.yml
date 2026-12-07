@@ -87,6 +87,19 @@ services:
         warden control-plane token create --from-env WARDEN_WORKER_2_TOKEN --name w2 --proxy-id worker-2 --state-dir=/data
         warden control-plane token create --from-env WARDEN_WORKER_3_TOKEN --name w3 --proxy-id worker-3 --state-dir=/data
 
+  # The base one-shot copies deploy/compose/certs/proxy-ca.key into the ca-key
+  # volume, but the e2e stack's CA lives under test/e2e/certs (deploy/compose/certs
+  # does not exist on a fresh checkout, e.g. in CI). Read the lab key instead, and
+  # use the e2e image so no second image is built.
+  ca-key-init:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    image: ${WARDEN_IMAGE:-warden-e2e:local}
+    volumes: !override
+      - ../../test/e2e/certs:/in:ro
+      - ca-key:/out
+
   control-plane:
     build:
       context: ../..           # repo root (the Dockerfile copies the module)
@@ -114,6 +127,7 @@ services:
       # config.worker/certs mounts with the e2e policy and cert set.
       - ../../configs/config.e2e-cp.yaml:/etc/warden/config.yaml:ro
       - ../../test/e2e/certs:/etc/warden/certs:ro
+      - ../../test/e2e/certs/proxy-ca.crt:/etc/warden/certs/proxy-ca.crt:ro   # same target as the base file mount, so it replaces ./certs/proxy-ca.crt
     healthcheck:
       # busybox wget verifies TLS against the image's system store, which does
       # not hold the lab proxy CA — skip verification (identity is proven where
@@ -156,6 +170,7 @@ services:
     volumes:
       - ../../configs/config.e2e-worker.yaml:/etc/warden/config.yaml:ro
       - ../../test/e2e/certs:/etc/warden/certs:ro
+      - ../../test/e2e/certs/proxy-ca.crt:/etc/warden/certs/proxy-ca.crt:ro   # same target as the base file mount, so it replaces ./certs/proxy-ca.crt
     healthcheck:
       # The admin listener is plain HTTP (proxy/CONNECT ports are TLS).
       test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:9090/healthz"]
@@ -192,6 +207,7 @@ services:
     volumes:
       - ../../configs/config.e2e-worker.yaml:/etc/warden/config.yaml:ro
       - ../../test/e2e/certs:/etc/warden/certs:ro
+      - ../../test/e2e/certs/proxy-ca.crt:/etc/warden/certs/proxy-ca.crt:ro   # same target as the base file mount, so it replaces ./certs/proxy-ca.crt
     healthcheck:
       test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:9090/healthz"]
       interval: 5s
