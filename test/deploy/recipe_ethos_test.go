@@ -26,6 +26,8 @@ func TestEthosRecipeAgentShape(t *testing.T) {
 		Services map[string]struct {
 			Image       string   `yaml:"image"`
 			Networks    []string `yaml:"networks"`
+			Ports       []string `yaml:"ports"`
+			NetworkMode string   `yaml:"network_mode"`
 			Environment []string `yaml:"environment"`
 		} `yaml:"services"`
 		Networks map[string]struct {
@@ -44,6 +46,9 @@ func TestEthosRecipeAgentShape(t *testing.T) {
 	}
 	if len(e.Networks) != 1 || e.Networks[0] != "ethos-internal" || !f.Networks["ethos-internal"].Internal {
 		t.Errorf("ethos must sit only on the internal-only ethos-internal network, got %v", e.Networks)
+	}
+	if len(e.Ports) != 0 || e.NetworkMode != "" {
+		t.Errorf("ethos must publish no ports and set no network_mode, got ports=%v network_mode=%q", e.Ports, e.NetworkMode)
 	}
 	env := map[string]string{}
 	for _, kv := range e.Environment {

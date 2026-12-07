@@ -61,23 +61,26 @@ docker compose -f deploy/compose/docker-compose.ethos.yml up
 > `WARDEN_WORKER_1_TOKEN` left over in your `.env` is ignored.
 
 - **Ethos web UI:** http://localhost:3000
-- **Ethos API:** http://localhost:3001 (the authenticated JSON API the UI calls)
-- **Warden dashboard:** http://localhost:9090/dashboard/ (+ `/metrics`)
+- **Warden dashboard (worker):** http://localhost:9091/dashboard/ (+ `/metrics`)
 
-Ethos is on an `internal: true` network; its only route out is Warden. Both the UI
-and the API are reachable via `socat` forwarders, not direct ports on Ethos.
+Ethos is on an `internal: true` network; its only route out is Warden. The UI is
+reachable through a `socat` forwarder (`ui`), not a published port on Ethos. Nothing
+else of Ethos is published (its ACP API binds the container's localhost).
 
-**First run:** on a fresh volume Ethos starts in **onboarding mode**, serving only
-the web UI on `:3000`; the API on `:3001` comes up once you finish onboarding. Open
-http://localhost:3000 to begin (the container logs also print a one-time
-`/auth/exchange?t=…` onboarding link). The image owns `~/.ethos` as uid 1000, so
-the fresh named volume is writable on first boot.
+**First run:** on a fresh volume Ethos starts in **onboarding mode**, serving the web
+UI on `:3000`. Print the one-time login link with
+`docker compose -f deploy/compose/docker-compose.ethos.yml logs ethos` and open the
+`http://localhost:3000/auth/exchange?t=…` URL it shows, or paste its token into the
+lock screen at http://localhost:3000. Then go through Ethos onboarding. `/welcome` can
+optionally claim the instance with a username and password; after that the exchange
+link no longer logs in. `ETHOS_WEB_TOKEN` can preset the token. The image owns
+`~/.ethos` as uid 1000, so the fresh named volume is writable on first boot.
 
 > Ethos 1.0.1 prints "web bound to 0.0.0.0:3000 — reachable from the network without TLS" at startup, and its auth cookie is `Secure`; both are expected here:
 > Ethos must bind `0.0.0.0` so the `ui` socat forwarder can reach it on the internal-only network, and browsers treat `http://localhost` as a secure origin, so login at http://localhost:3000 works.
 > Only if you expose port 3000 beyond localhost do you need a TLS-terminating reverse proxy plus Ethos `webBaseUrl`.
 >
-> Verified against Ethos 1.0.1. Since 0.9.0 the first visit runs a setup wizard gated by the bootstrap token in the `/auth/exchange?t=…` link, and `storage.encryption` is gone (the recipe never set it).
+> Verified against Ethos 1.0.1. `storage.encryption` was removed in 0.9.0 (the recipe never set it).
 
 ## 3. Prove the isolation
 
