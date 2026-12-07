@@ -70,13 +70,14 @@ and the API are reachable via `socat` forwarders, not direct ports on Ethos.
 **First run:** on a fresh volume Ethos starts in **onboarding mode**, serving only
 the web UI on `:3000`; the API on `:3001` comes up once you finish onboarding. Open
 http://localhost:3000 to begin (the container logs also print a one-time
-`/auth/exchange?t=…` onboarding link). A one-shot `ethos-init` service in the
-compose chowns the named volume to Ethos's uid first, so first boot doesn't fail
-with "unable to open database file".
+`/auth/exchange?t=…` onboarding link). The image owns `~/.ethos` as uid 1000, so
+the fresh named volume is writable on first boot.
 
-> Ethos 0.8.0's boxed "SECURITY: … NON-LOOPBACK address" banner ("will not log in over plain http"; the auth cookie is now `Secure`) is expected here:
+> Ethos 1.0.1 prints "web bound to 0.0.0.0:3000 — reachable from the network without TLS" at startup, and its auth cookie is `Secure`; both are expected here:
 > Ethos must bind `0.0.0.0` so the `ui` socat forwarder can reach it on the internal-only network, and browsers treat `http://localhost` as a secure origin, so login at http://localhost:3000 works.
 > Only if you expose port 3000 beyond localhost do you need a TLS-terminating reverse proxy plus Ethos `webBaseUrl`.
+>
+> Verified against Ethos 1.0.1. Since 0.9.0 the first visit runs a setup wizard gated by the bootstrap token in the `/auth/exchange?t=…` link, and `storage.encryption` is gone (the recipe never set it).
 
 ## 3. Prove the isolation
 

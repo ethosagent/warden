@@ -241,7 +241,7 @@ services:
       - "--db=/data/warden.db"
 
   ethos:
-    image: ethosagent/ethos:0.8.0
+    image: ethosagent/ethos:1.0.1
     depends_on:
       worker:
         condition: service_started
