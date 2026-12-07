@@ -208,7 +208,7 @@ services:
       - "--db=/data/warden.db"
 
   openclaw:
-    image: ghcr.io/openclaw/openclaw:2026.9.6   # Docker Hub mirror: openclaw/openclaw:2026.9.6
+    image: ghcr.io/openclaw/openclaw:2026.12.4   # Docker Hub mirror: openclaw/openclaw:2026.12.4
     # --allow-unconfigured: start the gateway before a completed `openclaw setup`
     # (configure providers/channels later via the Control UI). Without it the
     # container exits 78 ("Missing config"). The image's default CMD is
