@@ -11,7 +11,7 @@ import (
 // variant named in the compose comment and in the recipe doc must be the same
 // release as the pinned tag, so an upgrade cannot leave a stale variant behind.
 func TestZeroclawImagePinnedAndVariantsAgree(t *testing.T) {
-	root := filepath.Join("..", "..")
+	root := repoRoot(t)
 	compose, err := os.ReadFile(filepath.Join(root, "deploy", "compose", "docker-compose.zeroclaw.yml"))
 	if err != nil {
 		t.Fatal(err)
