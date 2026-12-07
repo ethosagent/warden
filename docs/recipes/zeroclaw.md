@@ -42,16 +42,18 @@ docker compose -f deploy/compose/docker-compose.zeroclaw.yml up
 > - Simplest: drop the volume and re-pair. It holds nothing worth keeping.
 >   `docker compose -f deploy/compose/docker-compose.zeroclaw.yml down -v`, or `down`
 >   then `docker volume rm <project>_zeroclaw-data`.
-> - To keep it instead: delete the `schema_version` line from
->   `.zeroclaw/config.toml` in the volume, then run
+> - To keep it instead: the image is distroless (no shell), so delete the
+>   `schema_version` line from a helper container, then migrate:
+>   `docker run --rm -v <project>_zeroclaw-data:/v alpine sed -i '/^schema_version/d' /v/.zeroclaw/config.toml`
+>   then
 >   `docker compose -f deploy/compose/docker-compose.zeroclaw.yml run --rm zeroclaw config migrate`
 >   (the entrypoint is `zeroclaw`, so this works on distroless).
-> - Delete `config.toml.*.backup` once you will not downgrade: the v3 backup still
->   holds every retired key, including plaintext secrets.
+> - Delete `config.toml.*.backup` once you will not downgrade (upstream warns
+>   they can hold retired keys and secrets).
 > - On a fresh volume ZeroClaw logs a "read as schema V1 ... migrated" warning. It
 >   is harmless: v0.9.0 rewrites the file to v4 on the first `/pair`.
-> - Do not set a `ZEROCLAW_schema_version` env var to silence it; that causes the
->   same 503.
+> - Do not set a `ZEROCLAW_schema_version` env var to silence it: the field is not
+>   env-overridable, and the daemon refuses to start.
 
 - **ZeroClaw gateway:** http://localhost:42617
 - **Warden dashboard:** http://localhost:9090/dashboard/ (+ `/metrics`)
