@@ -208,12 +208,13 @@ services:
       - "--db=/data/warden.db"
 
   openclaw:
-    image: ghcr.io/openclaw/openclaw:2026.9.6   # Docker Hub mirror: openclaw/openclaw:2026.9.6
+    image: ghcr.io/openclaw/openclaw:2026.12.4   # Docker Hub mirror: openclaw/openclaw:2026.12.4
     # --allow-unconfigured: start the gateway before a completed `openclaw setup`
     # (configure providers/channels later via the Control UI). Without it the
     # container exits 78 ("Missing config"). The image's default CMD is
-    # `node openclaw.mjs gateway`; we re-state it to append the flag (entrypoint
-    # stays tini).
+    # `node openclaw.mjs gateway`; we re-state it to append the flag. The image
+    # entrypoint (tini plus its docker-entrypoint.mjs adapter, which execs the
+    # command unchanged with the same env) is kept.
     command: ["node", "openclaw.mjs", "gateway", "--allow-unconfigured"]
     depends_on: [warden]
     networks: [openclaw-internal]     # internal ONLY — no internet except via Warden
