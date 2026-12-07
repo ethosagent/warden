@@ -36,8 +36,8 @@ Warden is for teams that run LLM agents (coding assistants, support bots, autono
 - **Credentials never reach the agent.** Warden injects real tokens at the edge, per request. The agent holds only placeholders.
 - **Default-deny.** Nothing leaves unless your policy allows it. There is no implicit allow and no fail-open.
 - **It knows who did what.** Console sign-in uses SSO (Dex or any OIDC provider) with three roles. A worker can record the user and the agent behind each request, allow or deny by IdP group, and block a user across the whole fleet.
-- **Identity is proven, not claimed.** Agents get 15-minute, agent-bound tokens from a token service. Workers and the control plane talk over mTLS, and workers apply only signed policy bundles.
-- **Changes are governed.** Every admin change goes in a signed audit log. Policy has history and rollback, and widening changes can require a second person to approve.
+- **Identity is proven, not claimed.** Agents get 15-minute, agent-bound tokens from a token service. Workers and the control plane can talk over mTLS, and workers can be set to apply only signed policy bundles.
+- **Changes are governed.** With admin audit on, every admin change goes in a signed audit log. Policy has history and rollback, and widening changes can require a second person to approve.
 - **Agent-neutral.** Any harness that can use an HTTP proxy works: Claude Code, Codex, Cursor, OpenHands or your own. No SDK integration is needed.
 - **Self-hosted and open.** One binary, your infrastructure, Apache-2.0.
 
@@ -108,8 +108,8 @@ OUT_DIR=deploy/compose/certs ./scripts/gen-certs.sh
 export OPENROUTER_API_KEY="sk-or-v1-..."   # lives with the proxy, never the agent
 docker compose -f deploy/compose/docker-compose.yml -f deploy/compose/docker-compose.openrouter.yml up -d
 
-# 3. Open a shell in the agent. If it says the service is not running, wait a few
-#    seconds: the agent installs curl first (docker compose logs agent shows "Agent ready").
+# 3. Open a shell in the agent. If `curl` is not found yet, wait until
+#    `docker compose logs agent` shows "Agent ready" (the agent installs curl first).
 docker compose -f deploy/compose/docker-compose.yml -f deploy/compose/docker-compose.openrouter.yml exec agent sh
 
 # Inside the agent. Works: the request goes through Warden, which swaps in the real key.
@@ -139,8 +139,15 @@ A recipe is a ready-made Docker Compose stack that puts a popular agent behind W
 | **[Hermes](docs/recipes/hermes.md)** | Node.js, OpenAI-compatible | `docker compose -f deploy/compose/docker-compose.hermes.yml up` | http://localhost:9119 (login `admin` / `warden`) | http://localhost:9090/dashboard/ |
 | **[OpenClaw](docs/recipes/openclaw.md)** | Node.js self-hosted assistant | `docker compose -f deploy/compose/docker-compose.openclaw.yml up` | http://localhost:18789/ | http://localhost:9090/dashboard/ |
 | **[ZeroClaw](docs/recipes/zeroclaw.md)** | Rust, single binary | `docker compose -f deploy/compose/docker-compose.zeroclaw.yml up` | http://localhost:42617 | http://localhost:9090/dashboard/ |
-| **[Claude Code](docs/recipes/claude-code.md)** | Native CLI, proven user identity | the three-file `up -d --build claude-code` in the [recipe](docs/recipes/claude-code.md) | none: run `claude` with `exec` | http://localhost:9094/dashboard/ |
-| **[Codex CLI](docs/recipes/codex.md)** | Native CLI, proven user identity | the three-file `up -d --build codex` in the [recipe](docs/recipes/codex.md) | none: run `codex` with `exec` | http://localhost:9095/dashboard/ |
+| **[Claude Code](docs/recipes/claude-code.md)** | Native CLI, proven user identity | the three-file command below | none: run `claude` with `exec` | http://localhost:9094/dashboard/ |
+| **[Codex CLI](docs/recipes/codex.md)** | Native CLI, proven user identity | the three-file command below | none: run `codex` with `exec` | http://localhost:9095/dashboard/ |
+
+Claude Code and Codex need three compose files and a Dex login (see their recipe pages for sign-in). From the repo root, with the Dex placeholders loaded (`set -a; . deploy/compose/dex/.env.example; set +a`):
+
+```sh
+docker compose -f deploy/compose/docker-compose.control-plane.yml -f deploy/compose/docker-compose.identity.yml -f deploy/compose/docker-compose.claude-code.yml up -d --build claude-code
+docker compose -f deploy/compose/docker-compose.control-plane.yml -f deploy/compose/docker-compose.identity.yml -f deploy/compose/docker-compose.codex.yml up -d --build codex
+```
 
 Every recipe also starts a control plane. Its fleet dashboard is at **https://localhost:7070/dashboard/**.
 
@@ -158,7 +165,7 @@ Notes:
 
 1. **The agent sends a request.** It connects to Warden through `HTTPS_PROXY` and sends a `CONNECT`. It holds only placeholder tokens, never real keys.
 2. **Default-deny.** Warden checks the destination against the policy. If the domain and port are not allowed, it drops the connection. A denylist entry always wins.
-3. **Identity.** The worker reads the user and agent identity the request carries (an agent-bound Warden token, a client certificate or a source-IP zone) and records it. In `require` mode it refuses a request without a valid one.
+3. **Identity.** In `attribute` mode the worker verifies the user's ID token or Warden token and records the user. In `require` mode it accepts only an agent-bound Warden token and refuses anything else with `407`. Client certificates and source-IP zones are other, separate ways to attribute traffic.
 4. **TLS termination.** Warden presents a certificate signed by the proxy CA, reads the request, and checks the method and path rules on every request of a keep-alive connection.
 5. **Secret swap.** Warden replaces placeholders with real secrets in headers, query parameters and body, then forwards the request over a fresh TLS connection. The real secret never returns to the agent.
 6. **Scan and log.** Warden scans the response for prompt injection and credential leakage, logs the decision (method, URL, status, secret by reference, never a body or raw secret), and returns the response.
@@ -173,6 +180,9 @@ The full pipeline and package map are in [docs/architecture.md](docs/architectur
 - Secret isolation: the agent holds placeholders, the worker injects real values, and `matchHosts` limits where each placeholder is swapped.
 - TLS termination with per-domain certificates from your CA.
 - Response scanning for prompt injection and credential leakage, and DLP data classes by destination.
+- Path-confusion deny: with `paths` constraints on, requests with dot segments, matrix parameters or encoded separators are denied.
+- Signed decision receipts (Ed25519) and OWASP LLM and MITRE ATT&CK compliance tags, both opt-in under `audit:`.
+- Protocols: HTTP/1.1, HTTP/2, gRPC (credentials in metadata only) and WebSocket upgrades, all under the same policy.
 - MCP awareness: JSON-RPC detection, tool-call parsing and a default-deny tool policy.
 
 **Policy**
@@ -187,10 +197,11 @@ The full pipeline and package map are in [docs/architecture.md](docs/architectur
 - A dashboard on every worker and a fleet dashboard on the control plane, with JSON APIs and Prometheus metrics.
 - SQLite analytics of every decision (no bodies), with cost estimates per LLM provider.
 - A JSON audit stream for your SIEM ([docs/siem.md](docs/siem.md)).
+- `GET /healthz` for liveness and `POST /admin/refresh-secrets` to drop the secret cache and refetch (needs the worker admin token).
 
 **Secret backends**
 
-- Environment variables, HashiCorp Vault (KV v1 and v2), and AWS Secrets Manager. GCP Secret Manager is an interface you wire to your own client.
+- Environment variables (default) and AWS Secrets Manager (`secretStore.backend: aws`). A Vault KV reader and a GCP Secret Manager interface exist in `internal/secrets` but cannot be selected from config yet.
 
 **Deployment**
 

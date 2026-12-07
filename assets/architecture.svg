@@ -68,26 +68,28 @@
   <text x="54" y="432" fill="#fcd34d" font-size="10">trusts the proxy CA</text>
   <text x="54" y="446" fill="#fcd34d" font-size="10">HTTPS_PROXY = worker</text>
   <rect x="44" y="476" width="162" height="74" rx="6" fill="#2e1a47" stroke="#c084fc" stroke-width="1.2"/>
-  <text x="54" y="494" fill="#f3e8ff" font-size="12" font-weight="600">Identity sidecar</text>
-  <text x="54" y="510" fill="#d8b4fe" font-size="10">holds user login + agent key</text>
-  <text x="54" y="525" fill="#d8b4fe" font-size="10">exchanges them for a</text>
-  <text x="54" y="539" fill="#d8b4fe" font-size="10">15-minute Warden token</text>
+  <text x="54" y="494" fill="#f3e8ff" font-size="12" font-weight="600">Identity client (optional)</text>
+  <text x="54" y="510" fill="#d8b4fe" font-size="10">Claude Code and Codex recipes</text>
+  <text x="54" y="525" fill="#d8b4fe" font-size="10">holds login + agent key;</text>
+  <text x="54" y="539" fill="#d8b4fe" font-size="10">gets a 15-minute token</text>
   <text x="125" y="578" text-anchor="middle" fill="#fcd34d" font-size="10">Claude Code, Codex, Ethos,</text>
   <text x="125" y="592" text-anchor="middle" fill="#fcd34d" font-size="10">Hermes, OpenClaw, ZeroClaw,</text>
   <text x="125" y="606" text-anchor="middle" fill="#fcd34d" font-size="10">or your own</text>
+  <line x1="206" y1="538" x2="288" y2="538" stroke="#c084fc" stroke-width="1.6" stroke-dasharray="5 3" marker-end="url(#a-id)"/>
+  <text x="247" y="531" text-anchor="middle" fill="#d8b4fe" font-size="9">token on CONNECT</text>
   <path d="M 206 513 L 238 513 L 238 189 L 262 189" fill="none" stroke="#c084fc" stroke-width="1.6" stroke-dasharray="5 3" marker-end="url(#a-id)"/>
-  <text x="244" y="262" fill="#d8b4fe" font-size="9">token</text>
-  <text x="244" y="273" fill="#d8b4fe" font-size="9">exchange</text>
+  <text x="228" y="262" text-anchor="end" fill="#d8b4fe" font-size="9">token</text>
+  <text x="228" y="273" text-anchor="end" fill="#d8b4fe" font-size="9">exchange</text>
   <!-- worker -->
   <rect x="290" y="330" width="330" height="290" rx="10" fill="#14173d" stroke="#818cf8" stroke-width="2"/>
   <text x="306" y="352" fill="#a5b4fc" font-size="13" font-weight="700">WORKER</text>
   <text x="368" y="352" fill="#94a3b8" font-size="10">warden run, proxy :8080, dashboard :9090</text>
   <rect x="306" y="366" width="298" height="35" rx="6" fill="#1e1b4b" stroke="#4f46e5" stroke-width="1.2"/>
   <text x="316" y="380" fill="#e2e8f0" font-size="12" font-weight="600">1  Default-deny policy</text>
-  <text x="316" y="394" fill="#94a3b8" font-size="10">domain, method, path, group, per-user limits</text>
+  <text x="316" y="394" fill="#94a3b8" font-size="10">domain, method, path, group; per-user limits (Phase 3, partial)</text>
   <rect x="306" y="407" width="298" height="35" rx="6" fill="#1e1b4b" stroke="#4f46e5" stroke-width="1.2"/>
   <text x="316" y="421" fill="#e2e8f0" font-size="12" font-weight="600">2  Verify identity</text>
-  <text x="316" y="435" fill="#94a3b8" font-size="10">user and agent token, mTLS; require mode</text>
+  <text x="316" y="435" fill="#94a3b8" font-size="10">user and agent token; require mode</text>
   <rect x="306" y="448" width="298" height="35" rx="6" fill="#1e1b4b" stroke="#4f46e5" stroke-width="1.2"/>
   <text x="316" y="462" fill="#e2e8f0" font-size="12" font-weight="600">3  Terminate TLS</text>
   <text x="316" y="476" fill="#94a3b8" font-size="10">per-host certificates from the proxy CA</text>
@@ -125,7 +127,7 @@
   <!-- secret backends -->
   <rect x="290" y="642" width="330" height="40" rx="6" fill="#33260a" stroke="#fbbf24" stroke-width="1.2"/>
   <text x="305" y="659" fill="#fde68a" font-size="12" font-weight="600">Secret backends</text>
-  <text x="305" y="674" fill="#fcd34d" font-size="10">env, HashiCorp Vault, AWS Secrets Manager. Real keys stay here.</text>
+  <text x="305" y="674" fill="#fcd34d" font-size="10">env or AWS Secrets Manager. Real keys stay here.</text>
   <line x1="455" y1="640" x2="455" y2="622" stroke="#fbbf24" stroke-width="2" marker-end="url(#a-sec)"/>
   <!-- legend -->
   <line x1="660" y1="650" x2="690" y2="650" stroke="#818cf8" stroke-width="2"/>

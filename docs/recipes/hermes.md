@@ -33,13 +33,13 @@ docker compose -f deploy/compose/docker-compose.hermes.yml up
 > `configs/config.recipe-worker.yaml`). The worker keeps its per-worker `wwt_` token,
 > as in the quickstart. Rotation: `docs/runbooks/key-rotation.md`.
 
-- **Hermes API (OpenAI-compatible):** http://localhost:8642
+- **Hermes API (OpenAI-compatible):** http://localhost:8642 (does not answer yet, see [#844](https://github.com/ethosagent/warden/issues/844); use the dashboard on 9119)
 - **Hermes dashboard:** http://localhost:9119 (enabled via `HERMES_DASHBOARD=1`; **login: `admin` / `warden`** — see [Dashboard login](#dashboard-login))
 - **Warden dashboard:** http://localhost:9090/dashboard/ (+ `/metrics`)
 
-Hermes is on an `internal: true` network; its only route out is Warden. Both the
-API and the dashboard are reachable via `socat` forwarders, not direct ports on
-Hermes.
+Hermes is on an `internal: true` network; its only route out is Warden. The
+dashboard (and, once #844 is fixed, the API) is reachable via a `socat` forwarder,
+not a direct port on Hermes.
 
 ## Dashboard login
 
