@@ -483,11 +483,15 @@ func TestAttributeSessionsNotRegistered(t *testing.T) {
 	if !strings.Contains(status, "200") {
 		t.Fatalf("CONNECT status %q", status)
 	}
+	// The proxy dials upstream after writing the 200, on the CONNECT's own
+	// goroutine, so take each upstream before the next CONNECT: receiving both
+	// at the end could pair them in the wrong order.
+	upstream := <-up
 	anon, _, status := e.connect("")
 	if !strings.Contains(status, "200") {
 		t.Fatalf("anonymous CONNECT status %q", status)
 	}
-	upstream, anonUp := <-up, <-up
+	anonUp := <-up
 	if n := e.armed(); n != 0 {
 		t.Fatalf("%d sessions armed in attribute mode, want 0", n)
 	}
