@@ -76,7 +76,7 @@
   <text x="125" y="592" text-anchor="middle" fill="#fcd34d" font-size="10">Hermes, OpenClaw, ZeroClaw,</text>
   <text x="125" y="606" text-anchor="middle" fill="#fcd34d" font-size="10">or your own</text>
   <line x1="206" y1="538" x2="288" y2="538" stroke="#c084fc" stroke-width="1.6" stroke-dasharray="5 3" marker-end="url(#a-id)"/>
-  <text x="247" y="531" text-anchor="middle" fill="#d8b4fe" font-size="9">token on CONNECT</text>
+  <text x="247" y="531" text-anchor="middle" fill="#d8b4fe" font-size="9">token</text>
   <path d="M 206 513 L 238 513 L 238 189 L 262 189" fill="none" stroke="#c084fc" stroke-width="1.6" stroke-dasharray="5 3" marker-end="url(#a-id)"/>
   <text x="228" y="262" text-anchor="end" fill="#d8b4fe" font-size="9">token</text>
   <text x="228" y="273" text-anchor="end" fill="#d8b4fe" font-size="9">exchange</text>
@@ -86,7 +86,7 @@
   <text x="368" y="352" fill="#94a3b8" font-size="10">warden run, proxy :8080, dashboard :9090</text>
   <rect x="306" y="366" width="298" height="35" rx="6" fill="#1e1b4b" stroke="#4f46e5" stroke-width="1.2"/>
   <text x="316" y="380" fill="#e2e8f0" font-size="12" font-weight="600">1  Default-deny policy</text>
-  <text x="316" y="394" fill="#94a3b8" font-size="10">domain, method, path, group; per-user limits (Phase 3, partial)</text>
+  <text x="316" y="394" fill="#94a3b8" font-size="10">domain, method, path, group; per-user limits (P3, partial)</text>
   <rect x="306" y="407" width="298" height="35" rx="6" fill="#1e1b4b" stroke="#4f46e5" stroke-width="1.2"/>
   <text x="316" y="421" fill="#e2e8f0" font-size="12" font-weight="600">2  Verify identity</text>
   <text x="316" y="435" fill="#94a3b8" font-size="10">user and agent token; require mode</text>
