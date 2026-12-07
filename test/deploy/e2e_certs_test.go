@@ -99,7 +99,7 @@ func TestE2EOverlaysReplaceHostCertMounts(t *testing.T) {
 	for name, svc := range baseStack.Services {
 		for _, v := range svc.Volumes {
 			src, tgt, ok := splitVolume(v)
-			if !ok || !(src == "./certs" || strings.HasPrefix(src, "./certs/")) {
+			if !ok || (src != "./certs" && !strings.HasPrefix(src, "./certs/")) {
 				continue
 			}
 			checked++
