@@ -32,6 +32,29 @@ docker compose -f deploy/compose/docker-compose.zeroclaw.yml up
 > `configs/config.recipe-worker.yaml`). The worker keeps its per-worker `wwt_` token,
 > as in the quickstart. Rotation: `docs/runbooks/key-rotation.md`.
 
+> **Upgrading from the v0.8.5 recipe (ZeroClaw v0.9.0, config schema v4).** The
+> image seeds `/zeroclaw-data/.zeroclaw/config.toml` (legacy layout, no
+> `schema_version`) into an empty volume, and pairing on v0.8.5 stamps
+> `schema_version = 3` without converting the layout. On v0.9.0 such a volume
+> answers `/webhook` with `503 {"error":"needs_quickstart"}`, and a plain
+> `config migrate` does not fix it.
+>
+> - Simplest: drop the volume and re-pair. It holds nothing worth keeping.
+>   `docker compose -f deploy/compose/docker-compose.zeroclaw.yml down -v`, or `down`
+>   then `docker volume rm <project>_zeroclaw-data`.
+> - To keep it instead: the image is distroless (no shell), so delete the
+>   `schema_version` line from a helper container, then migrate:
+>   `docker run --rm -v <project>_zeroclaw-data:/v alpine sed -i '/^schema_version/d' /v/.zeroclaw/config.toml`
+>   then
+>   `docker compose -f deploy/compose/docker-compose.zeroclaw.yml run --rm zeroclaw config migrate`
+>   (the entrypoint is `zeroclaw`, so this works on distroless).
+> - Delete `config.toml.*.backup` once you will not downgrade (upstream warns
+>   they can hold retired keys and secrets).
+> - On a fresh volume ZeroClaw logs a "read as schema V1 ... migrated" warning. It
+>   is harmless: v0.9.0 rewrites the file to v4 on the first `/pair`.
+> - Do not set a `ZEROCLAW_schema_version` env var to silence it: the field is not
+>   env-overridable, and the daemon refuses to start.
+
 - **ZeroClaw gateway:** http://localhost:42617
 - **Warden dashboard:** http://localhost:9090/dashboard/ (+ `/metrics`)
 
@@ -39,7 +62,7 @@ ZeroClaw is on an `internal: true` network; its only route out is Warden. The
 gateway is reachable via a `socat` forwarder, not a direct port on ZeroClaw.
 
 > ARM64: if the distroless image exits immediately, switch the `zeroclaw` service
-> to `image: ghcr.io/zeroclaw-labs/zeroclaw:v0.8.5-debian`.
+> to `image: ghcr.io/zeroclaw-labs/zeroclaw:v0.9.0-debian`.
 
 ## 3. Prove the isolation
 
@@ -54,7 +77,27 @@ docker compose -f deploy/compose/docker-compose.zeroclaw.yml \
 ```
 
 (Distroless image has no shell — use the `:debian` variant for the exec test, or
-just read the dashboard's Traffic view.)
+run the same `curl`s from a throwaway container on the internal network, for
+example `docker run --rm --network <project>_zeroclaw-internal curlimages/curl ...`
+(for the allowed case add `-x http://warden:8080 -v "$PWD/deploy/compose/certs/proxy-ca.crt:/ca.crt:ro"`
+to `docker run` and `--cacert /ca.crt` to `curl`; for the bypass use `--noproxy '*'`),
+or just read the dashboard's Traffic view.)
+
+To see the model call take the same path, pair the gateway and send a prompt. The one-time code is
+in `docker compose ... logs zeroclaw` only on a never-paired volume; otherwise run
+`docker compose -f deploy/compose/docker-compose.zeroclaw.yml exec zeroclaw zeroclaw gateway get-paircode --new --host localhost --port 42617`.
+The code is 32 characters and case-sensitive (since v0.8.6).
+
+```sh
+curl -sS -X POST http://localhost:42617/pair -H "X-Pairing-Code: <code from the log>"   # returns a bearer token
+curl -sS -X POST http://localhost:42617/webhook -H "Authorization: Bearer <token>" \
+  -H 'Content-Type: application/json' -d '{"message":"hi"}'
+```
+
+The `/webhook` curl itself returns `500 {"error":"LLM request failed"}`, and the
+worker log shows an `egress decision` for `openrouter.ai` with `response_status` 401.
+That is the expected outcome with the placeholder key, which is only swapped once you
+map it under `secrets:`.
 
 ## Secrets: placeholders only
 
