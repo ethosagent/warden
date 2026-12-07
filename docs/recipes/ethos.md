@@ -73,7 +73,7 @@ UI on `:3000`. Print the one-time login link with
 `http://localhost:3000/auth/exchange?t=…` URL it shows, or paste its token into the
 lock screen at http://localhost:3000. Then go through Ethos onboarding. `/welcome` can
 optionally claim the instance with a username and password; after that the exchange
-link no longer logs in. `ETHOS_WEB_TOKEN` can preset the token. The image owns
+link no longer logs in. `ETHOS_WEB_TOKEN` can preset the token (the logs then print no link; paste your own token into the lock screen). The image owns
 `~/.ethos` as uid 1000, so the fresh named volume is writable on first boot.
 
 > Ethos 1.0.1 prints "web bound to 0.0.0.0:3000 — reachable from the network without TLS" at startup, and its auth cookie is `Secure`; both are expected here:
