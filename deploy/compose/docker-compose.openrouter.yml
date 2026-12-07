@@ -35,4 +35,7 @@ services:
       - HTTPS_PROXY=http://proxy:8080
       - HTTP_PROXY=http://proxy:8080
     # CA mount (./certs/proxy-ca.crt) is inherited from the base file so the agent trusts the proxy.
-    command: ["sh", "-c", "apk add --no-cache curl && echo 'Agent ready. Exec into this container to test.' && sleep infinity"]
+    # apk reaches its mirror through the proxy: trust the proxy CA first (else "server
+    # certificate not trusted"), and retry until the worker has pulled its first policy
+    # (it denies everything before that).
+    command: ["sh", "-c", "cat /etc/warden/certs/proxy-ca.crt >> /etc/ssl/certs/ca-certificates.crt && until apk add --no-cache curl; do sleep 3; done && echo 'Agent ready. Exec into this container to test.' && sleep infinity"]
