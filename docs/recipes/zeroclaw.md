@@ -32,6 +32,15 @@ docker compose -f deploy/compose/docker-compose.zeroclaw.yml up
 > `configs/config.recipe-worker.yaml`). The worker keeps its per-worker `wwt_` token,
 > as in the quickstart. Rotation: `docs/runbooks/key-rotation.md`.
 
+> ZeroClaw v0.9.0 uses config schema version 4. The recipe configures ZeroClaw
+> only through `ZEROCLAW_*` environment variables, so nothing needs migrating;
+> on first start it prints a warning that the image's default `config.toml` has no
+> `schema_version` and was migrated in memory for this run. The warning is
+> harmless here. Do not run `zeroclaw config migrate` against a volume you keep
+> across upgrades without reading the v0.9.0 release notes: the first rewrite
+> keeps a `config.toml.v3.backup` that still holds every retired key, including
+> plaintext secrets.
+
 - **ZeroClaw gateway:** http://localhost:42617
 - **Warden dashboard:** http://localhost:9090/dashboard/ (+ `/metrics`)
 
@@ -39,7 +48,7 @@ ZeroClaw is on an `internal: true` network; its only route out is Warden. The
 gateway is reachable via a `socat` forwarder, not a direct port on ZeroClaw.
 
 > ARM64: if the distroless image exits immediately, switch the `zeroclaw` service
-> to `image: ghcr.io/zeroclaw-labs/zeroclaw:v0.8.5-debian`.
+> to `image: ghcr.io/zeroclaw-labs/zeroclaw:v0.9.0-debian`.
 
 ## 3. Prove the isolation
 
@@ -54,7 +63,22 @@ docker compose -f deploy/compose/docker-compose.zeroclaw.yml \
 ```
 
 (Distroless image has no shell — use the `:debian` variant for the exec test, or
-just read the dashboard's Traffic view.)
+run the same `curl`s from a throwaway container on the internal network, for
+example `docker run --rm --network <project>_zeroclaw-internal curlimages/curl ...`
+(`-x http://warden:8080 --cacert` the proxy CA for the allowed case, `--noproxy '*'`
+for the bypass), or just read the dashboard's Traffic view.)
+
+To see the model call take the same path, pair the gateway (the one-time code is in
+`docker compose ... logs zeroclaw`) and send a prompt:
+
+```sh
+curl -sS -X POST http://localhost:42617/pair -H "X-Pairing-Code: <code from the log>"   # returns a bearer token
+curl -sS -X POST http://localhost:42617/webhook -H "Authorization: Bearer <token>" \
+  -H 'Content-Type: application/json' -d '{"message":"hi"}'
+```
+
+The worker log then shows an `egress decision` for `openrouter.ai` (a vendor 401 is
+expected: the placeholder key is only swapped once you map it under `secrets:`).
 
 ## Secrets: placeholders only
 

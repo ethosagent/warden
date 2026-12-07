@@ -209,9 +209,9 @@ services:
   zeroclaw:
     # Pinned by semver tag + digest — upstream now publishes semver release tags;
     # the tag is for readability, the digest keeps the pin immutable.
-    image: ghcr.io/zeroclaw-labs/zeroclaw:v0.8.5@sha256:ba9c76b9287c125ec9cc9a8270654f2c0efbd610eef3e00eece3cd11f6c083e0
+    image: ghcr.io/zeroclaw-labs/zeroclaw:v0.9.0@sha256:d3f567f253eb1de4dd89bc41730ff954f45958862c29465c21ec46d5c2387fd1
     # ARM64 note: if the distroless image exits immediately, switch to the Debian
-    # variant: image: ghcr.io/zeroclaw-labs/zeroclaw:v0.8.5-debian
+    # variant: image: ghcr.io/zeroclaw-labs/zeroclaw:v0.9.0-debian
     depends_on: [warden]
     networks: [zeroclaw-internal]     # internal ONLY — no internet except via Warden
     environment:
