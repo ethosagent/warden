@@ -34,5 +34,20 @@ services:
     environment:
       - HTTPS_PROXY=http://proxy:8080
       - HTTP_PROXY=http://proxy:8080
+      - SSL_CERT_FILE=/etc/warden/certs/proxy-ca.crt
     # CA mount (./certs/proxy-ca.crt) is inherited from the base file so the agent trusts the proxy.
-    command: ["sh", "-c", "apk add --no-cache curl && echo 'Agent ready. Exec into this container to test.' && sleep infinity"]
+    # apk reaches its mirror through the proxy, so it must trust the proxy CA
+    # (SSL_CERT_FILE, as in the recipes) and retry until the worker has pulled its
+    # first policy (it denies everything before that). Give up after 40 tries.
+    command:
+      - sh
+      - -c
+      - |
+        i=0
+        until apk add --no-cache curl; do
+          i=$$((i+1))
+          [ "$$i" -lt 40 ] || { echo "agent: apk add curl failed 40 times; check the worker policy allows the Alpine mirror" >&2; exit 1; }
+          sleep 3
+        done
+        echo 'Agent ready. Exec into this container to test.'
+        sleep infinity
